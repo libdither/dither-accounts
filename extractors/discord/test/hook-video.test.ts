@@ -326,6 +326,22 @@ describe("hook.js's bridge video", () => {
     expect(c.calls).toContainEqual(['stopStream', `guild:${GUILD}:${VOICE}:${ME}`]);
   });
 
+  test("a camera or screen asked for before the device's bridge offer is refused, and the same ask once it is here goes through", async () => {
+    Object.assign(globalThis, GLOBALS);
+    const c = client();
+    const p = page(c);
+    c.voice[ME] = { userId: ME, channelId: VOICE };
+    expect((await p.cmd({ kind: 'call', call: 'b1', op: 'join', channelId: VOICE, mode: 'bridge' })).ok).toBe(true);
+    expect((await p.cmd({ kind: 'call', call: 'b1', op: 'video', camera: true, screen: true })).error).toMatch(/camera has not reached the account yet/);
+    expect((await p.cmd({ kind: 'call', call: 'b1', op: 'video', camera: false, screen: true })).error).toMatch(/screen has not reached the account yet/);
+    expect(c.calls.some((x) => x[0] === 'setVideoEnabled' || x[0] === 'goLive')).toBe(false);
+    expect((await p.cmd({ kind: 'call', call: 'b1', op: 'signal', data: { type: 'offer', sdp: 'v=0' } })).ok).toBe(true);
+    expect((await p.cmd({ kind: 'call', call: 'b1', op: 'video', camera: true, screen: true })).ok).toBe(true);
+    expect(c.calls.filter((x) => x[0] === 'setVideoEnabled')).toEqual([['setVideoEnabled', true]]);
+    expect(c.calls).toContainEqual(['goLive', GUILD, VOICE]);
+    await p.cmd({ kind: 'call', call: 'b1', op: 'leave' });
+  });
+
   test("others' cameras and the streams the device watches go on the bridge's slots, streams first; the state says whose is where", async () => {
     Object.assign(globalThis, GLOBALS);
     const c = client();

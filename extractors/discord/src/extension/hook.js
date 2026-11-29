@@ -1337,6 +1337,12 @@
 
   async function callJoin(cmd) {
     if (call.id) await callLeave(false);
+    // A direct leave's delayed hand-back (callLeave) is this join's to decide now: a bridge join's voice server is the
+    // page's own (else its connection waits forever for one the interceptor swallowed), and a direct join's stays ours
+    // after the old timer would have run.
+    clearTimeout(externalOff);
+    externalOff = null;
+    if (cmd.mode !== 'direct') external.active = false;
     if (!mod.VoiceActions) throw new Error('the client has no voice module (Discord changed?)');
     const channel = mod.ChannelStore.getChannel(cmd.channelId);
     if (!channel) throw new Error('unknown channel');
@@ -1371,8 +1377,18 @@
     } catch (e) {
       log('warn', 'stopping video failed', String(e));
     }
+    // Off the client's stores first: the leave below changes them at once, and the watcher would take that for the
+    // client dropping out of the call ("disconnected") and end it from the client's side.
     try {
-      if (!fromClient && mod.SelectedChannelStore && mod.SelectedChannelStore.getVoiceChannelId() === call.channelId) mod.VoiceActions.disconnect();
+      call.unpatch && call.unpatch();
+      call.unsub && call.unsub();
+    } catch (e) {}
+    let out = null;
+    try {
+      if (!fromClient && mod.SelectedChannelStore && mod.SelectedChannelStore.getVoiceChannelId() === call.channelId) {
+        out = leftChannel(call.channelId);
+        mod.VoiceActions.disconnect();
+      }
     } catch (e) {
       log('warn', 'disconnect failed', String(e));
     }
@@ -1382,17 +1398,48 @@
     try {
       call.ctx && call.ctx.close();
     } catch (e) {}
-    try {
-      call.unpatch && call.unpatch();
-      call.unsub && call.unsub();
-    } catch (e) {}
     clearInterval(call.timer);
-    // Any voice server handed out from here on is the page's again.
-    if (wasDirect) setTimeout(() => (external.active = false), 3000);
+    // Any voice server handed out from here on is the page's again, after a moment for one already on its way. The next
+    // join decides at once (callJoin): a call switched to bridge mode joins again right after this leave.
+    if (wasDirect) {
+      clearTimeout(externalOff);
+      externalOff = setTimeout(() => {
+        externalOff = null;
+        external.active = false;
+      }, 3000);
+    }
     mixed.clear();
     if (fromClient) up({ t: 'call', call: id, ended: fromClient });
     Object.assign(call, { id: null, mode: null, channelId: null, pc: null, ctx: null, mix: null, mic: null, mixMeter: null, micMeter: null, micSrc: null, unpatch: null, unsub: null, timer: null, viewOpen: false });
+    // Done once Discord says the account is out: a join sent before that (a call switched to the other mode joins again
+    // at once) would be undone by the leave's own voice state arriving after it, the client dropping out of the channel.
+    if (out) await out;
     return { ok: true };
+  }
+
+  /**
+   * Resolves once the gateway says this account's voice state left `channelId` (VOICE_STATE_UPDATES, Discord's answer
+   * to the leave, never the client's own optimistic change), or after 5 s without word.
+   */
+  function leftChannel(channelId) {
+    const d = mod.Dispatcher;
+    const me = currentUser();
+    if (!d || typeof d.subscribe !== 'function' || !me) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let timer = null;
+      const on = (a) => {
+        if ((a.voiceStates || []).some((v) => String(v.userId) === String(me.id) && v.channelId !== channelId)) done(true);
+      };
+      const done = (ok) => {
+        clearTimeout(timer);
+        try {
+          d.unsubscribe('VOICE_STATE_UPDATES', on);
+        } catch (e) {}
+        resolve(ok);
+      };
+      timer = setTimeout(() => done(false), 5000);
+      d.subscribe('VOICE_STATE_UPDATES', on);
+    });
   }
 
   function callMute(muted, deafened) {
@@ -1512,6 +1559,8 @@
   // for an endpoint that never comes. The voice token is scoped to this one connection; the account's
   // login token stays here.
   const external = { active: false, channelId: null, guildId: null, waiter: null };
+  /** The timer that hands voice servers back to the page a moment after a direct leave (callLeave). */
+  let externalOff = null;
   let interceptor = false;
   function installInterceptor() {
     if (interceptor) return true;
@@ -6286,18 +6335,19 @@
     wantVideo.screenAudio = !!cmd.screenAudio;
     const camera = !!cmd.camera;
     if (camera !== wantVideo.camera) {
-      wantVideo.camera = camera;
+      // Refused before it is wanted: the device's next ask, once its camera is here, is a change again.
       if (camera && !bridgeIn.camera) throw new Error('the device\'s camera has not reached the account yet');
+      wantVideo.camera = camera;
       // Off and on again, so the client asks for the camera anew (it keeps the old track otherwise).
       if (camera && ms.isVideoEnabled()) act.setVideoEnabled(false);
       act.setVideoEnabled(camera);
     }
     const screen = !!cmd.screen;
     if (screen !== wantVideo.screen) {
+      if (screen && !bridgeIn.screen) throw new Error('the device\'s screen has not reached the account yet');
       wantVideo.screen = screen;
       const me = currentUser();
       if (screen) {
-        if (!bridgeIn.screen) throw new Error('the device\'s screen has not reached the account yet');
         const start = mod.GoLiveStart && exportedFn(mod.GoLiveStart, 4, (f) => /getDesktopSource\(/.test(fnSource(f)));
         if (!start) throw new Error('the client has no Go Live (Discord changed?)');
         const ch = mod.ChannelStore.getChannel(call.channelId);

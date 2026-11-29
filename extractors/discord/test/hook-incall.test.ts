@@ -108,7 +108,7 @@ afterEach(() => {
 // ------------------------------------------------------------------ the client
 
 /** `audioOff`: the client never enabled its audio, and `enable` resolves when the test says (its getUserMedia). */
-function client(opts: { grants?: bigint[]; perChannel?: Record<string, bigint[]>; audioOff?: { enabled: Promise<void> } } = {}) {
+function client(opts: { grants?: bigint[]; perChannel?: Record<string, bigint[]>; audioOff?: { enabled: Promise<void> }; holdOut?: boolean; dropAtOnce?: boolean } = {}) {
   const grants = opts.grants ?? [MUTE, DEAFEN, MOVE, SOUNDBOARD];
   const handlers = new Map<string, ((a: any) => void)[]>();
   const calls: any[] = [];
@@ -122,6 +122,16 @@ function client(opts: { grants?: bigint[]; perChannel?: Record<string, bigint[]>
     [OTHER_GUILD_VOICE]: { id: OTHER_GUILD_VOICE, type: 2, guild_id: '200000000000000009', name: 'Elsewhere' },
   };
   const voice: Record<string, Record<string, any>> = {};
+  /** Where each voice server Discord handed out went: to the device (the interceptor swallowed it) or to the page. */
+  const servers: ('swallowed' | 'page')[] = [];
+  /** With opts.holdOut: Discord's answers to leaves, kept until the test says them (sayOut). */
+  const held: (() => void)[] = [];
+  const sayOut = () => held.splice(0).forEach((f) => f());
+  const server = (endpoint: string) => {
+    const swallowed = !!interceptor?.({ type: 'VOICE_SERVER_UPDATE', guildId: GUILD, endpoint, token: 'vt' });
+    servers.push(swallowed ? 'swallowed' : 'page');
+    return swallowed;
+  };
   const volumes: Record<string, number> = { [ANA]: 50 };
   const localMutes = new Set<string>();
   const settings = { ns: true, nc: false, mode: 'VOICE_ACTIVITY' };
@@ -176,7 +186,24 @@ function client(opts: { grants?: bigint[]; perChannel?: Record<string, bigint[]>
       getMediaEngine: () => ({ eachConnection: (cb: (c: any) => void) => cb({ conn: { outputs } }) }),
     });
     e.J = audioActions;
-    e.K = { selectVoiceChannel: (c: string) => (calls.push(['select', c]), interceptor?.({ type: 'VOICE_SERVER_UPDATE', guildId: GUILD, endpoint: 'c-1.discord.media', token: 'vt' })), disconnect() {} };
+    // Discord's answer to a leave, a moment later: the account's own voice state, out of the channel.
+    e.K = {
+      selectVoiceChannel: (c: string) => (calls.push(['select', c]), server('c-1.discord.media')),
+      disconnect() {
+        calls.push(['disconnect']);
+        // With opts.dropAtOnce: the client's own stores say it is out of the channel at once, as Discord's do.
+        if (opts.dropAtOnce && voice[ME]) {
+          voice[ME] = { ...voice[ME], channelId: null };
+          changed();
+        }
+        const out = () => {
+          calls.push(['out']);
+          emit('VOICE_STATE_UPDATES', { voiceStates: [{ userId: ME, channelId: null, oldChannelId: VOICE }] });
+        };
+        if (opts.holdOut) held.push(out);
+        else void Promise.resolve().then(out);
+      },
+    };
     e.L = store('SelectedChannelStore', { getVoiceChannelId: () => voice[ME]?.channelId ?? null });
     e.M = store('AuthenticationStore', { getSessionId: () => 'session' });
     e.N = store('StageInstanceStore', { getStageInstanceByChannel: (c: string) => (c === STAGE ? { topic: 'Weekly town hall' } : null) });
@@ -190,12 +217,14 @@ function client(opts: { grants?: bigint[]; perChannel?: Record<string, bigint[]>
   };
   const emit = (ev: string, a: any) => (handlers.get(ev) ?? []).forEach((fn) => fn(a));
   const changed = () => [...listeners].forEach((f) => f());
-  return { calls, voice, volumes, localMutes, outputs, modules, emit, changed };
+  return { calls, voice, volumes, localMutes, outputs, modules, emit, changed, server, servers, sayOut };
 }
 
 function page(c: ReturnType<typeof client>) {
   const posted: any[] = [];
-  const timers: (() => void)[] = [];
+  /** The page's timers, by id: run by tick(), and clearTimeout takes one back as the browser's does. */
+  const timers = new Map<number, () => void>();
+  let timerId = 0;
   const events = new EventTarget();
   events.addEventListener(UP, (e: any) => {
     if (e.detail === null || e.detail === undefined) events.dispatchEvent(new CustomEvent(DOWN, { detail: null }));
@@ -209,7 +238,9 @@ function page(c: ReturnType<typeof client>) {
   const doc: any = { readyState: 'complete', addEventListener() {}, querySelector: () => null, body: { innerText: '' } };
   const loc = { origin: 'https://discord.com', href: 'https://discord.com/app', pathname: '/app', reload() {} };
   const mediaDevices = Object.create({ getUserMedia: () => Promise.resolve(null), enumerateDevices: () => Promise.resolve([]) });
-  new Function('window', 'document', 'location', 'navigator', 'sessionStorage', 'setTimeout', 'setInterval', HOOK)(win, doc, loc, { webdriver: false, mediaDevices }, { getItem: () => null, setItem() {} }, (fn: () => void) => timers.push(fn), () => 0);
+  const later = (fn: () => void) => (timers.set(++timerId, fn), timerId);
+  const cancel = (id: number) => void timers.delete(id);
+  new Function('window', 'document', 'location', 'navigator', 'sessionStorage', 'setTimeout', 'setInterval', 'clearTimeout', HOOK)(win, doc, loc, { webdriver: false, mediaDevices }, { getItem: () => null, setItem() {} }, later, () => 0, cancel);
   const cache: Record<string, { exports: any }> = {};
   const T: any = (id: string) => cache[id]!.exports;
   T.c = cache;
@@ -224,7 +255,11 @@ function page(c: ReturnType<typeof client>) {
   win.webpackChunkdiscord_app.push([['700'], { client: c.modules }]);
   /** Run the timers due, as many rounds as they schedule more (a bounded number). */
   const tick = () => {
-    for (let i = 0; i < 5 && timers.length; i++) timers.splice(0).forEach((fn) => fn());
+    for (let i = 0; i < 5 && timers.size; i++) {
+      const due = [...timers.values()];
+      timers.clear();
+      due.forEach((fn) => fn());
+    }
   };
   tick();
   let n = 0;
@@ -237,7 +272,14 @@ function page(c: ReturnType<typeof client>) {
     return posted.find((m) => m.t === 'reply' && m.id === id);
   };
   const state = () => posted.filter((m) => m.t === 'call' && m.state).at(-1)?.state;
-  return { posted, cmd, tick, state };
+  /** A command sent without running the page's timers (cmd does): its reply comes when the hook is done. */
+  const send = (command: unknown) => {
+    const id = `c${n++}`;
+    win.down({ t: 'cmd', id, cmd: command });
+    return id;
+  };
+  const reply = (id: string) => posted.find((m) => m.t === 'reply' && m.id === id);
+  return { posted, cmd, tick, state, send, reply };
 }
 
 describe("hook.js's in-call section", () => {
@@ -256,6 +298,63 @@ describe("hook.js's in-call section", () => {
     enable();
     expect(await joined).toMatchObject({ ok: false, error: expect.stringMatching(/left before the call started/) });
     expect(c.calls.filter((x) => x[0] === 'select')).toEqual([]);
+  });
+
+  test("a call switched from direct to bridge joins again at once: the page gets its voice server, so its own connection comes up", async () => {
+    Object.assign(globalThis, GLOBALS);
+    const c = client();
+    const p = page(c);
+    expect((await p.cmd({ kind: 'call', call: 'd1', op: 'join', channelId: VOICE, mode: 'direct' })).result.direct.endpoint).toBe('c-1.discord.media');
+    expect(c.servers).toEqual(['swallowed']);
+    // A join right after the direct call, before the leave's moment for a late voice server is up.
+    expect((await p.cmd({ kind: 'call', call: 'b1', op: 'join', channelId: VOICE, mode: 'bridge' })).ok).toBe(true);
+    expect(c.servers).toEqual(['swallowed', 'page']);
+    await p.cmd({ kind: 'call', call: 'b1', op: 'leave' });
+  });
+
+  test('a leave is done only once Discord says the account is out of the channel, so a join after it is not undone', async () => {
+    Object.assign(globalThis, GLOBALS);
+    const c = client({ holdOut: true });
+    const p = page(c);
+    c.voice[ME] = { userId: ME, channelId: VOICE };
+    await p.cmd({ kind: 'call', call: 'd1', op: 'join', channelId: VOICE, mode: 'direct' });
+    const id = p.send({ kind: 'call', call: 'd1', op: 'leave' });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(c.calls.filter((x) => x[0] === 'disconnect')).toHaveLength(1);
+    expect(p.reply(id)).toBeUndefined();
+    c.sayOut();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(p.reply(id)).toMatchObject({ ok: true });
+  });
+
+  test("the hub's leave is no drop-out: the client's stores changing at once do not end the call from the client's side", async () => {
+    Object.assign(globalThis, GLOBALS);
+    const c = client({ dropAtOnce: true });
+    const p = page(c);
+    c.voice[ME] = { userId: ME, channelId: VOICE };
+    await p.cmd({ kind: 'call', call: 'd1', op: 'join', channelId: VOICE, mode: 'direct' });
+    // Well past the first moments of the call, when the watcher takes a change of channel for the client dropping out.
+    const now = Date.now;
+    Date.now = () => now() + 10_000;
+    try {
+      expect(await p.cmd({ kind: 'call', call: 'd1', op: 'leave' })).toMatchObject({ ok: true });
+    } finally {
+      Date.now = now;
+    }
+    expect(p.posted.filter((m) => m.t === 'call' && m.ended)).toEqual([]);
+  });
+
+  test("a direct join right after a direct leave keeps the voice server's moves for the device, past the leave's timer", async () => {
+    Object.assign(globalThis, GLOBALS);
+    const c = client();
+    const p = page(c);
+    await p.cmd({ kind: 'call', call: 'd1', op: 'join', channelId: VOICE, mode: 'direct' });
+    await p.cmd({ kind: 'call', call: 'd2', op: 'join', channelId: VOICE, mode: 'direct' });
+    // The old leave's timer has run by now (cmd runs the timers due); the voice server moves.
+    p.tick();
+    expect(c.server('c-2.discord.media')).toBe(true);
+    expect(p.posted.find((m) => m.t === 'call' && m.call === 'd2' && m.signal)?.signal).toEqual({ kind: 'voice-server', endpoint: 'c-2.discord.media', token: 'vt' });
+    await p.cmd({ kind: 'call', call: 'd2', op: 'leave' });
   });
 
   test('finds the modules; the call says Go Live, server mutes, your volume and mute for each person', async () => {

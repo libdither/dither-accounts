@@ -8,7 +8,7 @@ export const BOB: RawUser = { id: '3003', screenName: 'bob_b', displayName: 'Bob
 export const T0 = Date.UTC(2026, 10, 7, 12);
 
 export function conv(over: Partial<RawConversation> = {}): RawConversation {
-  return { id: '1001-2002', kind: 'ConversationPreviewWithMetadata', legacy: true, group: false, title: null, avatarUrl: null, archived: false, description: null, muted: null, unread: 0, unreadByMe: false, lastTs: T0, lastReadSeq: '3', lastSeq: '3', users: [ALICE], ...over };
+  return { id: '1001-2002', kind: 'ConversationPreviewWithMetadata', legacy: true, group: false, title: null, avatarUrl: null, archived: false, description: null, muted: null, unread: 0, unreadByMe: false, lastTs: T0, lastReadSeq: '3', lastSeq: '3', mark: null, users: [ALICE], ...over };
 }
 export function msg(over: Partial<RawMessage> = {}): RawMessage {
   return { id: 'm1', conv: '1001-2002', kind: 'MessageItemReceived', seq: '1', readSeq: '1', ts: T0, sender: ALICE.id, senderUser: ALICE, mine: false, text: 'hi', encrypted: false, undecryptable: false, edited: false, hidden: null, forwarded: null, replyTo: null, reactions: [], attachments: [], links: [], mentions: [], call: null, forwardText: null, read: null, seenBy: null, ttlMs: null, ttlFrom: null, ...over };

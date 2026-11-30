@@ -167,6 +167,15 @@ restart only the ones with something new (`x-state.json` keeps the newest sequen
 conversation, and nothing else). The inbox is scrolled a page at a time, as a person scrolls, up to 100
 conversations.
 
+**What changes with no newer message.** A reaction, an edit and an unsend reach an open conversation only; a closed
+one's inbox row is all that says so. The row's `latestMessagePreview` moves for each (a reaction sets `lastReaction`
+and raises `previewLatestSeqNum` and the row's time while `sequenceNumber` stays; an edit or an unsend of the newest
+message changes the preview's words, and an unsend takes `sequenceNumber` back). The hook sends each row a short mark
+made of those (a hash, never the words), and a conversation whose mark changed is looked at again like one with a
+newer message. Seen on x.com on 2026-11-30: each reached the other account in 2 to 3 seconds. A read by the other side
+changes nothing on the row: its receipt comes with the next look at the conversation. An edit or an unsend of a message
+that is not the newest does not change the row either, and is told at the next look too.
+
 ### What a message holds beyond words and files
 
 X's client says what each attachment is by its class (`MessageItemAttachment`), and the mapping keeps them apart;
@@ -174,7 +183,7 @@ before, each was taken for a file and shown as one that would not open.
 
 | on X | from the page | becomes |
 |---|---|---|
-| a picture, video, GIF, voice message, file (`Media.FromServer`) | type, size, dimensions, `duration` | an attachment (`x-media://…`); a GIF is `gif: true` on a video, a voice message `voice: { seconds }` |
+| a picture, video, GIF, voice message, file (`Media.FromServer`) | type, `fileSize` (`bytes`), dimensions, `duration`, `filename`, `mediaHashKey`; no address (`uriToLoad` and `uriState`, a `ResolvedMedia`, hold a key of the client's own) | an attachment (`x-media://…`); a GIF is `gif: true` on a video, a voice message `voice: { seconds }` |
 | a post sent in the message (`Post(postId, url, postState)`) | once `ResolvedPost`: the post's words, time, author, pictures | `extra.shared`: a `PostFact` (the author as an identity first). Unresolved: only its id and address, and the message is sent again when the client resolves it. `PostNotVisibleOrDeleted`, `FailedToLoad`: `unavailable` in words. The post's own link leaves the end of the text |
 | a link's card (`UrlCard.Resolved`: `urlToOpen`, `displayTitle`, `displayHostname`, `bannerImage`, on the card or on its `source`) | title, site, address, picture | `extra.embeds`: `{ url, title, provider, image }`, drawn by the hub as any link preview |
 | a card X draws itself (`UnifiedCard`, `Jetfuel`), something its client does not know (`Unknown`) | — | a line in the body: "Something X shows here cannot be shown yet. Open it on X." |
@@ -251,7 +260,7 @@ toast they raise is the refusal.
 | `about` | the inbox row's settings and members (a group's name, description, picture, admins, admin-only flags; a one-to-one's two people) |
 | `configure` | `name` and `topic` (description) on Edit Group, where the About says this account may; the picture is refused (not built) |
 | `history` | scrolls to the top (`ScrolledToTop`) until it has enough before `beforeTs` or X has no more; the 400 messages just before `beforeTs` arrive as backfill (the ones sent before too: the hub counts a page by what comes with it), and the answer says the oldest one's time (`oldest`) |
-| `fetchMedia` (`x-media://<conversation>/<message>/<n>`) | the attachment as the page shows it: its blob, or after `ResolveMediaImmediately` (the client loading it), or its twimg URL fetched with the page's cookies as an `<img>` would. At most 25 MB. |
+| `fetchMedia` (`x-media://<conversation>/<message>/<n>`) | the attachment as the page shows it. A legacy DM's has an address: its blob, or after `ResolveMediaImmediately` (the client loading it), or its twimg URL fetched with the page's cookies as an `<img>` would. An encrypted conversation's has none, so it is read from what the page drew once the client decrypted it: the blob of the `<img>`, `<video>` or `<audio>` under the component that holds that attachment (matched by `mediaHashKey`), else the message row's files in the order drawn. At most 25 MB. |
 | `profile` | someone's profile and recent posts through responsive-web's own endpoints ("Notifications and profiles") |
 | `post` | one post's thread (what it answers, the post, its replies; `cursor` for more replies) through the post page's own endpoint ("Notifications and profiles", `post`) |
 | `postAct` | like, unlike, repost or unrepost a post, the one call its button makes ("Answering on X") |
@@ -677,7 +686,11 @@ message text, a notification's words, a person's name or handle (the account's o
   the message again with `editedTs` (when it was seen). Live only when newer than what was announced in that
   conversation and less than 15 minutes old.
 - **Deletes**: a message the client hides (`hiddenState` names a reason: not `Visible`, `None` or `NeverHidden`; a state
-  with no name counts as shown), or one gone from inside the range the page has loaded.
+  with no name counts as shown), or one gone from inside the range the page has loaded. XChat takes an unsent message
+  out of the list, so the newest one unsent is past the list's end: it is a delete when the list reaches the
+  conversation's newest message (`newest`: not a page cut off before a time, not loading) and the inbox row names
+  nothing as new as it (`lastSeq` below the message's). The state's `mostRecentMessageId` is no check of it: it keeps
+  naming a message after that one is unsent.
 - **Read state**: from the inbox row (unread count, up to the last read message when it is known).
 - **Typing**: from the inbox's typing indicators (start, and stop when gone; 8 s).
 - **Groups**: a group's description is its `topic`; a conversation you muted on X has `mute: { level: 'none' }`.
@@ -815,7 +828,8 @@ bundles; only using a signed-in page shows:
 - whether opening a conversation marks it read by any other route than `VisibleReadableItemsChanged` (the UI's
   `UiShown`, the component itself);
 - whether `DeleteMessageForAll` takes `deletableMessage.message` or the item, and `ReactionPickerItemClick` the item;
-- how the composer's `rightButton` behaves with attachments, and how media resolves (`localOrRemoteUri`, blobs);
+- how the composer's `rightButton` behaves with attachments; how a video, a voice message or a file in an encrypted
+  conversation is drawn (a picture's blob was read on x.com on 2026-11-30; the others are as the fake draws them);
 - the PIN modes, and whether a new browser always goes to `/i/chat/pin/…`;
 - the inbox's paging (`hasMoreItemsInfo`).
 - whether the inbox's `previewItems` carry the Requests row as read here, or only `messageRequestsButton` (then the

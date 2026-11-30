@@ -31,6 +31,8 @@ export class XState {
   readonly seqIds = new Map<string, Map<string, string>>();
   /** The highest sequence number announced per conversation (kept across restarts). */
   readonly seen = new Map<string, string>();
+  /** Each inbox row's mark as last told (RawConversation.mark); not kept across restarts. */
+  readonly marks = new Map<string, string>();
   readonly typing = new Map<string, Set<string>>();
   /** Conversations nothing can be written in, and X's name for why (map.ts readOnlyWords). */
   readonly readOnly = new Map<string, string>();
@@ -58,6 +60,7 @@ export class XState {
     this.reads.clear();
     this.msgs.clear();
     this.seqIds.clear();
+    this.marks.clear();
     this.typing.clear();
     this.readOnly.clear();
   }
@@ -118,8 +121,13 @@ export function ingestInbox(st: XState, inbox: RawInbox, now = Date.now()): Inbo
       }
     }
     const seen = st.seen.get(c.id);
+    const marked = st.marks.get(c.id);
+    if (c.mark) st.marks.set(c.id, c.mark);
     if (c.lastSeq && (!seen || cmpSeq(c.lastSeq, seen) > 0)) newer.push(c.id);
     else if (!c.lastSeq && c.lastTs && !seen && (c.unread ?? 0) > 0) newer.push(c.id);
+    // Nothing newer by number, but the row changed what it shows: someone reacted, or the newest message was edited
+    // or unsent. Those reach an open conversation only, so it is looked at again.
+    else if (c.mark && marked !== undefined && marked !== c.mark) newer.push(c.id);
   }
   // Typing: starts for who is typing now, stops for who no longer is.
   const nowTyping = new Map<string, Set<string>>();
@@ -262,14 +270,17 @@ export function ingestMessages(st: XState, raw: RawMessages, opts: MessagesOpts 
     const others = (c?.participants.length ? c.participants : (c?.raw.users.map((u) => u.id) ?? [])).filter((u) => u !== st.selfId);
     for (const who of group ? others : others.slice(0, 1)) events.push({ t: 'receipt', conversation: conv, messages: nowRead, who, state: 'read', ts: readTs });
   }
-  // Gone from inside the range the page has loaded: deleted (for everyone, or by its disappearing timer).
+  // Gone from inside the range the page has loaded: deleted (for everyone, or by its disappearing timer). One known
+  // past the list's end is gone too (the newest, unsent) when the list reaches the conversation's newest message and
+  // the inbox row agrees: the newest thing it names is older than that message.
   const seqs = raw.messages.map((m) => m.seq).filter((s): s is string => !!s);
-  if (seqs.length >= 2) {
+  const rowSeq = raw.newest ? (c?.raw.lastSeq ?? null) : null;
+  if (seqs.length >= 2 || (rowSeq && seqs.length)) {
     const lo = seqs.reduce((a, b) => (cmpSeq(a, b) <= 0 ? a : b));
     const hi = seqs.reduce((a, b) => (cmpSeq(a, b) >= 0 ? a : b));
     for (const [id, k] of known) {
       if (present.has(id) || !k.seq) continue;
-      if (cmpSeq(k.seq, lo) > 0 && cmpSeq(k.seq, hi) < 0) {
+      if (cmpSeq(k.seq, lo) > 0 && (cmpSeq(k.seq, hi) < 0 || (!!rowSeq && cmpSeq(rowSeq, k.seq) < 0))) {
         known.delete(id);
         events.push({ t: 'delete', conversation: conv, nativeId: id });
       }

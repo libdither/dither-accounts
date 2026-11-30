@@ -684,8 +684,23 @@
       lastTs: msOf(get(pv, 'timestamp')),
       lastReadSeq: seqOf(get(pv, 'lastReadSequenceNumber')),
       lastSeq: seqOf(first(latest, ['sequenceNumber'])) || seqOf(get(pv, 'sequenceNumber')),
+      mark: rowMark(pv, latest),
       users: usersIn(md, 20),
     };
+  }
+  /**
+   * What a row shows of the newest thing in its conversation, as one short mark (never the words). A reaction, an
+   * edit or an unsend changes the row without a new message's sequence number: `previewLatestSeqNum` and the time
+   * move for a reaction (`lastReaction` is then set), the preview's words for an edit or an unsend of the newest
+   * message. The extractor looks at the conversation again when the mark changes.
+   */
+  function rowMark(pv, latest) {
+    if (!latest) return null;
+    const lr = get(latest, 'lastReaction');
+    const parts = [seqOf(get(latest, 'previewLatestSeqNum')), seqOf(get(latest, 'sequenceNumber')), msOf(get(pv, 'timestamp')), strOf(get(latest, 'messageText')), lr == null ? '' : kname(lr) || 'reaction', boolOf(get(latest, 'reactedByMe'))];
+    let h = 0x811c9dc5;
+    for (const ch of parts.join('|')) h = Math.imul(h ^ ch.codePointAt(0), 0x01000193) >>> 0;
+    return h.toString(36);
   }
 
   // ----------------------------------------------------------- conversations
@@ -753,6 +768,9 @@
       readOnly: !!readOnlyOf(e.dm, st),
       readOnlyReason: readOnlyOf(e.dm, st),
       older: !!first(ci, ['olderItemsInfo']) || !!first(st, ['olderItemsInfo']),
+      // The list is whole up to the conversation's newest message: nothing cut off by `beforeMs`, and not mid-load.
+      // (`mostRecentMessageId` on the state is no check of it: it keeps naming a message after that one is unsent.)
+      newest: shown === items && boolOf(get(ci, 'isLoading')) !== true && boolOf(get(ci, 'didPullFail')) !== true,
       quiet: quiet.has(conv),
       messages,
       notices,
@@ -948,10 +966,13 @@
         type: stateName(first(a, ['mediaType', 'type'])),
         mime: strOf(first(a, ['mimeType', 'contentType'])),
         name: strOf(first(a, ['originalFilename', 'filename'])),
-        size: numOf(first(a, ['fileSize', 'size'])),
+        size: numOf(first(a, ['fileSize', 'size'])) ?? numOf(get(get(a, 'fileSize'), 'bytes')),
         width: numOf(first(dim, ['width', 'w'])),
         height: numOf(first(dim, ['height', 'h'])),
-        url: urlOf(first(a, ['localOrRemoteUri', 'previewUrl', 'url', 'legacyMediaUrl', 'uri'])),
+        // A legacy DM's file has an address here. An encrypted conversation's (`Media.FromServer`) has none: its
+        // `uriToLoad` and `uriState` (`ResolvedMedia(uri, loadImageUriOrUrl)`) hold a key of the client's own, taken
+        // only should X put an address there, and cmdMedia reads the file from what the page drew.
+        url: urlOf(first(a, ['localOrRemoteUri', 'previewUrl', 'url', 'legacyMediaUrl', 'uri'])) || urlOf(first(get(a, 'uriState'), ['uri', 'loadImageUriOrUrl'])) || urlOf(get(a, 'uriToLoad')),
       });
     });
     return out;
@@ -1613,14 +1634,82 @@
       return { count: raw ? raw.messages.length : 0, more: !!(raw && raw.older), rounds, ...(times.length ? { oldest: Math.min(...times) } : {}) };
     });
   }
-  /** A media file the page shows: a blob it already has, or a twimg URL fetched with its cookies, as an <img> would. */
+  /** A DOM node's fiber, as React keeps it on the node. */
+  function fiberOf(el) {
+    try {
+      for (const k of Object.keys(el)) if (k.startsWith('__reactFiber$')) return el[k];
+    } catch (e) {}
+    return null;
+  }
+  /** What the last look for a drawn file saw (counts only): said when it finds none. */
+  let drawnSeen = '';
+  /**
+   * An encrypted conversation's file as the page drew it. The client holds such a file under a key of its own
+   * (`uriToLoad`, not an address anything else can fetch), decrypts it and draws it from a blob: the `<img>`,
+   * `<video>` or `<audio>` under the component that holds this attachment (the nearest above the element), or under
+   * the message's row when no component holds one attachment alone (then the `index`th of the row's).
+   */
+  function drawnMediaUrl(item, index) {
+    const list = arr(get(item, 'attachments'));
+    const a = list[index] || (index === 0 ? get(item, 'attachment') : null);
+    if (!a || typeof a !== 'object') return null;
+    const key = strOf(get(a, 'mediaHashKey'));
+    const isIt = (v) => v === a || (!!key && strOf(get(v, 'mediaHashKey')) === key);
+    const itemId = idOf(get(item, 'id'));
+    const isRow = (v) => v === item || (!!itemId && get(v, 'attachments') !== undefined && idOf(get(v, 'id')) === itemId);
+    const els = [];
+    const visit = (root, depth) => {
+      if (depth > 6) return;
+      let all;
+      try {
+        all = root.querySelectorAll('*');
+      } catch (e) {
+        return;
+      }
+      for (const el of all) {
+        if (el.shadowRoot) visit(el.shadowRoot, depth + 1);
+        if (/^(IMG|VIDEO|AUDIO|SOURCE)$/.test(el.tagName)) els.push(el);
+      }
+    };
+    visit(document, 0);
+    const inRow = [];
+    let blobs = 0;
+    for (const el of els) {
+      const src = String(el.currentSrc || el.src || '');
+      if (!/^(blob:|data:)/.test(src)) continue;
+      blobs++;
+      let f = fiberOf(el);
+      let row = false;
+      for (let i = 0; f && i < 60; i++, f = f.return) {
+        let own = false;
+        try {
+          for (const [, v] of held(f)) {
+            if (isIt(v)) own = true;
+            else if (isRow(v)) row = true;
+          }
+        } catch (e) {}
+        if (own) return src;
+        if (row) break;
+      }
+      if (row) inRow.push(src);
+    }
+    drawnSeen = `${els.length} drawn, ${blobs} from the client, ${inRow.length} in this message`;
+    // The row's files in the order drawn; with one file in the message, its only one.
+    return inRow[index] || (list.length <= 1 ? inRow[0] : null) || null;
+  }
+  /**
+   * A media file the page shows: a blob it already has, a twimg URL fetched with its cookies as an <img> would, or,
+   * for an encrypted conversation's file, the blob the page drew it from (drawnMediaUrl).
+   */
   async function cmdMedia(cmd) {
     return withConversation(cmd.conv, async (dm) => {
       const item = findItem(dm, cmd.conv, cmd.message);
       if (!item) throw new Error('the message is not loaded in this conversation');
-      let a = attachmentsRaw(item)[cmd.index || 0];
+      const index = cmd.index || 0;
+      const a = attachmentsRaw(item)[index];
       if (!a) throw new Error('no such attachment');
-      if (!a.url) {
+      let u = a.url;
+      if (!u) {
         const D = K.DmEvent;
         for (const name of ['ResolveMediaImmediately', 'ResolveMediaIfNeeded']) {
           if (D && fn(D[name])) {
@@ -1630,13 +1719,20 @@
             break;
           }
         }
-        a = await waitFor(() => {
+        drawnSeen = '';
+        let lookedAt = 0;
+        u = await waitFor(() => {
           const it = findItem(dm, cmd.conv, cmd.message);
-          const x = it && attachmentsRaw(it)[cmd.index || 0];
-          return x && x.url ? x : null;
-        }, 20_000, 'the media to load');
+          const x = it && attachmentsRaw(it)[index];
+          if (x && x.url) return x.url;
+          // The page's elements are many: looked through twice a second, not on every tick.
+          if (!it || Date.now() - lookedAt < 500) return null;
+          lookedAt = Date.now();
+          return drawnMediaUrl(it, index);
+        }, 20_000, 'the media to load').catch((e) => {
+          throw new Error(`${e.message}${drawnSeen ? ` (${drawnSeen})` : ''}`);
+        });
       }
-      const u = a.url;
       const local = /^(blob:|data:)/.test(u);
       let host = '';
       try {
@@ -2345,7 +2441,10 @@
     }
     return out;
   }
-  /** A string's kind, never its text: a link's host when it is one of X's own, else that it is a link, digits or words. */
+  /**
+   * A string's kind, never its text: a link's host when it is one of X's own, else that it is a link, an address of
+   * another scheme (the scheme alone), a key or path (its outline), digits or words.
+   */
   function strTag(v) {
     if (/^https?:\/\//.test(v)) {
       try {
@@ -2356,6 +2455,12 @@
       }
     }
     if (/^(blob|data):/.test(v)) return v.slice(0, 4);
+    // An address of another kind (a file the client keeps, a scheme of its own): its scheme, or that it is a path.
+    const scheme = /^([a-z][a-z0-9+.-]{1,15}):\/\//i.exec(v);
+    if (scheme) return `scheme:${scheme[1].toLowerCase()}`;
+    // Something written like a key or a path (plain letters, digits and `. _ : / = -` only, with a `/`): its
+    // outline, each run of letters as `a` and of digits as `9`. Nothing of what it says is left.
+    if (/^[A-Za-z0-9._:/=-]{8,400}$/.test(v) && v.includes('/')) return `like:${v.replace(/[A-Za-z]+/g, 'a').replace(/\d+/g, '9').slice(0, 40)}`;
     if (/^\d+$/.test(v)) return `digits(${v.length})`;
     return v ? 'string' : 'string(0)';
   }

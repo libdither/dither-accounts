@@ -86,6 +86,7 @@ export function conversation(v: unknown, drops: Drops, testOrigin?: string | nul
     lastTs: ts(v.lastTs),
     lastReadSeq: seq(v.lastReadSeq),
     lastSeq: seq(v.lastSeq),
+    mark: optStr(v.mark, 40),
     users,
   };
 }
@@ -294,6 +295,7 @@ export function messages(v: unknown, drops: Drops, testOrigin?: string | null): 
     readOnly: v.readOnly === true,
     readOnlyReason: typeof v.readOnlyReason === 'string' && /^\w{1,60}$/.test(v.readOnlyReason) ? v.readOnlyReason : null,
     older: v.older === true,
+    newest: v.newest === true,
     quiet: v.quiet === true,
     messages: out,
     notices,

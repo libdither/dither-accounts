@@ -54,6 +54,8 @@ export interface RawConversation {
   lastTs: number | null;
   lastReadSeq: string | null;
   lastSeq: string | null;
+  /** What the row shows of the newest thing in it, as a short mark (hook.js rowMark): it changes with a reaction, an edit or an unsend. */
+  mark: string | null;
   users: RawUser[];
 }
 
@@ -199,6 +201,8 @@ export interface RawMessages {
   /** Why nothing can be written here, by X's name (InboxClosed, IsBlockingMe, RemovedFromGroup, …); null when it can. */
   readOnlyReason: string | null;
   older: boolean;
+  /** The list reaches the conversation's newest message (it is not a page cut off before a time, and not loading). */
+  newest: boolean;
   quiet: boolean;
   messages: RawMessage[];
   notices: RawNotice[];

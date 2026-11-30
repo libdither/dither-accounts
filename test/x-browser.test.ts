@@ -880,8 +880,40 @@ it(
     const sent = fake.msgs.filter((x) => x.conv === DIRECT).at(-1)!;
     await until(() => lastMessage(acc, sent.id), 20_000, 'the picture echo');
     expect(lastMessage(acc, sent.id).message).toMatchObject({ author: SELF.id, kind: 'media', attachments: [{ kind: 'image', mime: 'image/png' }] });
+
+    // An encrypted conversation's file has no address to fetch (a key of the client's own): it is read from what the
+    // page drew once the client decrypted it.
+    const drawn = await call('fetchMedia', { url: `x-media://${encodeURIComponent(DIRECT)}/${sent.id}/0` });
+    expect(drawn.mime).toBe('image/png');
+    expect(Buffer.from(drawn.base64, 'base64').equals(Buffer.from(PIXEL))).toBe(true);
   },
   120_000,
+);
+
+it(
+  'the other side reacts to, edits and unsends the newest message of a closed conversation: each told with no newer message',
+  async () => {
+    const theirs = fake.deliver(DIRECT, BOB.id, 'frost tonight?');
+    await until(() => lastMessage(acc, theirs.id), 30_000, 'their message');
+    // Opening another conversation closes this one: from then on only its inbox row says that something changed.
+    const closeIt = () => call('history', { conversation: LEGACY, limit: 1 });
+    await closeIt();
+    fake.react(DIRECT, theirs.id, BOB.id, '🎉');
+    await until(() => evs(acc).some((e) => e.t === 'reaction' && e.message === theirs.id && e.author === BOB.id && e.key === '🎉' && !e.remove), 30_000, 'their reaction');
+
+    await closeIt();
+    theirs.text = 'frost tonight, cover the beans';
+    theirs.edited = Date.now();
+    fake.changed(theirs);
+    await until(() => lastMessage(acc, theirs.id)?.message.body === 'frost tonight, cover the beans', 30_000, 'their edit');
+
+    // Unsent, XChat takes the message out of the list: nothing hidden is left to tell it by.
+    await closeIt();
+    theirs.removed = true;
+    fake.changed(theirs);
+    await until(() => evs(acc).some((e) => e.t === 'delete' && e.conversation === DIRECT && e.nativeId === theirs.id), 30_000, 'their unsend');
+  },
+  180_000,
 );
 
 it(

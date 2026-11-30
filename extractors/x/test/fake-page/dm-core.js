@@ -206,16 +206,22 @@ D(M(ConversationMetadata), 'currentParticipants', function () {
 D(M(ConversationMetadata), 'selfParticipantIfCurrentMember', function () {
   return this.t2k_1.find((p) => p.userId.userIdString === this.u2k_1) || null;
 });
-function LatestMessagePreview(m) {
+// As x.com's row: a reaction shows on it with a number of its own (`previewLatestSeqNum`) and as `lastReaction`,
+// while `sequenceNumber` stays the newest message's.
+const LastReaction = data('LastReaction', ['reaction']);
+function LatestMessagePreview(m, reacted) {
   this.messageText = m ? m.text : '';
   this.sequenceNumber = m ? BigInt(m.seq) : 0n;
+  this.previewLatestSeqNum = BigInt((m ? m.seq : 0) * 1000 + (reacted ? reacted.n : 0));
+  this.lastReaction = reacted && reacted.emoji ? new LastReaction({ reaction: reacted.emoji }) : null;
+  this.reactedByMe = false;
   this.isSent = !!m;
 }
 F(LatestMessagePreview, 'LatestMessagePreview');
-function ConversationPreview(c, last) {
+function ConversationPreview(c, last, reacted) {
   this.conversationId = convIdOf(c);
-  this.latestMessagePreview = new LatestMessagePreview(last);
-  this.timestamp = new Instant(last ? last.ts : c.created);
+  this.latestMessagePreview = new LatestMessagePreview(last, reacted);
+  this.timestamp = new Instant(reacted && reacted.at > (last ? last.ts : 0) ? reacted.at : last ? last.ts : c.created);
   this.lastReadSequenceNumber = BigInt(c.readSeq || 0);
 }
 F(ConversationPreview, 'ConversationPreview');
@@ -227,8 +233,8 @@ function ConversationMetadataWithKeyData(c, users, self) {
   this.v2k_2 = true;
 }
 F(ConversationMetadataWithKeyData, 'ConversationMetadataWithKeyData');
-function ConversationPreviewWithMetadata(c, last, users, unread, self) {
-  this.preview = new ConversationPreview(c, last);
+function ConversationPreviewWithMetadata(c, last, users, unread, self, reacted) {
+  this.preview = new ConversationPreview(c, last, reacted);
   this.metadata = new ConversationMetadataWithKeyData(c, users, self);
   this.accessibilityDescription = '';
   this.isUnreadByMe = unread > 0;
@@ -429,11 +435,30 @@ function Dimensions(w, h) {
   this.height = h;
 }
 F(Dimensions, 'Dimensions');
-function MediaAttachment(a, uri) {
+/**
+ * A legacy DM's file has an address (`localOrRemoteUri`, a blob once loaded). An encrypted conversation's
+ * (`Media.FromServer` on x.com) has none: `uriToLoad` and the resolved `uriState` hold a key of the client's own, and
+ * only the page's own element draws the decrypted file (embed.js MediaView, from `q1k`).
+ */
+const ResolvedMedia = data('ResolvedMedia', ['uri', 'loadImageUriOrUrl', 'metadata']);
+function MediaAttachment(a, uri, encrypted) {
   this.m1k_1 = a;
   this.n1k_1 = uri;
+  this.o1k_2 = !!encrypted;
 }
 F(MediaAttachment, 'MediaAttachment');
+M(MediaAttachment).q1k = function () {
+  return this.n1k_1;
+};
+D(M(MediaAttachment), 'mediaHashKey', function () {
+  return this.o1k_2 ? `hash-${this.m1k_1.id}` : undefined;
+});
+D(M(MediaAttachment), 'uriToLoad', function () {
+  return this.o1k_2 ? `enc-media-1/${this.m1k_1.id}/0` : undefined;
+});
+D(M(MediaAttachment), 'uriState', function () {
+  return this.o1k_2 && this.n1k_1 ? new ResolvedMedia({ uri: this.uriToLoad, loadImageUriOrUrl: this.uriToLoad }) : null;
+});
 D(M(MediaAttachment), 'mediaType', function () {
   return /^image\//.test(this.m1k_1.mime) ? MediaType.Image : /^video\//.test(this.m1k_1.mime) ? MediaType.Video : MediaType.File;
 });
@@ -453,7 +478,7 @@ D(M(MediaAttachment), 'attachmentId', function () {
   return this.m1k_1.id;
 });
 D(M(MediaAttachment), 'localOrRemoteUri', function () {
-  return this.n1k_1;
+  return this.o1k_2 ? null : this.n1k_1;
 });
 // What a message holds beyond words and files, as x.com's classes name it (their fields by name, as Kotlin's toString
 // shows them): a post sent in it, a link's card, a payment, a call's card, the links and mentions marked in its text,
@@ -640,7 +665,7 @@ function defineItem(name) {
   });
   g('attachments', function () {
     const m = this.o1k_1;
-    const out = (m.attachments || []).map((a) => new MediaAttachment(a, this.p1k_1.media.get(a.id) || null));
+    const out = (m.attachments || []).map((a) => new MediaAttachment(a, this.p1k_1.media.get(a.id) || null, !this.p1k_1.legacy));
     if (m.post) out.push(postAttachment(m.post, m, this.p1k_1));
     if (m.card) out.push(cardAttachment(m.card, m));
     if (m.payment) out.push(new PaymentReceipt({ receiptToken: `rcpt-${m.id}`, amountMicro: m.payment.amountMicro, currency: m.payment.currency, memo: m.payment.memo || null, timestampMillis: m.ts, isPending: !!m.payment.pending, id: `pay-${m.id}`, messageId: m.id }));
@@ -766,6 +791,7 @@ function Store(selfId) {
   this.convs = new Map();
   this.msgs = new Map(); // conv -> Map(seq -> message)
   this.media = new Map(); // attachment id -> blob: url, once loaded
+  this.reacted = new Map(); // conv -> { n, emoji, at }: the reactions its row has shown
   this.listeners = new Set();
 }
 F(Store, 'DmRepository');
@@ -785,18 +811,25 @@ Store.prototype.take = function (data) {
   for (const c of data.conversations || []) this.convs.set(c.id, c);
   for (const m of data.messages || []) {
     const map = this.msgs.get(m.conv) || new Map();
+    // A message known already whose reactions changed: the conversation's row shows the reaction.
+    const was = map.get(String(m.seq));
+    if (was && JSON.stringify(was.reactions || []) !== JSON.stringify(m.reactions || [])) {
+      const r = this.reacted.get(m.conv) || { n: 0 };
+      const last = (m.reactions || [])[m.reactions.length - 1];
+      this.reacted.set(m.conv, { n: r.n + 1, emoji: last ? last.emoji : null, at: Date.now() });
+    }
     map.set(String(m.seq), m);
     this.msgs.set(m.conv, map);
   }
   for (const f of this.listeners) f();
 };
 Store.prototype.preview = function (c) {
-  return new ConversationPreviewWithMetadata(c, this.last(c.id), (c.members || []).filter((u) => u !== this.self).map((u) => new User(this.users.get(u) || { id: u, screenName: 'unknown' })), c.unread || 0, this.self);
+  return new ConversationPreviewWithMetadata(c, this.last(c.id), (c.members || []).filter((u) => u !== this.self).map((u) => new User(this.users.get(u) || { id: u, screenName: 'unknown' })), c.unread || 0, this.self, this.reacted.get(c.id) || null);
 };
 Store.prototype.last = function (conv) {
   const map = this.msgs.get(conv);
   if (!map || !map.size) return null;
-  return [...map.values()].filter((m) => !m.deleted).sort((a, b) => b.seq - a.seq)[0] || null;
+  return [...map.values()].filter((m) => !m.deleted && !m.removed).sort((a, b) => b.seq - a.seq)[0] || null;
 };
 
 function DefaultConversationListComponent(graph, callbacks) {
@@ -918,7 +951,8 @@ M(DefaultDmComponent).k1l = async function () {
 M(DefaultDmComponent).j1l = function () {
   const s = this.e1l_1.a2k_1;
   const c = s.convs.get(this.d1l_1) || { id: this.d1l_1, members: [], legacy: false };
-  const all = [...(s.msgs.get(this.d1l_1) || new Map()).values()].sort((a, b) => a.seq - b.seq);
+  // An unsent message is an item X hides (`deleted`), or, as XChat does now, no item at all (`removed`).
+  const all = [...(s.msgs.get(this.d1l_1) || new Map()).values()].filter((m) => !m.removed).sort((a, b) => a.seq - b.seq);
   const shown = all.slice(-this.g1l_1);
   const ctx = s.ctx(this.d1l_1);
   const items = [];

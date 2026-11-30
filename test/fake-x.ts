@@ -92,6 +92,8 @@ export interface FakeMsg {
   attachments?: FakeAttachment[];
   edited?: number;
   deleted?: boolean;
+  /** Unsent and taken out of the list, as XChat does now (`deleted` is an item X hides). */
+  removed?: boolean;
   undecryptable?: boolean;
   forwarded?: boolean;
   /** The forwarded message's own words, shown apart from `text`. */

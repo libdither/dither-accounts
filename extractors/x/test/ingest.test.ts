@@ -4,7 +4,7 @@ import type { RawInbox, RawMessages } from '../src/raw.ts';
 import { ALICE, BOB, conv, file, msg, notice, SELF, T0 } from './fixtures.ts';
 
 const inbox = (over: Partial<RawInbox> = {}): RawInbox => ({ conversations: [conv()], typing: [], loading: false, loadedFromDb: true, keysChecked: true, more: false, failed: false, ...over });
-const open = (messages: RawMessages['messages'], over: Partial<RawMessages> = {}): RawMessages => ({ conv: '1001-2002', legacy: true, participants: [], readOnly: false, readOnlyReason: null, older: false, quiet: true, messages, notices: [], other: {}, ...over });
+const open = (messages: RawMessages['messages'], over: Partial<RawMessages> = {}): RawMessages => ({ conv: '1001-2002', legacy: true, participants: [], readOnly: false, readOnlyReason: null, older: false, newest: false, quiet: true, messages, notices: [], other: {}, ...over });
 const types = (evs: { t: string }[]) => evs.map((e) => e.t);
 
 test('the inbox: people, then conversations, then read state; once each until something changes', () => {
@@ -86,6 +86,41 @@ test('deletes: a message the page hides, and one gone from inside the loaded ran
   // m2 vanished between m1 and m3: deleted. A window that no longer reaches m1 deletes nothing.
   expect(ingestMessages(st, open([three[0]!, three[2]!]))).toEqual([{ t: 'delete', conversation: '1001-2002', nativeId: 'm2' }]);
   expect(ingestMessages(st, open([msg({ id: 'm3', seq: '3' }), msg({ id: 'm4', seq: '4' })])).filter((e) => e.t === 'delete')).toEqual([]);
+});
+
+test('the newest message unsent: gone past the end of a list that reaches the newest, once the inbox row agrees', () => {
+  const st = new XState();
+  st.selfId = SELF;
+  const row = (lastSeq: string) => ingestInbox(st, inbox({ conversations: [conv({ lastSeq })] }));
+  const gone = (messages: RawMessages['messages'], over: Partial<RawMessages> = {}) => ingestMessages(st, open(messages, over)).filter((e) => e.t === 'delete');
+  const [m1, m2, m3] = [msg({ id: 'm1', seq: '1' }), msg({ id: 'm2', seq: '2' }), msg({ id: 'm3', seq: '3' })];
+  row('3');
+  ingestMessages(st, open([m1, m2, m3], { newest: true }));
+  // A page cut off before a time (history) holds no newest message: nothing past its end is taken for gone.
+  row('2');
+  expect(gone([m1, m2])).toEqual([]);
+  // The row still names something as new as m3 (it has not caught up, or a reaction came after): m3 stays.
+  row('3');
+  expect(gone([m1, m2], { newest: true })).toEqual([]);
+  row('2');
+  expect(gone([m1, m2], { newest: true })).toEqual([{ t: 'delete', conversation: '1001-2002', nativeId: 'm3' }]);
+  // Told once, and with one message left in the list too.
+  row('1');
+  expect(gone([m1], { newest: true })).toEqual([{ t: 'delete', conversation: '1001-2002', nativeId: 'm2' }]);
+  expect(gone([m1], { newest: true })).toEqual([]);
+});
+
+test('a row that changes what it shows with no newer message (a reaction, an edit, an unsend) is looked at again', () => {
+  const st = new XState({ '1001-2002': '3' });
+  st.selfId = SELF;
+  // The first mark after a start is only remembered: nothing to compare it with.
+  expect(ingestInbox(st, inbox({ conversations: [conv({ mark: 'a' })] })).newer).toEqual([]);
+  expect(ingestInbox(st, inbox({ conversations: [conv({ mark: 'a', unread: 1 })] })).newer).toEqual([]);
+  expect(ingestInbox(st, inbox({ conversations: [conv({ mark: 'b' })] })).newer).toEqual(['1001-2002']);
+  expect(ingestInbox(st, inbox({ conversations: [conv({ mark: 'b' })] })).newer).toEqual([]);
+  // A row with no mark (an older page) neither forgets the last one nor asks for a look.
+  expect(ingestInbox(st, inbox({ conversations: [conv()] })).newer).toEqual([]);
+  expect(ingestInbox(st, inbox({ conversations: [conv({ mark: 'b' })] })).newer).toEqual([]);
 });
 
 test('replies name their target by sequence number once it is known; participants update the conversation', () => {

@@ -25,7 +25,8 @@
  *
  * Conversations this hook opens to read are "quiet": the UI's own read marking (VisibleReadableItemsChanged, sent for
  * whatever is on screen) is held back for them, so reading history does not mark anything read. markRead sends that
- * same event on purpose.
+ * same event on purpose. `reveal` opens a conversation the same way and leaves it open, for whoever looks at the live
+ * view ("shown in the client", below).
  *
  * Diagnostics (`diagnose`) give shapes only: Kotlin class names, key names, value types, counts. Never values.
  * It talks to content.js over the channel in main-world.js (put in below when the extension is copied), which also
@@ -470,6 +471,14 @@
           e.sub && e.sub.cancel();
         } catch (err) {}
         dms.delete(id);
+        // Someone in the live view closed what reveal had put there (the hook's own closing forgets it first): it is
+        // no longer ours, and if they open it again its read marks are theirs.
+        if (shown === id) {
+          shown = null;
+          if (openedByUs === id) openedByUs = null;
+          quiet.delete(id);
+          pendingQuiet.delete(id);
+        }
         post({ t: 'closed', conv: id });
       }
     }
@@ -1149,7 +1158,12 @@
 
   let openedByUs = null;
   let closeTimer = null;
-  /** Make `conv` the open conversation (quietly unless asked), run `f(dm)`, and close it again a little later. */
+  /** The conversation `reveal` opened and left open: no timer closes it, only the next conversation that has to open. */
+  let shown = null;
+  /**
+   * Make `conv` the open conversation (quietly unless asked), run `f(dm)`, and close it again a little later, unless
+   * it is the one being shown.
+   */
   async function withConversation(conv, f, opts) {
     opts = opts || {};
     clearTimeout(closeTimer);
@@ -1180,7 +1194,7 @@
     try {
       return await f(e.dm);
     } finally {
-      if (openedByUs === conv) closeTimer = setTimeout(() => void serial(() => closeConversation(conv)), opts.keepMs || 8000);
+      if (openedByUs === conv && shown !== conv) closeTimer = setTimeout(() => void serial(() => closeConversation(conv)), opts.keepMs || 8000);
     }
   }
   async function openConversation(conv) {
@@ -1202,6 +1216,7 @@
   async function closeConversation(conv) {
     const e = dms.get(conv);
     if (openedByUs === conv) openedByUs = null;
+    if (shown === conv) shown = null;
     if (e) {
       const D = K.DmEvent;
       let back = null;
@@ -1481,6 +1496,23 @@
     });
   }
 
+  // ----------------------------------------------------------- shown in the client (reveal)
+  /**
+   * A conversation opened in the client's own window for whoever looks at the live view, and left open. It is opened
+   * as reading opens one: quietly, so the read marks the UI makes for what is on screen are held for as long as it is
+   * ours (`held` says whether they are). No timer closes it; like any conversation of ours it is closed when a later
+   * command needs another one open, since the UI has one. A conversation someone opened by hand in the live view is
+   * left as it is: what it marks read is their own.
+   */
+  async function cmdReveal(cmd) {
+    const conv = String(cmd.conv || '');
+    if (!/^[\w:-]{1,80}$/.test(conv)) throw new Error('what to show?');
+    return withConversation(conv, async () => {
+      const ours = openedByUs === conv;
+      if (ours) shown = conv;
+      return { path: location.pathname, ours, held: ours && quiet.has(conv) && hooks.quietReads.ok };
+    });
+  }
   // ------------------------------------------------------- requests, new chats, groups, typing, forwarding
   // What X's chat offers past reading and writing in a conversation, each the way its own screens do it: the
   // Requests page's component (message requests, and Accept / Delete / Block on them), New message (open a
@@ -3334,6 +3366,8 @@
         return serial(() => cmdMarkRead(cmd));
       case 'media':
         return serial(() => cmdMedia(cmd));
+      case 'reveal':
+        return serial(() => cmdReveal(cmd));
       case 'sync':
         return serial(() => withConversation(cmd.conv, async () => ({ count: (emitMessages(cmd.conv) || { messages: [] }).messages.length })));
       case 'feed':

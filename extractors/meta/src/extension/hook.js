@@ -861,12 +861,51 @@
       await sleep(100);
     }
   }
+  /** A chat's own link in the page's chat list: `/t/<key>` on Messenger (`/e2ee/t/` for an encrypted chat), `/direct/t/<key>` on Instagram. */
+  const threadLink = (key) => document.querySelector(`a[href*="/t/${key}/"], a[href$="/t/${key}"]`);
   async function openThread(key) {
     if (onThreadPage(key)) return;
-    const a = document.querySelector(`a[href*="/t/${key}/"], a[href$="/t/${key}"]`);
+    const a = threadLink(key);
     if (!a) throw new Error('that chat is not in the page’s chat list; open it once in the live view');
     a.click();
     await until(() => onThreadPage(key), 8000, 'the chat');
+  }
+
+  // ------------------------------------------------- shown in the client (reveal)
+  // A chat opened in the client's own window for whoever looks at the live view, and left open: its own link in the
+  // page's chat list is clicked, as the composer's way of sending clicks it, and nothing else. The client does what it
+  // does when a chat is opened, which on both sites includes marking it read (Messenger's `markRead` here is opening
+  // the chat; Instagram's thread view commits its mark-read mutation), and nothing in the hook holds that back: the
+  // extractor asks the owner before it sends this command. Nothing closes the chat again; the next chat the composer
+  // has to open replaces it. Neither client is taken to one message from here.
+  /** Whether the page has chat links to click at all: what `reveal` needs (probe: `<backend>.reveal`). */
+  function chatLinks() {
+    try {
+      return typeof document !== 'undefined' && !!document && !!document.querySelector(isInstagram() ? 'a[href*="/direct/t/"]' : 'a[href*="/t/"]');
+    } catch (e) {
+      return false;
+    }
+  }
+  /** The ids a chat's link may carry: Messenger's thread key; on Instagram the thread's messaging id or its Instagram id. */
+  function linkKeys(thread) {
+    if (mode === 'ls') return LS.native.has(thread) ? [thread] : null;
+    const rec = threadRec(thread);
+    if (!rec) return null;
+    const ig = idOf(field(rec, 'thread_id'));
+    return ig && ig !== thread ? [thread, ig] : [thread];
+  }
+  async function reveal(cmd) {
+    const thread = String(cmd.thread || '');
+    if (!/^\d{1,40}$/.test(thread)) throw new Error('what to show?');
+    const keys = linkKeys(thread);
+    if (!keys) throw new Error('unknown chat');
+    if (typeof document === 'undefined' || !document) throw new Error('the page has no chat list to open a chat from');
+    const shown = () => keys.find(onThreadPage);
+    if (shown()) return { ok: true, path: location.pathname, was: 'open' };
+    const key = keys.find(threadLink);
+    if (!key) throw new Error('that chat is not in the page’s chat list; open it once in the live view');
+    await openThread(key);
+    return { ok: true, path: location.pathname, was: 'opened' };
   }
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   async function composerSend(key, text) {
@@ -953,6 +992,8 @@
         await openThread(cmd.thread);
         return { ok: true, via: 'opened' };
       }
+      case 'reveal':
+        return reveal(cmd);
       case 'typing':
         throw new Error('typing is not hooked for Messenger');
       case 'history':
@@ -1487,6 +1528,8 @@
         await commit('useIGDMarkThreadAsReadMutation.graphql', { data: { item_id: '', message_id: last }, metadata: { ig_thread_igid: ig } });
         return { ok: true, via: 'useIGDMarkThreadAsReadMutation' };
       }
+      case 'reveal':
+        return reveal(cmd);
       case 'history':
         return slHistory(cmd);
       case 'media': {
@@ -1616,6 +1659,7 @@
       found('ls.unsend', task('33'), 'optional');
       found('ls.markRead', task('21') || 'opening the chat', 'optional');
       found('ls.history', task('228') || 'local', 'optional');
+      found('ls.reveal', chatLinks() ? 'the chat list’s links' : null, 'optional');
       found('maw.bridge', defined('MAWBridge') ? 'MAWBridge' : null, 'optional');
     } else if (mode === 'slide') {
       forget('ls.');
@@ -1633,6 +1677,7 @@
       found('slide.typingOut', named('IGDMAPISendTypingIndicator'), 'optional');
       found('slide.markRead', defined('useIGDMarkThreadAsReadMutation.graphql') && (defined('CometRelay') || defined('relay-runtime')) ? 'useIGDMarkThreadAsReadMutation' : null, 'optional');
       found('slide.history', defined('IGDMessageListOffMsysQuery.graphql') ? 'IGDMessageListOffMsysQuery' : null, 'optional');
+      found('slide.reveal', chatLinks() ? 'the chat list’s links' : null, 'optional');
       if (snap === 'sent') found('slide.typingIn', slWatchTyping() ? 'IGDTypingIndicatorTransformer' : null, 'optional');
     }
   }

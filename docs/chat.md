@@ -759,6 +759,38 @@ On Discord (hook.js "shown in the client", "apps inside the client"; src/surface
   access your Discord account" the first time an account opens an app, in a dialog of its own that is larger than the
   app's panel, so dither-chat shows the whole screen until it is answered. Allowing an app is the owner's to press.
 
+On X (hook.js "shown in the client"; src/reveal.ts; [x.md](x.md), "Shown in the client"):
+
+- **A DM conversation** (a group and a request's conversation too) is opened in the chat the way reading opens one,
+  quietly: the read marks X's UI makes for what is on screen are held, so nothing is marked read, nobody is told, and
+  no question is asked. It is left open, with no close set for it, until the extractor has to open another
+  conversation (the UI holds one) or the owner closes it in the live view; from then
+  on it is the owner's again, and so are its reads. `markRead` on the shown conversation still sends its one read.
+  While the hook that holds read marks has not been found (it is looked for once a conversation has been open), the
+  first `reveal` does nothing and answers `{ confirm: "X may mark this chat read, and tell them you have seen their
+  messages, once it is open in its app." }`.
+- **A message** in a DM: X's client is not taken to one message from here. The conversation is shown and the reply's
+  `note` says so.
+- **Only the chat.** The Notifications conversation and the logged posts are pages outside the chat: showing one
+  would take the client off its Chat page, where nothing is read meanwhile, and would mark the notifications seen or
+  count a view of the post. They are refused ("only a chat is shown in X from here: open a post by its link"), as is
+  a conversation X has not shown this account.
+
+On Messenger and Instagram (extractors/meta hook.js "shown in the client"; src/reveal.ts):
+
+- **It always asks first.** Opening a chat in either client marks it read and tells the others you have seen their
+  messages (on Messenger opening the chat is the hook's own way to mark it read; Instagram's thread view commits its
+  mark-read mutation), and nothing in the hook holds that back. The first `reveal` asks the page nothing and answers
+  `{ confirm: "Messenger marks the chat read, and tells them you have seen their messages, once it is open in its
+  app." }` (on Instagram, "Instagram marks the chat read, …"). Sent again with `confirm: true`, the chat is opened.
+- **Opening** is one click on the chat's own link in the page's chat list (`/t/<id>/`, `/e2ee/t/<id>/` for an
+  encrypted chat, on Instagram `/direct/t/<id>/` by either of the thread's two ids), as sending through Messenger's
+  composer opens one. The chat is left open; the next chat the hook has to open replaces it. A chat that is not in the
+  page's list is refused ("open it once in the live view"), as is one the page does not hold.
+- **A message:** neither client is taken to one message from here. The chat is shown and the reply's `note` says so.
+- **The capability** rests on the hook point `ls.reveal` or `slide.reveal`: the page has chat links to click. Where it
+  has none (a page that is not showing its chat list), `reveal` is left out of `hello` and the command says why.
+
 ## Keeping the protocol in step
 
 `packages/chat-protocol` is a copy of dither-chat's `packages/protocol`, made at dither-chat 3598604. Until dither-chat

@@ -39,7 +39,7 @@ test('everything found and the chats loaded: online, every layer ok, every capab
     ['sending', 'ok'],
   ]);
   expect(c.layers.find((l) => l.name === 'signed in')!.note).toBe('as @pat_x');
-  expect(c.capabilities).toEqual(['liveView', 'media', 'history', 'markRead', 'send', 'sendMedia', 'edit', 'redact', 'react', 'typing', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup']);
+  expect(c.capabilities).toEqual(['liveView', 'media', 'history', 'markRead', 'send', 'sendMedia', 'edit', 'redact', 'react', 'typing', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'reveal']);
   expect(c.details['hook.graph']).toBe('found (name)');
 });
 
@@ -66,7 +66,7 @@ test('sending not found: read-only, said plainly, and the hub is told it cannot 
   const c = compute(facts({ selfTest: selfTest(['send', 'edit', 'typing']) }));
   expect(c).toMatchObject({ status: 'attention', attention: { kind: 'selector_broken', message: 'X changed: sending was not found, so this account only reads (see its hooks)', liveView: false } });
   expect(c.layers.at(-1)).toEqual({ name: 'sending', state: 'failed', note: 'read-only: the composer events were not found' });
-  expect(c.capabilities).toEqual(['liveView', 'media', 'history', 'markRead', 'redact', 'react', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup']);
+  expect(c.capabilities).toEqual(['liveView', 'media', 'history', 'markRead', 'redact', 'react', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'reveal']);
   // Only one feature missing: it says which, and the rest goes on.
   const noEdit = compute(facts({ selfTest: selfTest(['edit']) }));
   expect(noEdit.status).toBe('online');

@@ -159,7 +159,7 @@ it(
       'hook.typing': 'found (composer)',
       'hook.forward': 'found (action)',
     });
-    expect(helloOf(acc)).toMatchObject({ network: 'x', capabilities: ['liveView', 'media', 'history', 'markRead', 'send', 'sendMedia', 'edit', 'redact', 'react', 'typing', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'profile', 'posts', 'postActions', 'publish', 'translate', 'unpublish', 'postReactors', 'home', 'postMedia', 'likes'] });
+    expect(helloOf(acc)).toMatchObject({ network: 'x', capabilities: ['liveView', 'media', 'history', 'markRead', 'send', 'sendMedia', 'edit', 'redact', 'react', 'typing', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'reveal', 'profile', 'posts', 'postActions', 'publish', 'translate', 'unpublish', 'postReactors', 'home', 'postMedia', 'likes'] });
     const lv = m!.router.liveView(acc)!;
     expect(lv).toEqual({ vncSocket: join(m!.store.account(acc)!.dir, 'vnc.sock'), width: 1280, height: 800 });
     expect(await rfbBanner(lv.vncSocket)).toMatch(/^RFB \d{3}\.\d{3}/);
@@ -691,6 +691,15 @@ it(
     await call('markRead', { conversation: GROUP, upTo: fake.msgs.filter((x) => x.conv === GROUP).at(-1)!.id });
     const read = fake.calls.filter((c) => c.op === 'read');
     expect(read).toEqual([{ op: 'read', conv: GROUP, seq: fake.msgs.filter((x) => x.conv === GROUP).at(-1)!.seq }]);
+
+    // Shown in the client (docs/x.md "Shown in the client"): the conversation is opened in the page with no question
+    // and nothing to say, which is the reply when its read marks are held; a message in it comes to the conversation
+    // and a note; and no read goes to X for either.
+    expect(await call('reveal', { conversation: DIRECT })).toEqual({});
+    expect(await call('reveal', { conversation: DIRECT, message: hey.id })).toEqual({ note: 'The conversation is shown; X cannot be taken to one message in it.' });
+    expect(fake.calls.filter((c) => c.op === 'read')).toEqual(read);
+    // Only a chat: the notifications and the logged posts are pages outside it.
+    await expect(call('reveal', { conversation: `feed:${SELF.id}` })).rejects.toThrow(/only a chat is shown in X from here/);
   },
   180_000,
 );
@@ -1010,7 +1019,7 @@ it(
     expect(st.attention.message).toMatch(/only reads/);
     expect(st.layers.find((l: any) => l.name === 'sending')).toMatchObject({ state: 'failed', note: 'read-only: the composer events were not found' });
     expect(st.details).toMatchObject({ 'hook.send': 'missing', 'hook.edit': 'missing', 'hook.history': 'found (event)', 'hook.classes': 'found (module)' });
-    expect(helloOf(id).capabilities).toEqual(['liveView', 'media', 'history', 'markRead', 'redact', 'react', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'profile', 'posts', 'postActions', 'publish', 'translate', 'unpublish', 'postReactors', 'home', 'postMedia', 'likes']);
+    expect(helloOf(id).capabilities).toEqual(['liveView', 'media', 'history', 'markRead', 'redact', 'react', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'reveal', 'profile', 'posts', 'postActions', 'publish', 'translate', 'unpublish', 'postReactors', 'home', 'postMedia', 'likes']);
     // It still reads.
     await until(() => evs(id).some((e) => e.t === 'message' && e.message.conversation === GROUP), 60_000, 'messages while read-only');
     const d = await call('action', { action: 'diagnose' }, id);

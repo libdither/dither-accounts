@@ -64,7 +64,34 @@ export interface RawReaction {
   attachmentId: string | null;
 }
 
+/** A post sent in a message, as far as the client had it: its words, time, author and pictures once X resolved it. */
+export interface RawSharedPost {
+  id: string;
+  url: string | null;
+  /** The client's own name for how far it got: ResolvedPost, NeedsResolution, FailedToLoad, PostNotVisibleOrDeleted. */
+  state: string | null;
+  text: string | null;
+  ts: number | null;
+  author: RawUser | null;
+  media: { url: string; type: string | null }[];
+}
+/** A link's card on a message (UrlCard), or a card X draws itself (UnifiedCard, Jetfuel: only its address). */
+export interface RawCard {
+  url: string | null;
+  title: string | null;
+  site: string | null;
+  image: string | null;
+  state: string | null;
+}
+
 export interface RawAttachment {
+  /** What it is: a file, a post, a link's card, a card X draws itself, a payment, something unknown, or media held until a request is accepted. */
+  what: 'media' | 'post' | 'card' | 'embed' | 'payment' | 'unknown' | 'blocked';
+  post: RawSharedPost | null;
+  card: RawCard | null;
+  payment: { amountMicro: number | null; currency: string | null; memo: string | null; pending: boolean | null } | null;
+  /** A video's, GIF's or voice message's length. */
+  durationMs: number | null;
   index: number;
   id: string | null;
   kind: string | null;
@@ -99,6 +126,59 @@ export interface RawMessage {
   replyTo: { seq: string | null; id: string | null } | null;
   reactions: RawReaction[];
   attachments: RawAttachment[];
+  /** t.co links in the text and where each goes; the people it mentions. */
+  links: { url: string; expanded: string }[];
+  mentions: { id: string; handle: string }[];
+  /** A call's card: it started, ended (with its length) or was missed. */
+  call: RawCall | null;
+  /** A forwarded message's own words. */
+  forwardText: string | null;
+  /** X's read status of it (Sent, Read), and in a group who saw it as X says: everyone, or how many. */
+  read: string | null;
+  seenBy: 'everyone' | number | null;
+  /** A disappearing message: how long it lives, and since when (null: the clock has not started). */
+  ttlMs: number | null;
+  ttlFrom: number | null;
+}
+
+export interface RawCall {
+  state: 'started' | 'ended' | 'missed';
+  audioOnly: boolean | null;
+  group: boolean | null;
+  received: boolean | null;
+  durationMs: number | null;
+}
+
+/**
+ * What a conversation says between messages (X's InformationalItem): `kind` is its contents' class (AddedGroupMembers,
+ * RemovedGroupMembers, AddedGroupAdmins, RemovedGroupAdmins, ChangedGroupTitle, ChangedGroupDescription,
+ * ChangedGroupAvatar, GroupInviteEnabled, GroupInviteDisabled, DefaultTtlChanged, MessagePinned,
+ * MessageRequestAccepted, CKeyChanged, ConversationUpgraded, UndecryptableMessage, AVCallStarted, AVCallEnded,
+ * AVCallMissed, UsedXNumber).
+ */
+export interface RawNotice {
+  id: string;
+  conv: string;
+  seq: string | null;
+  ts: number;
+  kind: string;
+  sender: string | null;
+  senderUser: RawUser | null;
+  mine: boolean | null;
+  /** Who it happened to (added, removed, made admin). */
+  users: string[];
+  people: RawUser[];
+  /** The new title or description, or a pinned message's preview. */
+  text: string | null;
+  removed: boolean | null;
+  ttlMs: number | null;
+  audioOnly: boolean | null;
+  group: boolean | null;
+  received: boolean | null;
+  durationMs: number | null;
+  accountDeleted: boolean | null;
+  /** What a pinned message holds, by X's name (Photo, Video, Gif, VoiceMessage, File, Link, Post). */
+  pinned: string | null;
 }
 
 export interface RawInbox {
@@ -116,9 +196,12 @@ export interface RawMessages {
   legacy: boolean | null;
   participants: string[];
   readOnly: boolean;
+  /** Why nothing can be written here, by X's name (InboxClosed, IsBlockingMe, RemovedFromGroup, …); null when it can. */
+  readOnlyReason: string | null;
   older: boolean;
   quiet: boolean;
   messages: RawMessage[];
+  notices: RawNotice[];
   /** Items that are not messages (date separators, notices), by Kotlin class: counts only. */
   other: Record<string, number>;
 }
@@ -192,7 +275,7 @@ export interface OutFile {
  * pending until the first read). upload: the composer's media uploader (INIT, APPEND, FINALIZE; its lazy chunk loaded
  * as the reply composer loads it; pending until the first post with media).
  */
-export const FEED_HOOK_NAMES = ['webpack', 'store', 'endpoints', 'notifications', 'profiles', 'posts', 'actions', 'reactors', 'home', 'upload'] as const;
+export const FEED_HOOK_NAMES = ['webpack', 'store', 'endpoints', 'notifications', 'profiles', 'posts', 'actions', 'reactors', 'home', 'upload', 'people', 'cards'] as const;
 export type FeedHookName = (typeof FEED_HOOK_NAMES)[number];
 
 /** A feed read's answer: the notifications timeline as X's GraphQL gives it, whitelisted (unknown until feed.ts checks it). */
@@ -212,6 +295,16 @@ export interface PostReply {
 export interface PostActReply {
   liked?: boolean;
   reposted?: boolean;
+  bookmarked?: boolean;
+}
+/** Someone followed, unfollowed, blocked or unblocked, or looked up: the user as X then has them, whitelisted. */
+export interface UserReply {
+  user: unknown;
+}
+/** A poll vote cast: the choice (from 1) and the post read back (TweetResultByRestId's `{ result }`, null when that read failed). */
+export interface VoteReply {
+  voted: number;
+  tweet: unknown;
 }
 /**
  * A post made: its id (null when X's answer did not say), what sendTweet gave (normalized: `{ entities: { tweets },
@@ -248,15 +341,19 @@ export type Down =
   | { kind: 'feed'; count: number; cursor?: string }
   | { kind: 'profile'; user: string }
   | { kind: 'post'; post: string; cursor?: string }
-  | { kind: 'postAct'; post: string; act: 'like' | 'unlike' | 'repost' | 'unrepost' }
-  | { kind: 'publish'; text: string; replyTo?: string; quote?: string; replies?: ReplyControl; files?: OutFile[] }
+  | { kind: 'postAct'; post: string; act: 'like' | 'unlike' | 'repost' | 'unrepost' | 'bookmark' | 'unbookmark' }
+  | { kind: 'publish'; text: string; replyTo?: string; quote?: string; replies?: ReplyControl; files?: OutFile[]; poll?: { options: string[]; minutes: number } }
+  // How you stand with someone (hook 'people'), one person by id or handle (hook 'profiles'), a poll vote (hook 'cards').
+  | { kind: 'relate'; user: string; act: 'follow' | 'unfollow' | 'block' | 'unblock' | 'mute' | 'unmute' }
+  | { kind: 'user'; user?: string; handle?: string }
+  | { kind: 'vote'; post: string; choice: number }
   | { kind: 'unpublish'; post: string }
   | { kind: 'home'; feed: 'following' | 'foryou'; count: number; cursor?: string }
   | { kind: 'likes'; user: string; count: number; cursor?: string }
   | { kind: 'reactors'; post: string; of: 'like' | 'repost'; cursor?: string }
   | { kind: 'translate'; post: string; to: string; lang?: string }
   | { kind: 'selftest' }
-  | { kind: 'diagnose' }
+  | { kind: 'diagnose'; conv?: string }
   | { kind: 'inbox' }
   | { kind: 'sync'; conv: string }
   | { kind: 'history'; conv: string; beforeTs?: number; limit: number }

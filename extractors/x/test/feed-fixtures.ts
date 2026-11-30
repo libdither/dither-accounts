@@ -20,6 +20,9 @@ export interface Person {
   /** They follow you; you follow them. */
   followsYou?: boolean;
   followedByMe?: boolean;
+  /** You blocked them; their posts are protected (a follow asks them first). */
+  blockedByMe?: boolean;
+  protected?: boolean;
 }
 
 export const ME: Person = { id: '1001', handle: 'pat_x', name: 'Pat X' };
@@ -30,6 +33,9 @@ export const FINN: Person = { id: '7007', handle: 'finn_f', name: 'Finn F', loca
 /** Someone you follow who shows up only in a For you line ("Ann Lee liked") and in who to follow. */
 export const ANN: Person = { id: '8008', handle: 'ann_lee', name: 'Ann Lee', createdAt: Date.UTC(2018, 3, 3, 9), followers: 210, following: 180, posts: 640, followsYou: true, followedByMe: true };
 /** An advertiser. */
+/** Two people nothing else here is about: a stranger to follow and unfollow, and one whose posts are protected. */
+export const HAL: Person = { id: '1212', handle: 'hal_h', name: 'Hal H', bio: 'beans', createdAt: Date.UTC(2021, 4, 4, 4), followers: 5, following: 9, posts: 31, followsYou: false, followedByMe: false };
+export const IDA: Person = { id: '1313', handle: 'ida_i', name: 'Ida I', createdAt: Date.UTC(2022, 1, 2, 3), followers: 40, following: 41, posts: 7, followsYou: false, followedByMe: false, protected: true };
 export const SHOP: Person = { id: '9009', handle: 'seed_shop', name: 'Seed Shop', followers: 9000, following: 3, posts: 120 };
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -84,9 +90,9 @@ export function userNew(p: Person) {
     location: { location: p.location ?? '' },
     media_permissions: { can_media_tag: true },
     parody_commentary_fan_label: 'None',
-    privacy: { protected: false },
+    privacy: { protected: !!p.protected },
     profile_image_shape: 'Circle',
-    relationship_perspectives: { followed_by: !!p.followsYou, following: !!p.followedByMe },
+    relationship_perspectives: { followed_by: !!p.followsYou, following: !!p.followedByMe, ...(p.blockedByMe ? { blocking: true } : {}) },
     tipjar_settings: {},
     verification: { verified: false },
   };
@@ -110,6 +116,8 @@ export function userOld(p: Person) {
       entities: bioEntities(p),
       followed_by: !!p.followsYou,
       following: !!p.followedByMe,
+      ...(p.blockedByMe ? { blocking: true } : {}),
+      ...(p.protected ? { protected: true } : {}),
       followers_count: p.followers ?? 0,
       friends_count: p.following ?? 0,
       location: p.location ?? '',
@@ -138,6 +146,8 @@ export function userFlat(p: Person) {
           created_at: u.core.created_at,
           following: !!p.followedByMe,
           followed_by: !!p.followsYou,
+          ...(p.blockedByMe ? { blocking: true } : {}),
+          ...(p.protected ? { protected: true } : {}),
           is_blue_verified: false,
           profile_image_shape: 'Circle',
         },
@@ -162,12 +172,88 @@ export interface PostOpts {
   /** A long post's whole text (`note_tweet`); `text` is then its first 275 characters. */
   note?: string;
   urls?: { url: string; expanded: string; display: string }[];
-  media?: { url: string; type: 'photo' | 'video' | 'animated_gif'; img: string; w: number; h: number; alt?: string; durationMs?: number }[];
+  media?: { url: string; type: 'photo' | 'video' | 'animated_gif'; img: string; w: number; h: number; alt?: string; durationMs?: number; variants?: { content_type: string; url: string; bitrate?: number }[]; sensitive?: { adult_content?: boolean; graphic_violence?: boolean; other?: boolean } }[];
   counts?: { replies?: number; reposts?: number; likes?: number; quotes?: number; views?: number };
   /** What the signed-in account did to it (`legacy.favorited`, `legacy.retweeted`). */
   viewer?: { liked?: boolean; reposted?: boolean };
   /** The language X says it is in (`legacy.lang`); 'en' by default. */
   lang?: string;
+  /** A card (linkCard, pollCard), an article (articleOf), a community note (communityNote), a community (communityOf). */
+  card?: any;
+  article?: any;
+  birdwatch?: any;
+  community?: any;
+  /** Who may reply (`legacy.conversation_control.policy`): 'Community', 'ByInvitation', 'Verified'. */
+  policy?: string;
+  /** This post is a later edit of the post with this id. */
+  editOf?: string;
+  bookmarked?: boolean;
+  bookmarks?: number;
+}
+
+const binding = (key: string, v: string | boolean | { url: string; width: number; height: number }) =>
+  typeof v === 'string' ? { key, value: { string_value: v, type: 'STRING' } } : typeof v === 'boolean' ? { key, value: { boolean_value: v, type: 'BOOLEAN' } } : { key, value: { image_value: v, type: 'IMAGE' } };
+/** A link's card (`card.legacy`): summary (a small picture), summary_large_image, or player. `short` is its t.co link. */
+export function linkCard(o: { name: 'summary' | 'summary_large_image' | 'player'; short: string; title: string; description?: string; domain: string; image?: string }) {
+  const key = o.name === 'summary' ? 'thumbnail_image_original' : o.name === 'player' ? 'player_image_original' : 'photo_image_full_size_original';
+  return {
+    rest_id: o.short,
+    legacy: {
+      name: o.name,
+      url: o.short,
+      card_platform: { platform: { audience: { name: 'production' }, device: { name: 'Swift', version: '12' } } },
+      binding_values: [binding('card_url', o.short), binding('title', o.title), ...(o.description ? [binding('description', o.description)] : []), binding('domain', o.domain), binding('vanity_url', o.domain), ...(o.image ? [binding(key, { url: o.image, width: 1200, height: 628 })] : [])],
+    },
+  };
+}
+/** A poll's card: `choices` as [label, votes], when it ends, whether its counts are final, and the choice you made (from 1). */
+export function pollCard(o: { id: string; choices: [string, number][]; endsAt: number; final?: boolean; selected?: number }) {
+  const uri = `card://${o.id}`;
+  return {
+    rest_id: uri,
+    legacy: {
+      name: `poll${o.choices.length}choice_text_only`,
+      url: uri,
+      binding_values: [
+        ...o.choices.flatMap(([label, n], i) => [binding(`choice${i + 1}_label`, label), binding(`choice${i + 1}_count`, String(n))]),
+        binding('end_datetime_utc', new Date(o.endsAt).toISOString().replace(/\.\d+Z$/, 'Z')),
+        binding('counts_are_final', !!o.final),
+        binding('duration_minutes', '1440'),
+        binding('api', 'capi://passthrough/1'),
+        binding('card_url', 'https://x.com'),
+        ...(o.selected ? [binding('selected_choice', String(o.selected))] : []),
+      ],
+    },
+  };
+}
+/** An X Article on a post: its title, preview and cover; with `blocks`, its editor state (the post's own page). */
+export function articleOf(o: { id: string; title: string; preview: string; cover?: string; blocks?: any[]; entityMap?: any[]; media?: { id: string; url: string }[] }) {
+  return {
+    article_results: {
+      result: {
+        rest_id: o.id,
+        id: b64(`ArticleEntity:${o.id}`),
+        title: o.title,
+        preview_text: o.preview,
+        ...(o.cover ? { cover_media: { media_key: `3_${o.id}`, media_id: `${o.id}9`, media_info: { __typename: 'ApiImage', original_img_url: o.cover, original_img_width: 1500, original_img_height: 600 } } } : {}),
+        ...(o.blocks ? { content_state: { blocks: o.blocks, entityMap: o.entityMap ?? [] } } : {}),
+        ...(o.media ? { media_entities: o.media.map((m) => ({ media_key: `3_${m.id}`, media_id: m.id, media_info: { __typename: 'ApiImage', original_img_url: m.url, original_img_width: 800, original_img_height: 600 } })) } : {}),
+        lifecycle_state: { modified_at_secs: 1 },
+        metadata: { first_published_at_secs: 1 },
+      },
+    },
+  };
+}
+/** A block of an article's editor state. */
+export function block(type: string, text: string, styles: [number, number, string][] = [], entities: [number, number, number][] = []) {
+  return { key: Math.abs(text.length * 31 + type.length).toString(36), data: {}, type, text, inlineStyleRanges: styles.map(([offset, length, style]) => ({ offset, length, style })), entityRanges: entities.map(([offset, length, key]) => ({ offset, length, key })) };
+}
+/** A community note under a post (`birdwatch_pivot`). */
+export function communityNote(text: string, noteId: string) {
+  return { destinationUrl: `https://twitter.com/i/birdwatch/n/${noteId}`, title: 'Readers added context they thought people might want to know', shorttitle: 'Readers added context', subtitle: { text, entities: [] }, footer: { text: 'Context is written by people who use X, and appears when rated helpful by others. Find out more.', entities: [] }, iconType: 'BirdwatchV1Icon', note: { rest_id: noteId }, visualStyle: 'Default' };
+}
+export function communityOf(id: string, name: string) {
+  return { result: { __typename: 'Community', id_str: id, name, description: '', role: 'NonMember', member_count: 10 } };
 }
 
 /** A post (`Tweet`), as the timelines carry it. */
@@ -188,7 +274,8 @@ export function tweet(o: PostOpts): any {
     type: m.type,
     url: m.url,
     ...(m.alt ? { ext_alt_text: m.alt } : {}),
-    ...(m.durationMs ? { video_info: { aspect_ratio: [16, 9], duration_millis: m.durationMs, variants: [{ content_type: 'video/mp4', url: 'https://video.twimg.com/v.mp4' }] } } : {}),
+    ...(m.durationMs || m.variants ? { video_info: { aspect_ratio: [16, 9], ...(m.durationMs ? { duration_millis: m.durationMs } : {}), variants: m.variants ?? [{ content_type: 'video/mp4', url: 'https://video.twimg.com/v.mp4' }] } } : {}),
+    ...(m.sensitive ? { sensitive_media_warning: m.sensitive } : {}),
     original_info: { height: m.h, width: m.w, focus_rects: [] },
     sizes: { large: { h: m.h, w: m.w, resize: 'fit' } },
   }));
@@ -197,15 +284,20 @@ export function tweet(o: PostOpts): any {
     rest_id: o.id,
     core: { user_results: { result: user } },
     unmention_data: {},
-    edit_control: { edit_tweet_ids: [o.id], editable_until_msecs: String(o.ts + 3600_000), is_edit_eligible: true, edits_remaining: '5' },
+    edit_control: o.editOf ? { initial_tweet_id: o.editOf, edit_control_initial: { edit_tweet_ids: [o.editOf, o.id], editable_until_msecs: String(o.ts + 3600_000), is_edit_eligible: true, edits_remaining: '4' } } : { edit_tweet_ids: [o.id], editable_until_msecs: String(o.ts + 3600_000), is_edit_eligible: true, edits_remaining: '5' },
+    ...(o.card ? { card: o.card } : {}),
+    ...(o.article ? { article: o.article } : {}),
+    ...(o.birdwatch ? { birdwatch_pivot: o.birdwatch } : {}),
+    ...(o.community ? { community_results: o.community } : {}),
     is_translatable: false,
     views: { count: String(o.counts?.views ?? 100), state: 'EnabledWithCount' },
     source: '<a href="https://mobile.twitter.com" rel="nofollow">X Web App</a>',
     ...(o.note ? { note_tweet: { is_expandable: true, note_tweet_results: { result: { id: b64(`NoteTweetResults:${o.id}`), text: o.note, entity_set: { hashtags: [], symbols: [], urls: [], user_mentions: [] } } } } } : {}),
     ...(o.quote ? { quoted_status_result: { result: o.quote } } : {}),
     legacy: {
-      bookmark_count: 0,
-      bookmarked: false,
+      bookmark_count: o.bookmarks ?? 0,
+      bookmarked: !!o.bookmarked,
+      ...(o.policy ? { conversation_control: { policy: o.policy, conversation_owner_results: { result: { __typename: 'User', core: { screen_name: o.by.handle } } } } } : {}),
       created_at: xDateStr(o.ts),
       conversation_id_str: o.root ?? o.replyTo?.id ?? o.id,
       display_text_range: [Array.from(lead).length, len - Array.from(mediaTail).length],
@@ -458,6 +550,12 @@ export function reactorsTimeline(users: any[], bottom: string | null) {
 }
 export const favoritersResponse = (timeline: any) => ({ data: { favoriters_timeline: { timeline } } });
 export const retweetersResponse = (timeline: any) => ({ data: { retweeters_timeline: { timeline } } });
+export const bookmarkResponse = () => ({ data: { tweet_bookmark_put: 'Done' } });
+export const unbookmarkResponse = () => ({ data: { tweet_bookmark_delete: 'Done' } });
+/** A card as the cards API gives it (a vote's answer, a card read alone): its values by name, not as a list. */
+export function cardRest(card: any) {
+  return { card: { name: card.legacy.name, url: card.legacy.url, card_type_url: 'http://card-type-url-is-deprecated.invalid', binding_values: Object.fromEntries(card.legacy.binding_values.map((b: any) => [b.key, b.value])) } };
+}
 export const deleteTweetResponse = () => ({ data: { delete_tweet: { tweet_results: {} } } });
 
 // ------------------------------------------------------------ home timelines

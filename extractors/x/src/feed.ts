@@ -28,7 +28,7 @@
  * Anything without what the mapping needs is dropped and counted by kind and reason (`feed.no-time 2`), as the DMs are.
  */
 import type * as P from '@dither-chat/protocol';
-import { identityFact } from './map.ts';
+import { identityFact, idTime } from './map.ts';
 import type { ReplyControl } from './raw.ts';
 import { type Drops, mediaUrl } from './validate.ts';
 
@@ -60,6 +60,16 @@ export interface XUser {
   followsYou: boolean | null;
   /** You follow them. */
   followedByMe: boolean | null;
+  /** X's check mark, in its words: 'Verified', 'Verified organization', 'Government'. */
+  verified?: string;
+  /** Their posts are protected: following asks first. */
+  protected?: boolean;
+  /** You blocked them; you asked to follow them and they have not answered. */
+  blocking?: boolean;
+  requested?: boolean;
+  banner?: string;
+  /** A label X put on the account ("Parody account", an organization they belong to). */
+  label?: string;
 }
 
 /** One message of the feed conversation: what one person did. */
@@ -164,7 +174,23 @@ export function parseUser(v: unknown, drops: Drops, testOrigin?: string | null):
   const site = arr(isObj(ents.url) ? ents.url.urls : null).find((u) => isObj(u) && link(u.expanded_url)) as Record<string, any> | undefined;
   const loc = isObj(v.location) ? str(v.location.location, 200) : (str(legacy.location, 200) ?? str(v.location, 200));
   const rp = isObj(v.relationship_perspectives) ? v.relationship_perspectives : {};
+  // The check mark: a business's (gold), a government's (grey), or a subscriber's (blue).
+  const vt = str((isObj(v.verification) ? v.verification.verified_type : null) ?? legacy.verified_type ?? v.verified_type, 40);
+  const verified = vt === 'Business' ? 'Verified organization' : vt === 'Government' ? 'Government' : (bool(v.is_blue_verified) ?? bool(legacy.verified) ?? bool(v.verified)) ? 'Verified' : null;
+  const priv = isObj(v.privacy) ? bool(v.privacy.protected) : (bool(legacy.protected) ?? bool(v.protected));
+  const blocking = bool(rp.blocking) ?? bool(legacy.blocking) ?? bool(v.blocking);
+  const requested = bool(legacy.follow_request_sent) ?? bool(v.follow_request_sent);
+  const banner = mediaUrl(legacy.profile_banner_url ?? v.profile_banner_url, testOrigin);
+  const lab = isObj(v.affiliates_highlighted_label) && isObj(v.affiliates_highlighted_label.label) ? v.affiliates_highlighted_label.label : null;
+  const parody = str(v.parody_commentary_fan_label, 40);
+  const label = (lab ? str(lab.description, 100) : null) || (parody && parody !== 'None' ? `${parody} account` : null);
   return {
+    ...(verified ? { verified } : {}),
+    ...(priv ? { protected: true } : {}),
+    ...(blocking ? { blocking: true } : {}),
+    ...(requested ? { requested: true } : {}),
+    ...(banner && /^https:/.test(banner) ? { banner } : {}),
+    ...(label ? { label } : {}),
     id,
     handle: handleRaw,
     name: str(core.name, 200) ?? str(legacy.name, 200) ?? str(v.name, 200),
@@ -211,11 +237,14 @@ export function personAbout(u: XUser): P.PersonAbout {
     ...(u.avatar && /^https:/.test(u.avatar) ? { avatar: u.avatar } : {}),
     ...(u.bio ? { bio: u.bio } : {}),
     ...(u.createdAt ? { createdAt: u.createdAt } : {}),
-    ...(u.followedByMe ? { relationship: 'following' as const } : {}),
+    ...(u.banner ? { banner: u.banner } : {}),
+    // How you stand with them, where X said: blocked, following, asked to follow (a protected account), or neither.
+    ...(u.blocking ? { relationship: 'blocked' as const } : u.followedByMe ? { relationship: 'following' as const } : u.requested ? { relationship: 'requested' as const } : u.followedByMe === false ? { relationship: 'stranger' as const } : {}),
+    ...(u.verified ? { badges: [{ name: u.verified }] } : {}),
     ...(u.followsYou !== null ? { followsYou: u.followsYou } : {}),
     ...(Object.keys(counts).length ? { counts } : {}),
     ...(links.length ? { links } : {}),
-    ...(u.location ? { facts: [{ label: 'Location', value: u.location }] } : {}),
+    ...(u.location || u.protected || u.label ? { facts: [...(u.location ? [{ label: 'Location', value: u.location }] : []), ...(u.label ? [{ label: 'Label', value: u.label }] : []), ...(u.protected ? [{ label: 'Posts', value: 'Protected: only approved followers see them' }] : [])] } : {}),
   };
 }
 
@@ -227,6 +256,255 @@ interface PostCtx {
   drops: Drops;
   testOrigin?: string | null;
 }
+
+export { idTime };
+
+/**
+ * A post X will not show, as the line X draws in its place: a `TweetTombstone` (its `tombstone.text.text`, less the
+ * "Learn more" link's words) or a `TweetUnavailable`. `id` comes from whoever pointed at it (a quote's
+ * quoted_status_id_str, a thread entry's id), since the tombstone itself names nothing.
+ */
+export function unavailablePost(v: unknown, id: string | null): P.PostFact | null {
+  if (!id || !isObj(v) || (v.__typename !== 'TweetTombstone' && v.__typename !== 'TweetUnavailable')) return null;
+  const t = isObj(v.tombstone) ? v.tombstone : null;
+  const raw = t ? (isObj(t.text) ? str(t.text.text, 400) : str(t.text, 400)) : null;
+  const words = (raw ?? '').replace(/\s*Learn more\.?\s*$/i, '').trim() || 'This post is unavailable.';
+  return { id, url: `https://x.com/i/web/status/${id}`, ts: idTime(id), text: '', unavailable: unescape(words) };
+}
+
+/** A card's binding values by key, from GraphQL's list (`[{ key, value }]`) or the older keyed object. */
+function bindings(v: unknown): Record<string, Record<string, any>> {
+  const out: Record<string, Record<string, any>> = {};
+  if (Array.isArray(v)) {
+    for (const b of v.slice(0, 200)) if (isObj(b) && typeof b.key === 'string' && isObj(b.value)) out[b.key] = b.value;
+  } else if (isObj(v)) for (const k of Object.keys(v).slice(0, 200)) if (isObj(v[k])) out[k] = v[k];
+  return out;
+}
+
+/** X's poll cards: poll2choice_text_only … poll4choice_text_only, poll2choice_image …, poll2choice_video …. */
+const POLL_CARD = /^poll(\d)choice_/;
+
+/**
+ * A post's card (`card.legacy`: name, binding_values): a poll (PollFact, the choices numbered from 1 as X numbers
+ * them), or a link's preview (PostCard). `urls` are the post's own links, which say where the card's t.co link goes.
+ */
+export function parseCard(card: unknown, urls: unknown, ctx: PostCtx): { card?: P.PostCard; poll?: P.PollFact; link?: string } {
+  const c = isObj(card) ? (isObj(card.legacy) ? card.legacy : card) : null;
+  if (!c) return {};
+  const full = str(c.name, 120) ?? '';
+  const name = full.replace(/^\d+:/, '');
+  const b = bindings(c.binding_values);
+  const s = (k: string, max = 2000) => (b[k] ? str(b[k]!.string_value, max) : null);
+  const img = (...keys: string[]) => {
+    for (const k of keys) {
+      const u = b[k] && isObj(b[k]!.image_value) ? mediaUrl(b[k]!.image_value.url, ctx.testOrigin) : null;
+      if (u && /^https:/.test(u)) return u;
+    }
+    return null;
+  };
+  const poll = POLL_CARD.exec(name);
+  if (poll) {
+    const options: P.PollOptionFact[] = [];
+    const counts: Record<string, number> = {};
+    for (let i = 1; i <= Math.min(Number(poll[1]), 4); i++) {
+      const label = s(`choice${i}_label`, 200);
+      if (label === null) continue;
+      options.push({ id: String(i), text: unescape(label) });
+      const n = num(s(`choice${i}_count`, 20));
+      if (n !== null) counts[String(i)] = n;
+    }
+    if (options.length < 2) return ctx.drops.add('card', 'poll-no-choices'), {};
+    const end = s('end_datetime_utc', 40);
+    const expires = end ? Date.parse(end) : NaN;
+    const final = b.counts_are_final ? bool(b.counts_are_final.boolean_value) : null;
+    const mine = s('selected_choice', 4);
+    const voters = Object.values(counts).reduce((a, n) => a + n, 0);
+    return {
+      poll: {
+        question: '',
+        options,
+        ...(Number.isFinite(expires) ? { expires } : {}),
+        ...(final || (Number.isFinite(expires) && expires <= Date.now()) ? { ended: true } : {}),
+        ...(Object.keys(counts).length ? { counts, voters } : {}),
+        ...(mine && options.some((o) => o.id === mine) ? { mine: [mine] } : {}),
+      },
+    };
+  }
+  // Where the card goes: its own link is a t.co one, which the post's links expand.
+  const short = s('card_url') ?? str(c.url, 2000);
+  const expanded = arr(urls).find((u) => isObj(u) && u.url === short && link(u.expanded_url)) as Record<string, any> | undefined;
+  let url = expanded ? (expanded.expanded_url as string) : null;
+  let title = s('title', 300);
+  let description = s('description', 600);
+  let site = s('vanity_url', 100) ?? s('domain', 100);
+  let image = img('photo_image_full_size_original', 'summary_photo_image_original', 'thumbnail_image_original', 'player_image_original', 'photo_image_full_size_large', 'summary_photo_image_large', 'thumbnail_image_large', 'player_image_large', 'thumbnail_image', 'player_image');
+  let size: P.PostCard['size'] = name === 'summary' ? 'small' : 'large';
+  let kind: P.PostCard['kind'];
+  if (name === 'player') kind = 'player';
+  else if (name === 'audiospace') {
+    // A Space: its id, opened on X.
+    const id = s('id', 40);
+    if (!id || !/^\w{1,40}$/.test(id)) return ctx.drops.add('card', 'space-no-id'), {};
+    url = `https://x.com/i/spaces/${id}`;
+    title = title ?? 'Space';
+    site = 'X Spaces';
+    kind = 'audio';
+    size = 'small';
+  } else if (name === 'broadcast' || name === 'periscope_broadcast') {
+    url = xUrl(s('broadcast_url')) ?? link(s('url')) ?? url;
+    title = s('broadcast_title', 300) ?? title ?? 'Broadcast';
+    image = img('broadcast_thumbnail_original', 'broadcast_thumbnail_large', 'broadcast_thumbnail') ?? image;
+    site = 'X Live';
+    kind = 'live';
+  } else if (name === 'app' || name === 'promo_app' || /_app$/.test(name)) {
+    kind = 'app';
+    title = title ?? s('app_name', 200);
+    size = 'small';
+  } else if (name === 'unified_card') {
+    // One JSON string: components (details, media), destinations (a browser's url), media entities.
+    let u: unknown = null;
+    try {
+      u = JSON.parse(s('unified_card', 60_000) ?? 'null');
+    } catch {}
+    if (!isObj(u)) return ctx.drops.add('card', 'unified-unreadable'), {};
+    const comps = isObj(u.component_objects) ? Object.values(u.component_objects) : [];
+    const details = comps.find((x) => isObj(x) && x.type === 'details' && isObj(x.data)) as Record<string, any> | undefined;
+    const mediaC = comps.find((x) => isObj(x) && (x.type === 'media' || x.type === 'swipeable_media') && isObj(x.data)) as Record<string, any> | undefined;
+    const dests = isObj(u.destination_objects) ? Object.values(u.destination_objects) : [];
+    const dest = dests.find((x) => isObj(x) && isObj(x.data) && isObj(x.data.url_data) && link(x.data.url_data.url)) as Record<string, any> | undefined;
+    if (details) {
+      title = isObj(details.data.title) ? str(details.data.title.content, 300) : null;
+      site = isObj(details.data.subtitle) ? str(details.data.subtitle.content, 100) : null;
+    }
+    if (dest) {
+      url = dest.data.url_data.url;
+      site = site ?? str(dest.data.url_data.vanity, 100);
+    }
+    const mid = mediaC ? str(mediaC.data.id ?? (isObj(arr(mediaC.data.media_list)[0]) ? (arr(mediaC.data.media_list)[0] as any).id : null), 40) : null;
+    const ent = mid && isObj(u.media_entities) && isObj(u.media_entities[mid]) ? u.media_entities[mid] : null;
+    const pic = ent ? mediaUrl(ent.media_url_https, ctx.testOrigin) : null;
+    image = pic && /^https:/.test(pic) ? pic : null;
+    if (/app/.test(String(u.type))) kind = 'app';
+  }
+  url = url ?? link(short);
+  if (!url) return ctx.drops.add('card', `no-url-${reason(name)}`), {};
+  if (!title && !image && !description) return ctx.drops.add('card', `empty-${reason(name)}`), {};
+  return {
+    link: url,
+    card: {
+      url,
+      ...(title ? { title: unescape(title) } : {}),
+      ...(description ? { description: unescape(description) } : {}),
+      ...(site ? { site } : {}),
+      ...(image ? { image, size } : {}),
+      ...(kind ? { kind } : {}),
+    },
+  };
+}
+
+const MD_ESC = /([\\`*_{}\[\]<>#])/g;
+const mdText = (t: string) => t.replace(MD_ESC, '\\$1');
+const mdUrl = (u: string) => u.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/\s/g, '%20');
+
+/**
+ * An X Article's body as Markdown, from its editor state (Draft.js: `blocks` with a type, style ranges and entity
+ * ranges; `entityMap` of links, pictures, embedded posts, dividers and Markdown code). Offsets count UTF-16 units, as
+ * a JS string does. Pictures come from the article's `media_entities` by id. Empty when there is nothing to read.
+ */
+export function articleMarkdown(article: Record<string, any>, ctx: PostCtx): string {
+  const cs = isObj(article.content_state) ? article.content_state : null;
+  if (!cs || !Array.isArray(cs.blocks)) return '';
+  const ents = new Map<string, Record<string, any>>();
+  if (Array.isArray(cs.entityMap)) {
+    for (const e of cs.entityMap.slice(0, 2000)) if (isObj(e) && isObj(e.value)) ents.set(String(e.key), e.value);
+  } else if (isObj(cs.entityMap)) for (const k of Object.keys(cs.entityMap).slice(0, 2000)) if (isObj(cs.entityMap[k])) ents.set(k, cs.entityMap[k]);
+  const pics = new Map<string, string>();
+  for (const m of arr(article.media_entities).slice(0, 500)) {
+    if (!isObj(m) || !isObj(m.media_info)) continue;
+    const u = mediaUrl(m.media_info.original_img_url, ctx.testOrigin);
+    if (u && /^https:/.test(u)) pics.set(String(m.media_id), u);
+  }
+  const inline = (blk: Record<string, any>): string => {
+    const text = str(blk.text, 20_000) ?? '';
+    // Cut at every range's edge; each piece then has one set of styles and at most one link.
+    const cuts = new Set<number>([0, text.length]);
+    const styles = arr(blk.inlineStyleRanges).filter((r): r is Record<string, any> => isObj(r) && num(r.offset) !== null && num(r.length) !== null).slice(0, 500);
+    const links = arr(blk.entityRanges)
+      .filter((r): r is Record<string, any> => isObj(r) && num(r.offset) !== null && num(r.length) !== null)
+      .slice(0, 500)
+      .map((r) => ({ r, e: ents.get(String(r.key)) }))
+      .filter((x) => x.e && String(x.e.type).toUpperCase() === 'LINK' && isObj(x.e.data) && link(x.e.data.url));
+    for (const r of [...styles, ...links.map((l) => l.r)]) {
+      cuts.add(Math.min(r.offset, text.length));
+      cuts.add(Math.min(r.offset + r.length, text.length));
+    }
+    const at = [...cuts].sort((x, y) => x - y);
+    let out = '';
+    for (let i = 0; i + 1 < at.length; i++) {
+      const from = at[i]!;
+      const to = at[i + 1]!;
+      const piece = text.slice(from, to);
+      if (!piece) continue;
+      const has = (st: string) => styles.some((r) => String(r.style).toLowerCase() === st && r.offset <= from && r.offset + r.length >= to);
+      const l = links.find((x) => x.r.offset <= from && x.r.offset + x.r.length >= to);
+      // Emphasis marks hug the words: spaces at the edges stay outside them.
+      const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(piece)!;
+      let core = mdText(m[2]!);
+      if (core) {
+        if (has('bold')) core = `**${core}**`;
+        if (has('italic')) core = `*${core}*`;
+        if (has('strikethrough')) core = `~~${core}~~`;
+        if (l) core = `[${core}](${mdUrl(l.e!.data.url)})`;
+      }
+      out += m[1]! + core + m[3]!;
+    }
+    return out;
+  };
+  const out: string[] = [];
+  let n = 0;
+  let prev = '';
+  for (const blk of cs.blocks.slice(0, 5000)) {
+    if (!isObj(blk)) continue;
+    const type = String(blk.type);
+    if (type !== 'ordered-list-item') n = 0;
+    let line: string;
+    if (type === 'atomic') {
+      const range = arr(blk.entityRanges).find((r) => isObj(r)) as Record<string, any> | undefined;
+      const e = range ? ents.get(String(range.key)) : undefined;
+      const et = e ? String(e.type).toUpperCase() : '';
+      const data = e && isObj(e.data) ? e.data : {};
+      if (et === 'MEDIA') {
+        const ids = arr(data.mediaItems).map((m) => (isObj(m) ? String(m.mediaId ?? m.media_id ?? '') : ''));
+        const cap = mdText(str(data.caption, 300) ?? '').replace(/\n/g, ' ');
+        line = ids.map((id) => pics.get(id)).filter(Boolean).map((u) => `![${cap}](${mdUrl(u!)})`).join('\n\n');
+      } else if (et === 'DIVIDER') line = '---';
+      else if (et === 'TWEET' && xid(data.tweetId)) line = `<https://x.com/i/web/status/${data.tweetId}>`;
+      else if (et === 'MARKDOWN' && typeof data.markdown === 'string') line = data.markdown.slice(0, 50_000);
+      else if (et === 'LINK' && link(data.url)) line = `<${mdUrl(data.url)}>`;
+      else continue;
+      if (!line) continue;
+    } else if (type === 'code-block') line = '```\n' + (str(blk.text, 20_000) ?? '') + '\n```';
+    else {
+      const t = inline(blk);
+      if (type === 'header-one') line = `# ${t}`;
+      else if (type === 'header-two') line = `## ${t}`;
+      else if (type === 'header-three') line = `### ${t}`;
+      else if (type === 'blockquote') line = `> ${t}`;
+      else if (type === 'unordered-list-item') line = `- ${t}`;
+      else if (type === 'ordered-list-item') line = `${++n}. ${t}`;
+      else line = t;
+      if (!t.trim() && type !== 'unstyled') continue;
+    }
+    const list = type === 'unordered-list-item' || type === 'ordered-list-item';
+    // List items and quote lines of one run stay together; everything else is a paragraph of its own.
+    out.push((out.length ? (list && prev === type) || (type === 'blockquote' && prev === type) ? '\n' : '\n\n' : '') + line);
+    prev = type;
+  }
+  return out.join('').replace(/\n{3,}/g, '\n\n').trim().slice(0, 200_000);
+}
+
+/** X's "who can reply" as it comes back on a post (`conversation_control.policy`). */
+const REPLY_POLICY: Record<string, P.ReplyGate> = { community: 'following', byinvitation: 'mentioned', verified: 'verified' };
 
 /** A post (Tweet, or TweetWithVisibilityResults around one), with its author noted in ctx.users; or null (counted). */
 export function parsePost(v: unknown, ctx: PostCtx, depth = 0): P.PostFact | null {
@@ -256,13 +534,26 @@ export function parsePost(v: unknown, ctx: PostCtx, depth = 0): P.PostFact | nul
     const info = isObj(m.original_info) ? m.original_info : {};
     const alt = str(m.ext_alt_text, 2000);
     const durationMs = isObj(m.video_info) ? num(m.video_info.duration_millis) : null;
-    media.push({ kind: MEDIA_KIND[String(m.type)] ?? 'image', url, ...(num(info.width) ? { width: num(info.width)! } : {}), ...(num(info.height) ? { height: num(info.height)! } : {}), ...(alt ? { alt } : {}), ...(durationMs ? { durationMs } : {}) });
+    const kind = MEDIA_KIND[String(m.type)] ?? 'image';
+    const play = kind === 'image' ? null : playFile(m.video_info, ctx);
+    // What its author (or X) marked it as: X covers these whatever the reader's settings.
+    const w = isObj(m.sensitive_media_warning) ? m.sensitive_media_warning : null;
+    const warning = w ? (w.graphic_violence ? 'Graphic violence' : w.adult_content ? 'Adult content' : w.other ? 'Sensitive content' : null) : null;
+    media.push({ kind, url, ...(num(info.width) ? { width: num(info.width)! } : {}), ...(num(info.height) ? { height: num(info.height)! } : {}), ...(alt ? { alt } : {}), ...(durationMs ? { durationMs } : {}), ...(play ? { play } : {}), ...(warning ? { warning } : {}) });
   }
 
   const repostRaw = isObj(legacy.retweeted_status_result) ? legacy.retweeted_status_result.result : null;
   const repostOf = repostRaw && depth < 2 ? parsePost(repostRaw, ctx, depth + 1) : null;
   const quoteRaw = isObj(v.quoted_status_result) ? v.quoted_status_result.result : null;
-  const quoteOf = quoteRaw && depth < 2 ? parsePost(quoteRaw, ctx, depth + 1) : null;
+  // A quoted post X will not show is still a quote: the line X draws in its place.
+  const quoteOf = quoteRaw && depth < 2 ? (unavailablePost(quoteRaw, xid(legacy.quoted_status_id_str)) ?? parsePost(quoteRaw, ctx, depth + 1)) : null;
+  const urlsOf = isObj(legacy.entities) ? legacy.entities.urls : null;
+  const noteRaw = isObj(v.note_tweet) && isObj(v.note_tweet.note_tweet_results) ? v.note_tweet.note_tweet_results.result : null;
+  const carded = repostOf ? {} : parseCard(v.card, [...arr(urlsOf), ...arr(isObj(noteRaw) && isObj(noteRaw.entity_set) ? noteRaw.entity_set.urls : null)], ctx);
+  // An article: its title, its preview as the words, its cover as the picture; the whole body where X sent it.
+  const art = !repostOf && isObj(v.article) && isObj(v.article.article_results) && isObj(v.article.article_results.result) ? v.article.article_results.result : null;
+  const artTitle = art ? str(art.title, 300) : null;
+  const artId = art ? xid(art.rest_id) : null;
 
   let text = '';
   if (!repostOf) {
@@ -282,7 +573,28 @@ export function parsePost(v: unknown, ctx: PostCtx, depth = 0): P.PostFact | nul
       text = full;
     }
     text = unescape(text).trim();
+    // The link a card previews is the card: X leaves it out of the words when it ends them.
+    if (carded.link && text.endsWith(carded.link)) text = text.slice(0, -carded.link.length).trim();
+    if (art && artTitle) {
+      // The words of an article's post are only its own link.
+      if (/^https?:\/\/\S+$/.test(text)) text = '';
+      const preview = str(art.preview_text, 2000);
+      if (!text && preview) text = unescape(preview).trim();
+      const cover = isObj(art.cover_media) && isObj(art.cover_media.media_info) ? art.cover_media.media_info : null;
+      const coverUrl = cover ? mediaUrl(cover.original_img_url, ctx.testOrigin) : null;
+      if (!media.length && coverUrl && /^https:/.test(coverUrl)) media.push({ kind: 'image', url: coverUrl, ...(num(cover!.original_img_width) ? { width: num(cover!.original_img_width)! } : {}), ...(num(cover!.original_img_height) ? { height: num(cover!.original_img_height)! } : {}) });
+    }
   }
+  const article = art && artTitle ? articleMarkdown(art, ctx) : '';
+  const note = isObj(v.birdwatch_pivot) && isObj(v.birdwatch_pivot.subtitle) ? str(v.birdwatch_pivot.subtitle.text, 4000) : null;
+  const noteUrl = note ? xUrl(v.birdwatch_pivot.destinationUrl) : null;
+  const ec = isObj(v.edit_control) ? v.edit_control : null;
+  const edited = !!ec && ((xid(ec.initial_tweet_id) !== null && ec.initial_tweet_id !== id) || (arr(ec.edit_tweet_ids).length > 1 && arr(ec.edit_tweet_ids)[0] !== id));
+  const comm = isObj(v.community_results) && isObj(v.community_results.result) ? v.community_results.result : null;
+  const commId = comm ? (xid(comm.id_str) ?? xid(comm.rest_id)) : null;
+  const commName = comm ? str(comm.name, 200) : null;
+  const cc = isObj(legacy.conversation_control) ? legacy.conversation_control : isObj(v.conversation_control) ? v.conversation_control : null;
+  const gate = cc ? REPLY_POLICY[String(cc.policy).toLowerCase().replace(/[^a-z]/g, '')] : undefined;
 
   const replyId = xid(legacy.in_reply_to_status_id_str);
   const root = xid(legacy.conversation_id_str);
@@ -290,6 +602,7 @@ export function parsePost(v: unknown, ctx: PostCtx, depth = 0): P.PostFact | nul
   const views = isObj(v.views) ? num(v.views.count) : null;
   const liked = bool(legacy.favorited);
   const reposted = bool(legacy.retweeted);
+  const bookmarked = bool(legacy.bookmarked);
   // The language X says it is in ('und' when it cannot tell; 'qme' media only, 'qht' hashtags only).
   const lang = typeof legacy.lang === 'string' && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$/.test(legacy.lang) ? legacy.lang : null;
   const counts: NonNullable<P.PostFact['counts']> = {
@@ -298,6 +611,7 @@ export function parsePost(v: unknown, ctx: PostCtx, depth = 0): P.PostFact | nul
     ...(num(legacy.favorite_count) !== null ? { likes: num(legacy.favorite_count)! } : {}),
     ...(num(legacy.quote_count) !== null ? { quotes: num(legacy.quote_count)! } : {}),
     ...(views !== null ? { views } : {}),
+    ...(num(legacy.bookmark_count) ? { bookmarks: num(legacy.bookmark_count)! } : {}),
   };
   return {
     id,
@@ -311,9 +625,38 @@ export function parsePost(v: unknown, ctx: PostCtx, depth = 0): P.PostFact | nul
     ...(Object.keys(counts).length ? { counts } : {}),
     ...(media.length ? { media } : {}),
     ...(root ? { root } : {}),
-    ...(liked !== null || reposted !== null ? { viewer: { ...(liked !== null ? { liked } : {}), ...(reposted !== null ? { reposted } : {}) } } : {}),
+    // A bookmark is said only when there is one: every post would carry `bookmarked: false` otherwise.
+    ...(liked !== null || reposted !== null || bookmarked ? { viewer: { ...(liked !== null ? { liked } : {}), ...(reposted !== null ? { reposted } : {}), ...(bookmarked ? { bookmarked } : {}) } } : {}),
     ...(lang ? { lang } : {}),
+    ...(art && artTitle ? { title: unescape(artTitle) } : {}),
+    ...(article ? { article } : {}),
+    ...(commId && commName ? { place: { id: commId, name: commName, url: `https://x.com/i/communities/${commId}` } } : {}),
+    ...(gate ? { replies: gate } : {}),
+    ...(carded.poll ? { poll: carded.poll } : carded.card ? { card: carded.card } : {}),
+    ...(note ? { note: { text: unescape(note), ...(noteUrl ? { url: noteUrl } : {}) } } : {}),
+    ...(edited ? { edited: true } : {}),
+    // An article opens as an article.
+    ...(art && artTitle && artId && !article ? { card: { url: `https://x.com/i/article/${artId}`, title: unescape(artTitle), site: 'X Article' } } : {}),
   };
+}
+
+/** A <video> can play these by itself; X's other variant is an HLS playlist (application/x-mpegURL), which most cannot. */
+const PLAY_MIME = new Set(['video/mp4', 'video/webm']);
+/** Enough for a phone or a column of a page (X's 720p files run about 2 Mbit/s); above it only when nothing else is. */
+const PLAY_BITRATE = 2_500_000;
+/** The file to play from a media's `video_info.variants`: the best one at or under PLAY_BITRATE, else the smallest. */
+function playFile(info: unknown, ctx: PostCtx): P.PostMedia['play'] | null {
+  if (!isObj(info)) return null;
+  const files = arr(info.variants)
+    .filter((x): x is Record<string, any> => isObj(x) && PLAY_MIME.has(String(x.content_type)))
+    .map((x) => ({ url: mediaUrl(x.url, ctx.testOrigin), mime: String(x.content_type), rate: num(x.bitrate) ?? 0 }))
+    .filter((x) => x.url && /^https:/.test(x.url));
+  if (!files.length) return null;
+  files.sort((x, y) => y.rate - x.rate);
+  const pick = files.find((x) => x.rate <= PLAY_BITRATE) ?? files[files.length - 1]!;
+  // Its size is in its path: …/vid/avc1/1280x720/….
+  const dim = /\/(\d{2,5})x(\d{2,5})\//.exec(pick.url!);
+  return { url: pick.url!, mime: pick.mime, ...(dim ? { width: Number(dim[1]), height: Number(dim[2]) } : {}) };
 }
 
 // ---------------------------------------------------------------- timelines
@@ -585,7 +928,7 @@ const AWAY = /^(promoted-|tweetdetailrelatedtweets-|who-to-follow-|label-|pivot-
  * `tweet-<id>` items above it) are what it answers, oldest first; each conversation module after it is one reply
  * chain, in X's order, the focal post's author continuing first. On a page of more replies (`paged`: a cursor was
  * given) the focal post may be absent and every chain is a reply; without one, a page without it is an error. Posts
- * that are gone (tombstones, unavailable) are dropped and counted.
+ * that are gone (tombstones, unavailable) keep their place above the focal post as X's line for them (`unavailable`); in a reply chain they are dropped and counted.
  */
 export function parseTweetDetail(timeline: unknown, focalId: string, drops: Drops, testOrigin?: string | null, paged = false): { thread: P.PostThread; users: Map<string, XUser> } {
   const users = new Map<string, XUser>();
@@ -600,10 +943,18 @@ export function parseTweetDetail(timeline: unknown, focalId: string, drops: Drop
   /** The posts of an entry, each once. */
   const postsOf = (e: Entry): P.PostFact[] => {
     const out: P.PostFact[] = [];
+    // A post of its own entry (`tweet-<id>`: what the focal post answers) that X will not show keeps its place, as
+    // the line X draws there; inside a reply chain it is left out.
+    const eid = /^tweet-(\d{1,25})$/.exec(e.entryId)?.[1] ?? null;
     for (const { item } of itemsOf(e, inner)) {
       if (isObj(item.promotedMetadata)) continue;
       if (item.itemType === 'TimelineTombstone' || item.__typename === 'TimelineTombstone') {
-        drops.add('thread', 'tombstone');
+        const info = isObj(item.tombstoneInfo) ? item.tombstoneInfo : null;
+        const gone = eid && !ids.has(eid) ? unavailablePost({ __typename: 'TweetTombstone', tombstone: { text: info ? (isObj(info.richText) ? info.richText : info.text) : null } }, eid) : null;
+        if (gone) {
+          ids.add(gone.id);
+          out.push(gone);
+        } else drops.add('thread', 'tombstone');
         continue;
       }
       if (!isTweetItem(item)) {
@@ -611,7 +962,7 @@ export function parseTweetDetail(timeline: unknown, focalId: string, drops: Drop
         continue;
       }
       const r = isObj(item.tweet_results) ? item.tweet_results.result : null;
-      const p = r ? parsePost(r, ctx) : (drops.add('thread', 'no-tweet'), null);
+      const p = r ? ((eid && !ids.has(eid) ? unavailablePost(r, eid) : null) ?? parsePost(r, ctx)) : (drops.add('thread', 'no-tweet'), null);
       if (!p || ids.has(p.id)) continue;
       ids.add(p.id);
       out.push(p);
@@ -625,6 +976,8 @@ export function parseTweetDetail(timeline: unknown, focalId: string, drops: Drop
   const focalAt = parsed.findIndex((x) => !x.module && x.posts.some((p) => p.id === focalId));
   const focal = focalAt >= 0 ? parsed[focalAt]!.posts.find((p) => p.id === focalId) : undefined;
   if (!focal && !paged) throw new Error('X did not give this post');
+  // The post asked for is one X will not show: its line is the answer, as an error (there is no thread to draw).
+  if (focal?.unavailable && !paged) throw new Error(`X did not give this post: ${focal.unavailable}`);
   const ancestors: P.PostFact[] = [];
   const replies: P.PostFact[][] = [];
   parsed.forEach((x, i) => {
@@ -684,6 +1037,23 @@ export const POST_MEDIA = {
   totalBytes: 40 * 1024 * 1024,
 };
 /** Why X would not take these files on one post, or null. */
+/** X's polls: 2 to 4 choices of at most 25 characters, open from 5 minutes to 7 days, with words and nothing else. */
+export const POST_POLL = { min: 2, max: 4, chars: 25, minMinutes: 5, maxMinutes: 7 * 24 * 60 } as const;
+/** Why X would not take this poll, in a sentence; null when it would. */
+export function postPollProblem(poll: unknown, hasMedia: boolean, quoting: boolean, text: string): string | null {
+  const p = poll as { options?: unknown; minutes?: unknown } | null;
+  if (!p || !Array.isArray(p.options) || !p.options.every((o) => typeof o === 'string')) return 'not a poll';
+  const options = (p.options as string[]).map((o) => o.trim());
+  if (options.length < POST_POLL.min || options.length > POST_POLL.max) return `A poll on X has ${POST_POLL.min} to ${POST_POLL.max} choices.`;
+  if (options.some((o) => !o)) return 'Every choice of a poll needs words.';
+  if (options.some((o) => Array.from(o).length > POST_POLL.chars)) return `A choice on X is at most ${POST_POLL.chars} characters.`;
+  if (typeof p.minutes !== 'number' || !Number.isInteger(p.minutes) || p.minutes < POST_POLL.minMinutes || p.minutes > POST_POLL.maxMinutes) return 'A poll on X runs from 5 minutes to 7 days.';
+  if (hasMedia) return 'A poll on X goes without pictures or video.';
+  if (quoting) return 'A poll on X cannot quote a post.';
+  if (!text.trim()) return 'A poll needs a question.';
+  return null;
+}
+
 export function postMediaProblem(files: { name: string; mime: string; size: number }[]): string | null {
   if (!files.length) return null;
   const kinds = files.map((f) => POST_MEDIA.types[String(f.mime).toLowerCase()]);

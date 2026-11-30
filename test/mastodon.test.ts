@@ -111,7 +111,7 @@ test('signing in: the app registered, a link to sign in on the server, a wrong c
   // Your own picture comes with you (verify_credentials' avatar).
   expect(online.self).toMatchObject({ nativeId: who('quinn'), handle: `@${who('quinn')}`, displayName: 'Quinn', avatarUrl: expect.stringMatching(/^https:\/\/files\.example\/avatars\/\w+\.png$/), isSelf: true });
   expect(online.attention).toBeNull();
-  expect(evs(id, 'hello')[0]).toMatchObject({ network: 'mastodon', capabilities: ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia'] });
+  expect(evs(id, 'hello')[0]).toMatchObject({ network: 'mastodon', capabilities: ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia', 'postBookmarks'] });
   const accDir = m.store.account(id)!.dir;
   const secret = JSON.parse(readFileSync(join(accDir, 'secret.json'), 'utf8'));
   expect(Object.keys(secret).sort()).toEqual(['app', 'token']);
@@ -204,6 +204,13 @@ test('favourite and boost, and taking them back', async () => {
   expect(await call('postAct', { post: pid('13'), act: 'unrepost' })).toEqual({ liked: true, reposted: false });
   expect(await call('postAct', { post: pid('13'), act: 'unlike' })).toEqual({ liked: false, reposted: false });
   expect(fake.favourites.has('13:1')).toBe(false);
+});
+
+test('a bookmark and back: said on the post only while it holds', async () => {
+  expect(await call('postAct', { post: pid('13'), act: 'bookmark' })).toEqual({ liked: false, reposted: false, bookmarked: true });
+  expect((await call('post', { post: pid('13') })).focal.viewer).toEqual({ liked: false, reposted: false, bookmarked: true });
+  expect(await call('postAct', { post: pid('13'), act: 'unbookmark' })).toEqual({ liked: false, reposted: false, bookmarked: false });
+  expect((await call('post', { post: pid('13') })).focal.viewer).toEqual({ liked: false, reposted: false });
 });
 
 test('posting: a reply names whom it answers, a warning, a quote, a link for a server without quotes, a picture', async () => {

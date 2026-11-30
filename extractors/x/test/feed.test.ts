@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { FeedTracker, feedConvId, HOME_ABOVE, LIVE_MS, parseHome, parseLikes, parseNotifications, parsePost, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUser, parseUserTweets, personAbout, postMediaProblem, REPLY_CONTROL, X_ACTOR, xDate } from '../src/feed.ts';
+import { articleMarkdown, FeedTracker, feedConvId, HOME_ABOVE, idTime, LIVE_MS, parseCard, parseHome, parseLikes, parseNotifications, parsePost, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUser, parseUserTweets, personAbout, postMediaProblem, postPollProblem, REPLY_CONTROL, unavailablePost, X_ACTOR, xDate } from '../src/feed.ts';
 import { Drops } from '../src/validate.ts';
-import { ANN, CARA, followedByContext, homeConversation, homeResponse, homeTimeline, homeTweetEntry, homeWorld, likesResponse, likesWorld, likedContext, topicContext, favoritersResponse, normalizedTweet, reactorsTimeline, retweetersResponse, tweetResultResponse, conversationModule, cursorEntry, DEV, detailCursorEntry, detailTweetEntry, EMI, FINN, gardenThread, ME, notificationEntry, notificationsResponse, notificationsTimeline, tweet, tweetDetailResponse, tweetDetailTimeline, tweetEntry, userByRestIdResponse, userFlat, userNew, userOld, userTweetsResponse, userTweetsTimeline, withVisibility, xDateStr } from './feed-fixtures.ts';
+import { ANN, articleOf, block, CARA, communityNote, communityOf, linkCard, pollCard, tombstone, followedByContext, homeConversation, homeResponse, homeTimeline, homeTweetEntry, homeWorld, likesResponse, likesWorld, likedContext, topicContext, favoritersResponse, normalizedTweet, reactorsTimeline, retweetersResponse, tweetResultResponse, conversationModule, cursorEntry, DEV, detailCursorEntry, detailTweetEntry, EMI, FINN, gardenThread, ME, notificationEntry, notificationsResponse, notificationsTimeline, tweet, tweetDetailResponse, tweetDetailTimeline, tweetEntry, userByRestIdResponse, userFlat, userNew, userOld, userTweetsResponse, userTweetsTimeline, withVisibility, xDateStr } from './feed-fixtures.ts';
 
 const NOW = Date.now();
 const MIN = 60_000;
@@ -40,6 +40,7 @@ describe('users', () => {
       posts: 900,
       followsYou: true,
       followedByMe: true,
+      banner: `https://pbs.twimg.com/profile_banners/${CARA.id}/1600000000`,
     });
   });
   test('the older layout (all in legacy) and the flat one the user lookup normalizes to', () => {
@@ -59,13 +60,14 @@ describe('users', () => {
     // A picture somewhere else is left out, not passed on.
     expect(parseUser({ ...userNew(EMI), avatar: { image_url: 'https://evil.example/a.jpg' } }, d)!.avatar).toBeNull();
   });
-  test('personAbout: bio, counts, follows, links and location; following only when you follow them', () => {
+  test('personAbout: bio, counts, follows, links and location; following when you follow them, a stranger when X says you do not', () => {
     expect(personAbout(parseUser(userNew(CARA), new Drops())!)).toEqual({
       displayName: 'Cara C',
       handle: 'cara_c',
       avatar: `https://pbs.twimg.com/profile_images/${CARA.id}/${CARA.handle}_normal.jpg`,
       bio: 'Gardens, mostly. https://cara.example/garden',
       createdAt: CARA.createdAt!,
+      banner: `https://pbs.twimg.com/profile_banners/${CARA.id}/1600000000`,
       relationship: 'following',
       followsYou: true,
       counts: { followers: 120, following: 80, posts: 900 },
@@ -76,7 +78,8 @@ describe('users', () => {
       facts: [{ label: 'Location', value: 'Lisbon' }],
     });
     const emi = personAbout(parseUser(userNew(EMI), new Drops())!);
-    expect(emi.relationship).toBeUndefined();
+    // Neither follows the other: a stranger, which is what offers Follow on their page.
+    expect(emi.relationship).toBe('stranger');
     expect(emi.followsYou).toBe(false);
     expect(emi.facts).toBeUndefined();
   });
@@ -122,6 +125,172 @@ describe('posts', () => {
     expect(parsePost({ ...myPost, rest_id: 'x', legacy: { ...myPost.legacy, id_str: 'y' } }, c)).toBeNull();
     expect(parsePost({ ...myPost, legacy: { ...myPost.legacy, created_at: 'soon' } }, c)).toBeNull();
     expect(Object.fromEntries(c.drops.counts)).toEqual({ 'post.TweetTombstone': 1, 'post.bad-id': 1, 'post.no-time': 1 });
+  });
+});
+
+describe('what a post holds beyond words and pictures', () => {
+  const ctx = () => ({ users: new Map(), drops: new Drops() });
+  const T = '1856000000000000';
+  test('a video plays from its best MP4 at or under 2.5 Mbit/s (never the HLS playlist); a GIF from its one MP4; a marked one says its warning', () => {
+    const variants = [
+      { content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/ext_tw_video/1/pu/pl/a.m3u8' },
+      { content_type: 'video/mp4', bitrate: 256_000, url: 'https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/480x270/lo.mp4?tag=12' },
+      { content_type: 'video/mp4', bitrate: 2_176_000, url: 'https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/1280x720/mid.mp4?tag=12' },
+      { content_type: 'video/mp4', bitrate: 10_368_000, url: 'https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/1920x1080/hi.mp4?tag=12' },
+    ];
+    const p = parsePost(tweet({ id: `${T}801`, by: CARA, text: 'watch', ts: NOW - H, media: [{ url: 'https://t.co/v1', type: 'video', img: 'https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/a.jpg', w: 1920, h: 1080, durationMs: 31_000, variants, sensitive: { graphic_violence: true } }] }), ctx())!;
+    expect(p.media).toEqual([{ kind: 'video', url: 'https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/a.jpg', width: 1920, height: 1080, durationMs: 31_000, play: { url: variants[2]!.url, mime: 'video/mp4', width: 1280, height: 720 }, warning: 'Graphic violence' }]);
+    const gif = parsePost(tweet({ id: `${T}802`, by: CARA, text: '', ts: NOW - H, media: [{ url: 'https://t.co/g1', type: 'animated_gif', img: 'https://pbs.twimg.com/tweet_video_thumb/G.jpg', w: 480, h: 360, variants: [{ content_type: 'video/mp4', bitrate: 0, url: 'https://video.twimg.com/tweet_video/G.mp4' }] }] }), ctx())!;
+    expect(gif.media).toEqual([{ kind: 'gif', url: 'https://pbs.twimg.com/tweet_video_thumb/G.jpg', width: 480, height: 360, play: { url: 'https://video.twimg.com/tweet_video/G.mp4', mime: 'video/mp4' } }]);
+    // Only files above the limit: the smallest of them. A file somewhere else is not passed on; a picture never plays.
+    const big = parsePost(tweet({ id: `${T}803`, by: CARA, text: '', ts: NOW - H, media: [{ url: 'https://t.co/v3', type: 'video', img: 'https://pbs.twimg.com/a.jpg', w: 10, h: 10, variants: [variants[3]!, { content_type: 'video/mp4', bitrate: 5_000_000, url: 'https://video.twimg.com/x/vid/avc1/1600x900/b.mp4' }] }] }), ctx())!;
+    expect(big.media![0]!.play!.url).toBe('https://video.twimg.com/x/vid/avc1/1600x900/b.mp4');
+    const away = parsePost(tweet({ id: `${T}804`, by: CARA, text: '', ts: NOW - H, media: [{ url: 'https://t.co/v4', type: 'video', img: 'https://pbs.twimg.com/a.jpg', w: 10, h: 10, variants: [{ content_type: 'video/mp4', bitrate: 1, url: 'https://evil.example/v.mp4' }] }] }), ctx())!;
+    expect(away.media![0]!.play).toBeUndefined();
+    expect(parsePost(tweet({ id: `${T}805`, by: CARA, text: '', ts: NOW - H, media: [{ url: 'https://t.co/p5', type: 'photo', img: 'https://pbs.twimg.com/media/p.jpg', w: 10, h: 10, sensitive: { adult_content: true } }] }), ctx())!.media).toEqual([{ kind: 'image', url: 'https://pbs.twimg.com/media/p.jpg', width: 10, height: 10, warning: 'Adult content' }]);
+  });
+
+  test("a link's card: where its t.co link goes, its title, site and picture; the link leaves the end of the words", () => {
+    const urls = [{ url: 'https://t.co/card1', expanded: 'https://news.example/story?a=1', display: 'news.example/story' }];
+    const large = parsePost(tweet({ id: `${T}811`, by: CARA, text: 'Read this https://t.co/card1', ts: NOW - H, urls, card: linkCard({ name: 'summary_large_image', short: 'https://t.co/card1', title: 'A story &amp; more', description: 'What happened', domain: 'news.example', image: 'https://pbs.twimg.com/card_img/1/a.jpg' }) }), ctx())!;
+    expect(large.text).toBe('Read this');
+    expect(large.card).toEqual({ url: 'https://news.example/story?a=1', title: 'A story & more', description: 'What happened', site: 'news.example', image: 'https://pbs.twimg.com/card_img/1/a.jpg', size: 'large' });
+    expect(large.poll).toBeUndefined();
+    const small = parsePost(tweet({ id: `${T}812`, by: CARA, text: 'https://t.co/card1 is good', ts: NOW - H, urls, card: linkCard({ name: 'summary', short: 'https://t.co/card1', title: 'A story', domain: 'news.example', image: 'https://pbs.twimg.com/card_img/1/s.jpg' }) }), ctx())!;
+    // Not at the end: the link stays where it was written.
+    expect(small.text).toBe('https://news.example/story?a=1 is good');
+    expect(small.card).toMatchObject({ size: 'small', image: 'https://pbs.twimg.com/card_img/1/s.jpg' });
+    const player = parsePost(tweet({ id: `${T}813`, by: CARA, text: 'https://t.co/card1', ts: NOW - H, urls, card: linkCard({ name: 'player', short: 'https://t.co/card1', title: 'A video', domain: 'video.example', image: 'https://pbs.twimg.com/card_img/1/p.jpg' }) }), ctx())!;
+    expect(player.card).toMatchObject({ kind: 'player', size: 'large', url: 'https://news.example/story?a=1' });
+    expect(player.text).toBe('');
+    // A picture somewhere else is left out; a card with nothing to show, or going nowhere, is dropped and counted.
+    const c = ctx();
+    expect(parseCard(linkCard({ name: 'summary', short: 'https://t.co/card1', title: 'T', domain: 'd.example', image: 'https://evil.example/a.jpg' }), [{ url: 'https://t.co/card1', expanded_url: 'https://d.example/' }], c).card).toEqual({ url: 'https://d.example/', title: 'T', site: 'd.example' });
+    expect(parseCard({ legacy: { name: 'summary', url: 'card://9', binding_values: [] } }, [], c)).toEqual({});
+    expect(parseCard({ legacy: { name: 'summary', url: 'https://t.co/x', binding_values: [] } }, [], c)).toEqual({});
+    expect(Object.fromEntries(c.drops.counts)).toEqual({ 'card.no-url-summary': 1, 'card.empty-summary': 1 });
+  });
+
+  test("a Space and a broadcast are cards that open on X; an ad's unified card gives its title, site and picture", () => {
+    const c = ctx();
+    expect(parseCard({ legacy: { name: '3691233323:audiospace', url: 'https://t.co/sp', binding_values: [{ key: 'id', value: { string_value: '1AbCdEfGhIjKl', type: 'STRING' } }, { key: 'card_url', value: { string_value: 'https://t.co/sp', type: 'STRING' } }] } }, [], c).card).toEqual({ url: 'https://x.com/i/spaces/1AbCdEfGhIjKl', title: 'Space', site: 'X Spaces', kind: 'audio' });
+    expect(parseCard({ legacy: { name: '700000000000000001:broadcast', url: 'https://t.co/br', binding_values: [{ key: 'broadcast_url', value: { string_value: 'https://x.com/i/broadcasts/1XyZ', type: 'STRING' } }, { key: 'broadcast_title', value: { string_value: 'Launch day', type: 'STRING' } }, { key: 'broadcast_thumbnail_original', value: { image_value: { url: 'https://pbs.twimg.com/b.jpg', width: 1, height: 1 }, type: 'IMAGE' } }] } }, [], c).card).toEqual({ url: 'https://x.com/i/broadcasts/1XyZ', title: 'Launch day', site: 'X Live', image: 'https://pbs.twimg.com/b.jpg', size: 'large', kind: 'live' });
+    const unified = JSON.stringify({ type: 'image_website', component_objects: { details_1: { type: 'details', data: { title: { content: 'Seeds for spring', is_rtl: false }, subtitle: { content: 'seeds.example', is_rtl: false } } }, media_1: { type: 'media', data: { id: '77' } } }, destination_objects: { browser_1: { type: 'browser', data: { url_data: { url: 'https://seeds.example/spring', vanity: 'seeds.example' } } } }, media_entities: { 77: { media_url_https: 'https://pbs.twimg.com/media/seed.jpg' } } });
+    expect(parseCard({ legacy: { name: 'unified_card', url: 'card://1', binding_values: [{ key: 'unified_card', value: { string_value: unified, type: 'STRING' } }] } }, [], c).card).toEqual({ url: 'https://seeds.example/spring', title: 'Seeds for spring', site: 'seeds.example', image: 'https://pbs.twimg.com/media/seed.jpg', size: 'large' });
+  });
+
+  test('a poll: its choices numbered as X numbers them, the votes, when it closes, and your choice', () => {
+    const open = parsePost(tweet({ id: `${T}821`, by: CARA, text: 'Tomatoes or beans?', ts: NOW - H, card: pollCard({ id: '1850000000000000001', choices: [['Tomatoes', 12], ['Beans &amp; peas', 3]], endsAt: NOW + 20 * H }) }), ctx())!;
+    expect(open.poll).toEqual({ question: '', options: [{ id: '1', text: 'Tomatoes' }, { id: '2', text: 'Beans & peas' }], expires: Math.floor((NOW + 20 * H) / 1000) * 1000, counts: { 1: 12, 2: 3 }, voters: 15 });
+    expect(open.card).toBeUndefined();
+    expect(open.text).toBe('Tomatoes or beans?');
+    const voted = parsePost(tweet({ id: `${T}822`, by: CARA, text: 'Which?', ts: NOW - H, card: pollCard({ id: '1850000000000000002', choices: [['A', 1], ['B', 2], ['C', 0], ['D', 9]], endsAt: NOW + H, selected: 4 }) }), ctx())!;
+    expect(voted.poll).toMatchObject({ mine: ['4'], voters: 12, options: [{ id: '1', text: 'A' }, { id: '2', text: 'B' }, { id: '3', text: 'C' }, { id: '4', text: 'D' }] });
+    expect(voted.poll!.ended).toBeUndefined();
+    // Closed: X says its counts are final, or its time has passed.
+    expect(parsePost(tweet({ id: `${T}823`, by: CARA, text: 'Done', ts: NOW - 30 * H, card: pollCard({ id: '1850000000000000003', choices: [['A', 1], ['B', 2]], endsAt: NOW - 6 * H, final: true }) }), ctx())!.poll!.ended).toBe(true);
+    expect(parsePost(tweet({ id: `${T}824`, by: CARA, text: 'Done', ts: NOW - 30 * H, card: pollCard({ id: '1850000000000000004', choices: [['A', 1], ['B', 2]], endsAt: Date.now() - 1000 }) }), ctx())!.poll!.ended).toBe(true);
+    // A poll with a choice missing is no poll.
+    const c = ctx();
+    expect(parseCard({ legacy: { name: 'poll2choice_text_only', url: 'card://5', binding_values: [{ key: 'choice1_label', value: { string_value: 'A', type: 'STRING' } }] } }, [], c)).toEqual({});
+    expect(c.drops.counts.get('card.poll-no-choices')).toBe(1);
+  });
+
+  test('what X takes as a poll on a new post', () => {
+    expect(postPollProblem({ options: ['Yes', 'No'], minutes: 1440 }, false, false, 'Well?')).toBeNull();
+    expect(postPollProblem({ options: ['Yes'], minutes: 1440 }, false, false, 'Well?')).toBe('A poll on X has 2 to 4 choices.');
+    expect(postPollProblem({ options: ['1', '2', '3', '4', '5'], minutes: 1440 }, false, false, 'Well?')).toBe('A poll on X has 2 to 4 choices.');
+    expect(postPollProblem({ options: ['Yes', ' '], minutes: 1440 }, false, false, 'Well?')).toBe('Every choice of a poll needs words.');
+    expect(postPollProblem({ options: ['Yes', 'x'.repeat(26)], minutes: 1440 }, false, false, 'Well?')).toBe('A choice on X is at most 25 characters.');
+    expect(postPollProblem({ options: ['Yes', 'No'], minutes: 4 }, false, false, 'Well?')).toBe('A poll on X runs from 5 minutes to 7 days.');
+    expect(postPollProblem({ options: ['Yes', 'No'], minutes: 10081 }, false, false, 'Well?')).toBe('A poll on X runs from 5 minutes to 7 days.');
+    expect(postPollProblem({ options: ['Yes', 'No'], minutes: 60 }, true, false, 'Well?')).toBe('A poll on X goes without pictures or video.');
+    expect(postPollProblem({ options: ['Yes', 'No'], minutes: 60 }, false, true, 'Well?')).toBe('A poll on X cannot quote a post.');
+    expect(postPollProblem({ options: ['Yes', 'No'], minutes: 60 }, false, false, ' ')).toBe('A poll needs a question.');
+    expect(postPollProblem({ options: 'Yes', minutes: 60 }, false, false, 'Well?')).toBe('not a poll');
+  });
+
+  test('an article: its title, its preview as the words, its cover as the picture; on its own page the whole body as Markdown', () => {
+    const urls = [{ url: 'https://t.co/art1', expanded: 'https://x.com/i/article/1900000000000000001', display: 'x.com/i/article/19…' }];
+    const card = parsePost(tweet({ id: `${T}831`, by: CARA, text: 'https://t.co/art1', ts: NOW - H, urls, article: articleOf({ id: '1900000000000000001', title: 'A year of tomatoes', preview: 'What forty seedlings taught me', cover: 'https://pbs.twimg.com/media/cover.jpg' }) }), ctx())!;
+    expect(card).toMatchObject({ title: 'A year of tomatoes', text: 'What forty seedlings taught me', media: [{ kind: 'image', url: 'https://pbs.twimg.com/media/cover.jpg', width: 1500, height: 600 }], card: { url: 'https://x.com/i/article/1900000000000000001', title: 'A year of tomatoes', site: 'X Article' } });
+    expect(card.article).toBeUndefined();
+    const blocks = [
+      block('header-one', 'Spring'),
+      block('unstyled', 'Sow early & often, see the guide.', [[4, 5, 'Bold'], [12, 6, 'Italic']], [[23, 9, 0]]),
+      block('unordered-list-item', 'tomatoes'),
+      block('unordered-list-item', 'beans*'),
+      block('ordered-list-item', 'dig'),
+      block('ordered-list-item', 'plant'),
+      block('blockquote', 'Patience.'),
+      block('atomic', ' ', [], [[0, 1, 1]]),
+      block('atomic', ' ', [], [[0, 1, 2]]),
+      block('atomic', ' ', [], [[0, 1, 3]]),
+      block('atomic', ' ', [], [[0, 1, 4]]),
+      block('header-two', ''),
+      block('unstyled', 'The end'),
+    ];
+    const entityMap = [
+      { key: '0', value: { type: 'LINK', mutability: 'MUTABLE', data: { url: 'https://cara.example/guide (1)' } } },
+      { key: '1', value: { type: 'MEDIA', mutability: 'IMMUTABLE', data: { caption: 'The bed', mediaItems: [{ localMediaId: 'l1', mediaCategory: 'TweetImage', mediaId: '555' }] } } },
+      { key: '2', value: { type: 'DIVIDER', mutability: 'IMMUTABLE', data: {} } },
+      { key: '3', value: { type: 'TWEET', mutability: 'IMMUTABLE', data: { tweetId: '1856000000000000700' } } },
+      { key: '4', value: { type: 'MARKDOWN', mutability: 'IMMUTABLE', data: { markdown: '```js\nlet x = 1;\n```' } } },
+    ];
+    const whole = parsePost(tweet({ id: `${T}832`, by: CARA, text: 'https://t.co/art1', ts: NOW - H, urls, article: articleOf({ id: '1900000000000000001', title: 'A year of tomatoes', preview: 'What forty seedlings taught me', blocks, entityMap, media: [{ id: '555', url: 'https://pbs.twimg.com/media/bed.jpg' }] }) }), ctx())!;
+    expect(whole.article).toBe(
+      ['# Spring', 'Sow **early** & *often,* see [the guide](https://cara.example/guide%20%281%29).', '- tomatoes\n- beans\\*', '1. dig\n2. plant', '> Patience.', '![The bed](https://pbs.twimg.com/media/bed.jpg)', '---', '<https://x.com/i/web/status/1856000000000000700>', '```js\nlet x = 1;\n```', 'The end'].join('\n\n'),
+    );
+    // With the body there is no card: the page draws the article itself.
+    expect(whole.card).toBeUndefined();
+    expect(articleMarkdown({}, ctx())).toBe('');
+  });
+
+  test('a community note, an edit, a community, who may reply, bookmarks', () => {
+    const p = parsePost(
+      tweet({ id: `${T}841`, by: CARA, text: 'Tomatoes are vegetables', ts: NOW - H, birdwatch: communityNote('Botanically, a tomato is a fruit. example.org/fruit', '1700000000000000001'), editOf: `${T}840`, community: communityOf('1500000000000000001', 'Kitchen gardens'), policy: 'ByInvitation', bookmarked: true, bookmarks: 4 }),
+      ctx(),
+    )!;
+    expect(p).toMatchObject({
+      note: { text: 'Botanically, a tomato is a fruit. example.org/fruit', url: 'https://twitter.com/i/birdwatch/n/1700000000000000001' },
+      edited: true,
+      place: { id: '1500000000000000001', name: 'Kitchen gardens', url: 'https://x.com/i/communities/1500000000000000001' },
+      replies: 'mentioned',
+      viewer: { liked: false, reposted: false, bookmarked: true },
+      counts: { bookmarks: 4 },
+    });
+    const plain = parsePost(tweet({ id: `${T}842`, by: CARA, text: 'plain', ts: NOW - H, policy: 'Community' }), ctx())!;
+    expect(plain.replies).toBe('following');
+    for (const k of ['note', 'edited', 'place', 'card', 'poll', 'title', 'article', 'unavailable'] as const) expect(plain[k]).toBeUndefined();
+    expect(plain.counts!.bookmarks).toBeUndefined();
+    expect(parsePost(tweet({ id: `${T}843`, by: CARA, text: 'v', ts: NOW - H, policy: 'Verified' }), ctx())!.replies).toBe('verified');
+  });
+
+  test("a quoted post X will not show is still a quote: X's line in its place, its time from its id", () => {
+    const gone = tombstone('This Post is from an account that no longer exists. Learn more');
+    const q = tweet({ id: `${T}851`, by: DEV, text: 'look at this', ts: NOW - H, quote: { ...gone, rest_id: `${T}850` } });
+    const c = ctx();
+    const p = parsePost(q, c)!;
+    expect(p.quoteOf).toEqual({ id: `${T}850`, url: `https://x.com/i/web/status/${T}850`, ts: idTime(`${T}850`), text: '', unavailable: 'This Post is from an account that no longer exists.' });
+    expect(p.quoteOf!.ts).toBeGreaterThan(Date.UTC(2024, 0, 1));
+    expect(p.text).toBe('look at this');
+    expect(c.drops.counts.size).toBe(0);
+    expect(unavailablePost({ __typename: 'TweetUnavailable', reason: 'Suspended' }, '20')).toEqual({ id: '20', url: 'https://x.com/i/web/status/20', ts: 0, text: '', unavailable: 'This post is unavailable.' });
+    expect(unavailablePost(gone, null)).toBeNull();
+    expect(unavailablePost(q, '1')).toBeNull();
+  });
+
+  test("a person's check mark, banner, label, protected posts and how you stand with them", () => {
+    const base = userNew(EMI);
+    const u = parseUser({ ...base, is_blue_verified: true, privacy: { protected: true }, relationship_perspectives: { following: false, followed_by: false, blocking: true }, affiliates_highlighted_label: { label: { description: 'Seed Shop', badge: { url: 'https://pbs.twimg.com/b.png' }, userLabelType: 'BusinessLabel' } } }, new Drops())!;
+    expect(u).toMatchObject({ verified: 'Verified', protected: true, blocking: true, label: 'Seed Shop' });
+    expect(personAbout(u)).toMatchObject({ relationship: 'blocked', badges: [{ name: 'Verified' }], facts: [{ label: 'Label', value: 'Seed Shop' }, { label: 'Posts', value: 'Protected: only approved followers see them' }] });
+    expect(parseUser({ ...base, is_blue_verified: true, verification: { verified_type: 'Business' } }, new Drops())!.verified).toBe('Verified organization');
+    expect(parseUser({ ...base, legacy: { ...(base as any).legacy, verified_type: 'Government' } }, new Drops())!.verified).toBe('Government');
+    // Not following and not asked: a stranger, which is what offers Follow. Asked (a protected account): requested.
+    expect(personAbout(parseUser(base, new Drops())!).relationship).toBe('stranger');
+    expect(personAbout(parseUser({ ...base, legacy: { ...(base as any).legacy, follow_request_sent: true } }, new Drops())!).relationship).toBe('requested');
+    expect(personAbout(parseUser(base, new Drops())!).badges).toBeUndefined();
   });
 });
 

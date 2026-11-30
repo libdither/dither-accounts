@@ -34,7 +34,7 @@ const PAGE = 40;
 const MAX_PAGES = 10;
 const OOB = 'urn:ietf:wg:oauth:2.0:oob';
 const SCOPES = 'read write follow';
-const CAPABILITIES: P.Capability[] = ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia'];
+const CAPABILITIES: P.Capability[] = ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia', 'postBookmarks'];
 
 type Phase = 'starting' | 'signin' | 'unreachable' | 'online';
 interface Secret {
@@ -458,12 +458,12 @@ async function thread(post: string, cursor?: string): Promise<P.PostThread> {
 
 async function postAct(post: string, act: P.PostAct): Promise<P.PostViewer> {
   const id = local(post);
-  const path = { like: 'favourite', unlike: 'unfavourite', repost: 'reblog', unrepost: 'unreblog' }[act];
+  const path = { like: 'favourite', unlike: 'unfavourite', repost: 'reblog', unrepost: 'unreblog', bookmark: 'bookmark', unbookmark: 'unbookmark' }[act];
   if (!path) throw new RefusalError(`No such act: ${act}`, 400);
   const r = await api.req('POST', `/api/v1/statuses/${id}/${path}`);
   // A boost answers with the boost; its `reblog` is the post.
   const s = act === 'repost' && r.body?.reblog ? r.body.reblog : r.body;
-  return { liked: !!s?.favourited, reposted: act === 'repost' ? true : act === 'unrepost' ? false : !!s?.reblogged };
+  return { liked: !!s?.favourited, reposted: act === 'repost' ? true : act === 'unrepost' ? false : !!s?.reblogged, ...(act === 'bookmark' || act === 'unbookmark' ? { bookmarked: act === 'bookmark' } : s?.bookmarked === true ? { bookmarked: true } : {}) };
 }
 
 async function upload(file: P.OutgoingAttachment): Promise<string> {

@@ -15,7 +15,7 @@ import { markerName } from '../packages/browser/src/index.ts';
 import { inetSockets, rfbBanner, x11vncs } from '../packages/browser/test/inet.ts';
 import { pageMarkerKey } from '../packages/manager/src/supervisor.ts';
 import { ALICE, BOB, CAROL, DAVE, DIRECT, ERIN, type FakeX, GROUP, LEGACY, PIXEL, REQUEST, SELF, startFakeX } from './fake-x.ts';
-import { ANN, CARA, DEV, EMI, FINN, TRANSLATIONS } from './fake-x-feed.ts';
+import { ANN, CARA, DEV, EMI, FINN, HAL, IDA, TRANSLATIONS } from './fake-x-feed.ts';
 import { browserBins } from './needs.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -147,6 +147,8 @@ it(
       'hook.profiles': 'found (module)',
       'hook.posts': 'found (timeline)',
       'hook.actions': 'found (module)',
+      'hook.people': 'found (module)',
+      'hook.cards': 'found (module)',
       'hook.reactors': 'pending',
       'hook.home': 'pending',
       'hook.upload': 'pending',
@@ -159,7 +161,7 @@ it(
       'hook.typing': 'found (composer)',
       'hook.forward': 'found (action)',
     });
-    expect(helloOf(acc)).toMatchObject({ network: 'x', capabilities: ['liveView', 'media', 'history', 'markRead', 'send', 'sendMedia', 'edit', 'redact', 'react', 'typing', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'profile', 'posts', 'postActions', 'publish', 'translate', 'unpublish', 'postReactors', 'home', 'postMedia', 'likes'] });
+    expect(helloOf(acc)).toMatchObject({ network: 'x', capabilities: ['liveView', 'media', 'history', 'markRead', 'send', 'sendMedia', 'edit', 'redact', 'react', 'typing', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'profile', 'posts', 'postActions', 'publish', 'translate', 'unpublish', 'postReactors', 'home', 'postMedia', 'postBookmarks', 'postVote', 'postPoll', 'resolve', 'connect', 'disconnect', 'block', 'likes'] });
     const lv = m!.router.liveView(acc)!;
     expect(lv).toEqual({ vncSocket: join(m!.store.account(acc)!.dir, 'vnc.sock'), width: 1280, height: 800 });
     expect(await rfbBanner(lv.vncSocket)).toMatch(/^RFB \d{3}\.\d{3}/);
@@ -245,7 +247,8 @@ it(
     }
     expect(evs(acc).find((e) => e.t === 'identity' && e.identity.nativeId === CARA.id).identity).toEqual({ nativeId: CARA.id, handle: CARA.handle, displayName: CARA.name, avatarUrl: `https://pbs.twimg.com/profile_images/${CARA.id}/${CARA.handle}_normal.jpg` });
     expect(evs(acc).find((e) => e.t === 'personAbout' && e.who === CARA.id)).toMatchObject({ about: { handle: CARA.handle, bio: 'Gardens, mostly. https://cara.example/garden', relationship: 'following', followsYou: true, counts: { followers: 120, following: 80, posts: 900 }, facts: [{ label: 'Location', value: 'Lisbon' }] }, ts: expect.any(Number) });
-    expect(evs(acc).find((e) => e.t === 'personAbout' && e.who === EMI.id).about.relationship).toBeUndefined();
+    // Someone X says you do not follow is a stranger: their page offers Follow.
+    expect(evs(acc).find((e) => e.t === 'personAbout' && e.who === EMI.id).about.relationship).toBe('stranger');
     expect(evs(acc).find((e) => e.t === 'personAbout' && e.who === DEV.id).about).toMatchObject({ followsYou: true, createdAt: DEV.createdAt });
     // As the tab asks: the All timeline, its chunk loaded once by the route's loader, then pages by cursor.
     const reads = fake.calls.filter((c) => c.op === 'graphql' && c.name === 'NotificationsTimeline');
@@ -357,7 +360,7 @@ it(
     // A failure is X's plain words, sent once.
     await expect(call('postAct', { post: '1856000000000009999', act: 'like' })).rejects.toThrow('No status found with that ID.');
     expect(writes().filter((c) => c.variables!.tweet_id === '1856000000000009999').length).toBe(1);
-    await expect(call('postAct', { post: focal, act: 'bookmark' })).rejects.toThrow('not a post action');
+    await expect(call('postAct', { post: focal, act: 'pin' })).rejects.toThrow('not a post action');
     await expect(call('postAct', { post: 'nope', act: 'like' })).rejects.toThrow('not an X post id');
   },
   90_000,
@@ -403,6 +406,142 @@ it(
     expect(fake.calls.filter((c) => c.op === 'notifications.seen')).toEqual([]);
   },
   90_000,
+);
+
+it(
+  'answering on X: a bookmark and back; a vote in a poll, once, after the page holds its card; a poll made with a post',
+  async () => {
+    const focal = fake.feed.thread.focal.rest_id;
+    const writes = () => fake.calls.filter((c) => c.op === 'graphql' && c.method === 'POST');
+    const w0 = writes().length;
+    expect(await call('postAct', { post: focal, act: 'bookmark' })).toEqual({ bookmarked: true });
+    const kept = (await call('post', { post: focal })).focal;
+    expect(kept.viewer).toEqual({ liked: false, reposted: false, bookmarked: true });
+    expect(kept.counts.bookmarks).toBe(1);
+    expect(await call('postAct', { post: focal, act: 'unbookmark' })).toEqual({ bookmarked: false });
+    expect((await call('post', { post: focal })).focal.viewer).toEqual({ liked: false, reposted: false });
+    expect(writes().slice(w0).map((c) => [c.name, c.variables])).toEqual([
+      ['CreateBookmark', { tweet_id: focal }],
+      ['DeleteBookmark', { tweet_id: focal }],
+    ]);
+
+    // A vote: the post is read (its card), the card is put where the page keeps cards, then the one vote.
+    const open = fake.feed.pollPosts.open.rest_id;
+    const capi = () => fake.calls.filter((c) => c.op === 'capi');
+    const c0 = capi().length;
+    const voted = await call('postVote', { post: open, options: ['2'] });
+    expect(voted).toMatchObject({ id: open, author: DEV.id, text: 'Which goes in first?' });
+    expect(voted.poll).toMatchObject({
+      question: '',
+      options: [
+        { id: '1', text: 'Tomatoes' },
+        { id: '2', text: 'Beans' },
+        { id: '3', text: 'Peas' },
+      ],
+      counts: { '1': 2, '2': 2, '3': 0 },
+      voters: 4,
+      mine: ['2'],
+    });
+    expect(voted.card).toBeUndefined();
+    expect(capi().slice(c0).map((c) => c.name)).toEqual(['cards/show', 'passthrough/1']);
+    expect(capi().at(-1)!.variables).toMatchObject({ 'twitter:string:card_uri': 'card://1856000000000007001', 'twitter:long:original_tweet_id': open, 'twitter:string:response_card_name': 'poll3choice_text_only', 'twitter:string:selected_choice': '2' });
+    expect(fake.feed.polls.get('card://1856000000000007001')).toMatchObject({ selected: 2, choices: [['Tomatoes', 2], ['Beans', 2], ['Peas', 0]] });
+    // X takes one vote and never another; a closed poll takes none: its own words, asked once each.
+    await expect(call('postVote', { post: open, options: ['1'] })).rejects.toThrow('You have already voted in this poll.');
+    await expect(call('postVote', { post: fake.feed.pollPosts.closed.rest_id, options: ['1'] })).rejects.toThrow('This poll has ended.');
+    expect(capi().slice(c0).map((c) => c.name)).toEqual(['cards/show', 'passthrough/1', 'passthrough/1', 'cards/show', 'passthrough/1']);
+    // Refused before the page is asked, or before anything is sent.
+    await expect(call('postVote', { post: open, options: ['1', '2'] })).rejects.toThrow("X's polls take one choice");
+    await expect(call('postVote', { post: open, options: ['7'] })).rejects.toThrow("X's polls take one choice");
+    await expect(call('postVote', { post: focal, options: ['1'] })).rejects.toThrow('That post has no poll.');
+    expect(capi().length).toBe(c0 + 5);
+
+    // A poll with a post: its card is made first, then named on the post.
+    const made = await call('publish', { text: 'Which bed first?', poll: { options: ['North ', 'South'], minutes: 60 } });
+    expect(made).toMatchObject({ author: SELF.id, text: 'Which bed first?' });
+    expect(made.poll).toMatchObject({
+      question: '',
+      options: [
+        { id: '1', text: 'North' },
+        { id: '2', text: 'South' },
+      ],
+    });
+    expect(made.poll.mine).toBeUndefined();
+    expect(Math.abs(made.poll.expires - (Date.now() + 3600_000))).toBeLessThan(120_000);
+    const create = capi().at(-1)!;
+    expect(create.name).toBe('cards/create');
+    expect(JSON.parse(create.variables!.card_data as string)).toEqual({ 'twitter:card': 'poll2choice_text_only', 'twitter:api:api:endpoint': '1', 'twitter:long:duration_minutes': 60, 'twitter:string:choice1_label': 'North', 'twitter:string:choice2_label': 'South' });
+    const sent = writes().filter((c) => c.name === 'CreateTweet').at(-1)!;
+    expect(sent.variables).toMatchObject({ tweet_text: 'Which bed first?', card_uri: `card://${[...fake.feed.polls.keys()].at(-1)!.slice(7)}` });
+    // What X would refuse is refused here, in a sentence, with nothing made.
+    const n = capi().length;
+    await expect(call('publish', { text: 'Which?', poll: { options: ['Only one'], minutes: 60 } })).rejects.toThrow('A poll on X has 2 to 4 choices.');
+    await expect(call('publish', { text: 'Which?', poll: { options: ['A', 'B'.repeat(26)], minutes: 60 } })).rejects.toThrow('A choice on X is at most 25 characters.');
+    await expect(call('publish', { text: 'Which?', poll: { options: ['A', 'B'], minutes: 2 } })).rejects.toThrow('A poll on X runs from 5 minutes to 7 days.');
+    await expect(call('publish', { text: 'Which?', quote: focal, poll: { options: ['A', 'B'], minutes: 60 } })).rejects.toThrow('A poll on X cannot quote a post.');
+    await expect(call('publish', { text: ' ', poll: { options: ['A', 'B'], minutes: 60 } })).rejects.toThrow();
+    expect(capi().length).toBe(n);
+  },
+  120_000,
+);
+
+it(
+  'people on X: who a handle is, a follow and back as the profile button does, a protected account asked, a stale unfollow refused',
+  async () => {
+    const rest = () => fake.calls.filter((c) => c.op === 'rest');
+    const r0 = rest().length;
+    const ref = (handle: string) => ({ network: 'x', kind: 'person', handle });
+    // Looking someone up follows nobody and tells nobody.
+    const who = await call('resolve', { ref: ref('@Hal_H') });
+    expect(who).toMatchObject({ what: 'person', name: HAL.name, nativeId: HAL.id, description: 'beans', members: 5, relationship: 'stranger' });
+    expect(who.actions).toContain('follow');
+    expect(fake.calls.filter((c) => c.op === 'graphql' && c.name === 'UserByScreenName').at(-1)!.variables).toEqual({ screen_name: 'Hal_H' });
+    expect(rest().length).toBe(r0);
+    expect(evs(acc).some((e) => e.t === 'identity' && e.identity.nativeId === HAL.id)).toBe(true);
+    await expect(call('resolve', { ref: ref('nobody_here') })).rejects.toThrow('X has nobody by that name.');
+    await expect(call('resolve', { ref: ref('not a handle!') })).rejects.toThrow('That is not an X handle.');
+
+    // Follow: the one call the button makes, and the hub is told how you now stand.
+    const n = evs(acc).length;
+    expect(await call('add', { ref: ref('hal_h'), action: 'follow' })).toEqual({ identity: HAL.id, relationship: 'following' });
+    expect(rest().slice(r0).map((c) => [c.name, c.variables])).toEqual([['friendships/create', { user_id: HAL.id }]]);
+    expect(evs(acc).slice(n).filter((e) => e.t === 'relationship')).toEqual([{ t: 'relationship', fact: { identity: HAL.id, relationship: 'following' } }]);
+    expect(fake.feed.people.get(HAL.id)).toMatchObject({ followedByMe: true, followers: 6 });
+    expect((await call('profile', { who: HAL.id })).relationship).toBe('following');
+    // Following already: said, and nothing sent.
+    expect(await call('add', { ref: ref('hal_h'), action: 'follow' })).toEqual({ identity: HAL.id, relationship: 'following' });
+    expect(rest().length).toBe(r0 + 1);
+
+    // Unfollow only what X still says: a page that thinks they are blocked is told to look again.
+    await expect(call('remove', { identity: HAL.id, relationship: 'blocked' })).rejects.toThrow('That changed; look again.');
+    expect(await call('remove', { identity: HAL.id, relationship: 'following' })).toEqual({ identity: HAL.id, relationship: 'stranger' });
+    expect(rest().slice(r0).map((c) => c.name)).toEqual(['friendships/create', 'friendships/destroy']);
+    expect(fake.feed.people.get(HAL.id)).toMatchObject({ followedByMe: false, followers: 5 });
+
+    // Block and back, as the profile's menu does: the hub is told each time, and a blocked person cannot be followed.
+    const b0 = evs(acc).length;
+    expect(await call('block', { target: { kind: 'identity', nativeId: HAL.id } })).toEqual({ blocked: true });
+    expect(fake.feed.people.get(HAL.id)!.blockedByMe).toBe(true);
+    expect((await call('resolve', { ref: ref('hal_h') })).relationship).toBe('blocked');
+    await expect(call('add', { ref: ref('hal_h'), action: 'follow' })).rejects.toThrow('You blocked them: unblock first.');
+    expect(await call('block', { target: { kind: 'identity', nativeId: HAL.id }, unblock: true })).toEqual({ blocked: false });
+    expect(evs(acc).slice(b0).filter((e) => e.t === 'relationship').map((e) => e.fact)).toEqual([
+      { identity: HAL.id, relationship: 'blocked' },
+      { identity: HAL.id, relationship: 'stranger' },
+    ]);
+    expect(rest().slice(r0).map((c) => c.name)).toEqual(['friendships/create', 'friendships/destroy', 'blocks/create', 'blocks/destroy']);
+    await expect(call('block', { target: { kind: 'conversation', nativeId: GROUP } })).rejects.toThrow('On X you block people, not conversations');
+
+    // A protected account is asked, not followed.
+    const ida = await call('resolve', { ref: ref('ida_i') });
+    expect(ida).toMatchObject({ relationship: 'stranger', notes: ['Their posts are protected: following asks them first.'] });
+    expect(await call('add', { ref: ref('ida_i'), action: 'follow' })).toEqual({ identity: IDA.id, relationship: 'requested', pending: true, notes: ['Their posts are protected: they were asked.'] });
+    // Yourself, and what X has no button for.
+    await expect(call('add', { ref: ref(SELF.screenName), action: 'follow' })).rejects.toThrow();
+    await expect(call('add', { ref: ref('hal_h'), action: 'join' })).rejects.toThrow('On X you can follow people or message them.');
+    expect(rest().length).toBe(r0 + 5);
+  },
+  120_000,
 );
 
 it(
@@ -954,6 +1093,91 @@ it(
   180_000,
 );
 
+it(
+  'what a message holds beyond words: a post sent in it, a link card, calls, the conversation\'s notices, a timer, read marks; a closed conversation says why',
+  async () => {
+    const got = (id: string, more: (m: any) => boolean = () => true) => until(() => messagesOf(acc).findLast((e) => e.message.nativeId === id && more(e.message)), 30_000, `message ${id}`);
+    // A post sent in a message: first only its id and address (the client resolves it later), then the post.
+    const postId = '1856000000000000990';
+    const postUrl = `https://x.com/${BOB.screenName}/status/${postId}`;
+    const shared = fake.deliver(GROUP, ALICE.id, 'see this https://t.co/p0st1', { links: [{ url: 'https://t.co/p0st1', expanded: postUrl }], post: { id: postId, url: postUrl, state: 'NeedsResolution' } });
+    const bare = (await got(shared.id)).message;
+    expect(bare.body).toBe('see this');
+    expect(bare.attachments).toBeUndefined();
+    expect(bare.extra.shared).toEqual([{ id: postId, url: postUrl, ts: expect.any(Number), text: '' }]);
+    shared.post = { id: postId, url: postUrl, text: 'beans are up', ts: Date.now() - 60_000, author: BOB.id, media: [{ url: 'https://pbs.twimg.com/media/Fk7Beans.jpg', type: 'Photo' }] };
+    fake.changed(shared);
+    const full = (await got(shared.id, (m) => !!m.extra.shared?.[0]?.text)).message;
+    expect(full.extra.shared[0]).toMatchObject({ id: postId, text: 'beans are up', author: BOB.id, media: [{ kind: 'image', url: 'https://pbs.twimg.com/media/Fk7Beans.jpg' }] });
+    expect(full.editedTs).toBeUndefined();
+
+    // A link's card is an embed, its short link the address again, a named member a mention; the timer in seconds.
+    const linked = fake.deliver(GROUP, BOB.id, 'read https://t.co/l1nk @alice_a', {
+      links: [{ url: 'https://t.co/l1nk', expanded: 'https://garden.example/soil' }],
+      mentions: [{ id: ALICE.id, handle: ALICE.screenName }],
+      card: { url: 'https://garden.example/soil', title: 'Soil, a primer', site: 'garden.example', image: 'https://pbs.twimg.com/card_img/1/soil.jpg' },
+      ttlMs: 3_600_000,
+    });
+    expect((await got(linked.id)).message).toMatchObject({
+      body: `read https://garden.example/soil <@${ALICE.id}>`,
+      extra: { embeds: [{ url: 'https://garden.example/soil', title: 'Soil, a primer', provider: 'garden.example', image: 'https://pbs.twimg.com/card_img/1/soil.jpg' }], expiresInSeconds: 3600 },
+    });
+    // A card whose words are only on its source (an older client's shape) reads the same.
+    const viaSource = fake.deliver(GROUP, BOB.id, 'and https://garden.example/beds', { card: { url: 'https://garden.example/beds', title: 'Raised beds', site: 'garden.example', viaSource: true } });
+    expect((await got(viaSource.id)).message.extra.embeds).toEqual([{ url: 'https://garden.example/beds', title: 'Raised beds', provider: 'garden.example' }]);
+    // A payment and something X's own client does not know: lines of words, never files.
+    const odd = fake.deliver(GROUP, BOB.id, 'for the seeds', { payment: { amountMicro: 4_500_000, currency: 'USD', pending: true }, unknownAttachment: true });
+    const oddFact = (await got(odd.id)).message;
+    expect(oddFact.body).toBe('for the seeds\n💸 Payment of 4.50 USD (pending)\nSomething X shows here cannot be shown yet. Open it on X.');
+    expect(oddFact.attachments).toBeUndefined();
+
+    // Calls: a card on a message, or a line of the conversation.
+    const missed = fake.deliver(DIRECT, BOB.id, '', { call: { state: 'missed', audioOnly: true } });
+    expect((await got(missed.id)).message).toMatchObject({ kind: 'call', body: '📞 Missed voice call', author: BOB.id });
+    const video = fake.deliver(DIRECT, BOB.id, '', { call: { state: 'ended', audioOnly: false, durationMs: 65_000 } });
+    expect((await got(video.id)).message).toMatchObject({ kind: 'call', body: '📹 Video call, 1:05' });
+    const line = fake.deliver(DIRECT, BOB.id, '', { notice: { kind: 'AVCallEnded', durationMs: 125_000 } });
+    expect((await got(line.id)).message).toMatchObject({ kind: 'call', body: '📞 Voice call, 2:05', author: BOB.id });
+
+    // What the group says between messages: who did what to whom, as system lines; the people in them told first.
+    const added = fake.deliver(GROUP, ALICE.id, '', { notice: { kind: 'AddedGroupMembers', users: [DAVE.id] } });
+    const day = fake.deliver(GROUP, ALICE.id, '', { notice: { kind: 'DateChanged' } });
+    const named = fake.deliver(GROUP, SELF.id, '', { notice: { kind: 'ChangedGroupTitle', text: 'Weekend plans, again' } });
+    const timer = fake.deliver(GROUP, ALICE.id, '', { notice: { kind: 'DefaultTtlChanged', ttlMs: 86_400_000 } });
+    const pinned = fake.deliver(GROUP, BOB.id, '', { notice: { kind: 'MessagePinned', pinned: 'Photo' } });
+    expect((await got(added.id)).message).toMatchObject({ kind: 'system', author: ALICE.id, body: `<@${ALICE.id}> added <@${DAVE.id}>.` });
+    expect((await got(named.id)).message).toMatchObject({ kind: 'system', author: SELF.id, body: 'You named the group “Weekend plans, again”.' });
+    expect((await got(timer.id)).message.body).toBe(`<@${ALICE.id}> set messages to disappear after 1 day.`);
+    expect((await got(pinned.id)).message.body).toBe(`<@${BOB.id}> pinned a photo.`);
+    const at = (f: (e: any) => boolean) => evs(acc).findIndex(f);
+    expect(at((e) => e.t === 'identity' && e.identity.nativeId === DAVE.id)).toBeLessThan(at((e) => e.t === 'message' && e.message.nativeId === added.id));
+    // X's own line between two days is no event: never a message, and counted as nothing dropped.
+    expect(messagesOf(acc).some((e) => e.message.nativeId === day.id)).toBe(false);
+
+    // Read marks: a message of yours X marks Read is a receipt from the other side, once.
+    const mine = fake.deliver(DIRECT, SELF.id, 'did you get it', { readStatus: 'Sent' });
+    await got(mine.id);
+    const receipts = () => evs(acc).filter((e) => e.t === 'receipt' && e.conversation === DIRECT);
+    expect(receipts()).toEqual([]);
+    mine.readStatus = 'Read';
+    fake.changed(mine);
+    await until(() => receipts().length, 30_000, 'the read receipt');
+    expect(receipts()).toEqual([{ t: 'receipt', conversation: DIRECT, messages: [mine.id], who: BOB.id, state: 'read', ts: expect.any(Number) }]);
+
+    // A conversation X closed to this account: its own reason, in words, and nothing typed into the page.
+    const GRETA = { id: '8010', screenName: 'greta_g', displayName: 'Greta G' };
+    fake.users.set(GRETA.id, GRETA);
+    const closed = `${GRETA.id}:${SELF.id}`;
+    fake.convs.set(closed, { id: closed, group: false, legacy: false, members: [SELF.id, GRETA.id], readSeq: 0, created: Date.now(), readOnly: 'InboxClosed' });
+    const hello = fake.deliver(closed, GRETA.id, 'see you there');
+    await got(hello.id);
+    const sends = fake.calls.filter((c) => c.op === 'send').length;
+    await expect(call('send', { conversation: closed, body: 'on my way' })).rejects.toThrow('They do not take messages from this account: their inbox is closed to it.');
+    expect(fake.calls.filter((c) => c.op === 'send').length).toBe(sends);
+  },
+  240_000,
+);
+
 it('after all that: nothing personal in the log or the status, and the diagnostics hold the new screens by shape', async () => {
   const text = logOf(acc) + JSON.stringify(evs(acc).filter((e) => e.t === 'status'));
   for (const secret of ['conference', 'quick question', 'Climbing', 'Hike club', 'Sundays', 'look at', 'hi dave', CAROL.screenName, CAROL.displayName, DAVE.screenName, ERIN.screenName, FRANK.screenName]) expect({ secret, found: text.includes(secret) }).toEqual({ secret, found: false });
@@ -1010,7 +1234,7 @@ it(
     expect(st.attention.message).toMatch(/only reads/);
     expect(st.layers.find((l: any) => l.name === 'sending')).toMatchObject({ state: 'failed', note: 'read-only: the composer events were not found' });
     expect(st.details).toMatchObject({ 'hook.send': 'missing', 'hook.edit': 'missing', 'hook.history': 'found (event)', 'hook.classes': 'found (module)' });
-    expect(helloOf(id).capabilities).toEqual(['liveView', 'media', 'history', 'markRead', 'redact', 'react', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'profile', 'posts', 'postActions', 'publish', 'translate', 'unpublish', 'postReactors', 'home', 'postMedia', 'likes']);
+    expect(helloOf(id).capabilities).toEqual(['liveView', 'media', 'history', 'markRead', 'redact', 'react', 'forward', 'openDirect', 'requests', 'about', 'configure', 'addMembers', 'createGroup', 'profile', 'posts', 'postActions', 'publish', 'translate', 'unpublish', 'postReactors', 'home', 'postMedia', 'postBookmarks', 'postVote', 'postPoll', 'resolve', 'connect', 'disconnect', 'block', 'likes']);
     // It still reads.
     await until(() => evs(id).some((e) => e.t === 'message' && e.message.conversation === GROUP), 60_000, 'messages while read-only');
     const d = await call('action', { action: 'diagnose' }, id);

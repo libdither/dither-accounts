@@ -118,7 +118,7 @@ test('past the conversation: each capability only where its hook was found', () 
 test('the feed: its own layer and details, never the account status; profile only with its hooks', () => {
   const feedHooks = (missing: string[] = [], pending: string[] = []) => {
     const t = selfTest();
-    t.feed = { webpack: { ok: true, via: 'chunk' }, store: { ok: true, via: 'provider' }, endpoints: { ok: true, via: 'thunk.api' }, notifications: { ok: true, via: 'loader' }, profiles: { ok: true, via: 'module' }, posts: { ok: true, via: 'module' }, actions: { ok: true, via: 'module' }, reactors: { ok: false, via: 'pending' }, home: { ok: false, via: 'pending' }, upload: { ok: false, via: 'pending' } };
+    t.feed = { webpack: { ok: true, via: 'chunk' }, store: { ok: true, via: 'provider' }, endpoints: { ok: true, via: 'thunk.api' }, notifications: { ok: true, via: 'loader' }, profiles: { ok: true, via: 'module' }, posts: { ok: true, via: 'module' }, actions: { ok: true, via: 'module' }, reactors: { ok: false, via: 'pending' }, home: { ok: false, via: 'pending' }, upload: { ok: false, via: 'pending' }, people: { ok: true, via: 'module' }, cards: { ok: true, via: 'module' } };
     for (const n of missing) t.feed![n as 'store'] = { ok: false, via: null };
     for (const n of pending) t.feed![n as 'store'] = { ok: false, via: 'pending' };
     return t;
@@ -140,7 +140,7 @@ test('the feed: its own layer and details, never the account status; profile onl
   expect(broken.capabilities).not.toContain('posts');
   // Each of profile and posts follows its own hook.
   expect(compute(facts({ selfTest: feedHooks(['profiles']), feed: fd })).capabilities).toContain('posts');
-  expect(compute(facts({ selfTest: feedHooks(['posts']), feed: fd })).capabilities).toEqual([...waiting.capabilities.filter((c) => c !== 'posts')]);
+  expect(compute(facts({ selfTest: feedHooks(['posts']), feed: fd })).capabilities).toEqual([...waiting.capabilities.filter((c) => c !== 'posts' && c !== 'postVote')]);
   // Answering on X: like/repost and posting with the actions factory; who liked while its lazy chunk is pending or found.
   expect(waiting.capabilities).toEqual(expect.arrayContaining(['postActions', 'publish', 'translate', 'postReactors']));
   expect(waiting.details).toMatchObject({ 'hook.actions': 'found (module)', 'hook.reactors': 'pending' });

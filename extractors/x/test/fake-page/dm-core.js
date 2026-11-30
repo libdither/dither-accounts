@@ -86,7 +86,19 @@ function makeEnum(simpleName, names) {
   return E;
 }
 F(Enum, 'Enum');
-const RightButton = makeEnum('RightButton', ['SendActive', 'SendInactive', 'VoiceNote']);
+/** A sealed class whose cases are objects with no `name`, as x.com's `RightButtonState` is: told apart by Kotlin class. */
+function makeSealed(simpleName, names) {
+  function S() {}
+  F(S, simpleName);
+  for (const n of names) {
+    const C = { [n]: function () {} }[n];
+    F(C, n, S, 'object');
+    M(C).toString = () => n;
+    S[n] = new C();
+  }
+  return S;
+}
+const RightButton = makeSealed('RightButtonState', ['SendActive', 'SendInactive', 'VoiceButton']);
 const MediaType = makeEnum('MediaType', ['Image', 'Video', 'Audio', 'File']);
 const HiddenState = makeEnum('HiddenState', ['Deleted', 'Expired']);
 function NeverHidden() {}
@@ -443,13 +455,136 @@ D(M(MediaAttachment), 'attachmentId', function () {
 D(M(MediaAttachment), 'localOrRemoteUri', function () {
   return this.n1k_1;
 });
-function MessageInfo(edited) {
-  this.readStatus = null;
+// What a message holds beyond words and files, as x.com's classes name it (their fields by name, as Kotlin's toString
+// shows them): a post sent in it, a link's card, a payment, a call's card, the links and mentions marked in its text,
+// whether it was read and by whom, and a disappearing timer.
+function data(name, fields, parent) {
+  const C = {
+    [name]: function (o) {
+      for (const f of fields) this[f] = o && o[f] !== undefined ? o[f] : null;
+    },
+  }[name];
+  F(C, name, parent || null);
+  return C;
+}
+const one = (parent, name) => {
+  const O = { [name]: function () {} }[name];
+  F(O, name, parent || null, 'object');
+  return new O();
+};
+/** Kotlin's Duration: nothing of it survives minifying but its text ("15.085s", "1h"). */
+function Duration(ms) {
+  this.x1k_1 = ms;
+}
+F(Duration, 'Duration');
+M(Duration).toString = function () {
+  const ms = this.x1k_1;
+  return ms % 3_600_000 === 0 ? `${ms / 3_600_000}h` : ms % 60_000 === 0 ? `${ms / 60_000}m` : `${ms / 1000}s`;
+};
+const ReadStatus = makeEnum('ReadStatus', ['Sent', 'Read']);
+function SeenBy() {}
+F(SeenBy, 'SeenBy', null, 'interface');
+const SeenByCount = data('Count', ['count'], SeenBy);
+const SEEN_BY_EVERYONE = one(SeenBy, 'Everyone');
+const TimeToLive = data('TimeToLive', ['duration']);
+const MessageInfoTTL = data('MessageInfoTTL', ['ttlStartedAt', 'timeToLive']);
+const UrlEntity = data('UrlEntity', ['displayUrl', 'expandedUrl', 'url', 'startIdx', 'endIdx']);
+const MentionEntity = data('MentionEntity', ['userId', 'startIdx', 'endIdx', 'screenName']);
+const AVCallCard = { started: data('AVCallCardStarted', ['broadcastId', 'isAudioOnly', 'isGroupCall', 'isReceived']), ended: data('AVCallCardEnded', ['broadcastId', 'duration', 'isAudioOnly', 'isGroupCall', 'isReceived']), missed: data('AVCallCardMissed', ['isAudioOnly', 'isGroupCall', 'isReceived']) };
+function MessageItemAttachment() {}
+F(MessageItemAttachment, 'MessageItemAttachment', null, 'interface');
+const PostAttachment = data('Post', ['postId', 'url', 'displayUrl', 'postState', 'id', 'messageId', 'reactions'], MessageItemAttachment);
+const ResolvedPost = data('ResolvedPost', ['post']);
+const ContextualPost = data('ContextualPost', ['canonicalPost', 'quotedPost']);
+const CanonicalPost = data('CanonicalPost', ['id', 'text', 'timestamp', 'media', 'entityList', 'author', 'legacyCard']);
+const PostMedia = data('PostMedia', ['previewUrl', 'type']);
+const POST_STATES = { NeedsResolution: one(null, 'NeedsResolution'), FailedToLoad: one(null, 'FailedToLoad'), PostNotVisibleOrDeleted: one(null, 'PostNotVisibleOrDeleted') };
+// A link's card as x.com has it: the title, site and address on the card itself, and again on its `source`.
+const UrlCardSource = data('UrlCardItemSource', ['displayTitle', 'displayHostname', 'urlToOpen', 'bannerImageSource', 'faviconImageSource']);
+const UrlCardResolved = data('Resolved', ['source', 'displayTitle', 'displayHostname', 'urlToOpen', 'bannerImage', 'bannerImageSource', 'faviconImage', 'faviconImageSource', 'showTapToLoadPrompt', 'id', 'messageId', 'reactions'], MessageItemAttachment);
+const CardImage = data('CardImage', ['url', 'width', 'height']);
+const PaymentReceipt = data('PaymentReceipt', ['receiptToken', 'amountMicro', 'currency', 'memo', 'timestampMillis', 'transactionID', 'validity', 'isPending', 'id', 'messageId'], MessageItemAttachment);
+const UNKNOWN_ATTACHMENT = one(MessageItemAttachment, 'Unknown');
+function postAttachment(p, m, ctx) {
+  const state = p.state && POST_STATES[p.state];
+  const post = state
+    ? null
+    : new ContextualPost({
+        canonicalPost: new CanonicalPost({ id: p.id, text: p.text || '', timestamp: new Instant(p.ts), media: list((p.media || []).map((x) => new PostMedia({ previewUrl: x.url, type: x.type }))), entityList: list([]), author: new User(ctx.user(p.author)) }),
+      });
+  return new PostAttachment({ postId: p.id, url: p.url, displayUrl: p.url.replace(/^https?:\/\//, ''), postState: state || new ResolvedPost({ post }), id: `post-${p.id}`, messageId: m.id, reactions: list([]) });
+}
+function cardAttachment(c, m) {
+  const banner = c.image ? new CardImage({ url: c.image, width: 1200, height: 628 }) : null;
+  // Half the cards keep their words only on the card, as x.com's do; the others also on the source, as older clients did.
+  const direct = { displayTitle: c.title, displayHostname: c.site, urlToOpen: c.url };
+  const source = new UrlCardSource(c.viaSource ? direct : { displayTitle: null, displayHostname: null, urlToOpen: null });
+  return new UrlCardResolved({ source, ...(c.viaSource ? {} : direct), bannerImage: banner, showTapToLoadPrompt: false, id: `card-${m.id}`, messageId: m.id, reactions: list([]) });
+}
+function MessageInfo(edited, m) {
+  this.readStatus = m && m.readStatus ? ReadStatus[m.readStatus] : null;
   this.showTimestamp = true;
   this.showEdited = edited;
-  this.timeToLive = null;
+  this.timeToLive = m && m.ttlMs ? new MessageInfoTTL({ ttlStartedAt: m.ttlFrom ? new Instant(m.ttlFrom) : null, timeToLive: new TimeToLive({ duration: new Duration(m.ttlMs) }) }) : null;
+  this.seenBy = m && m.seenBy != null ? (m.seenBy === 'everyone' ? SEEN_BY_EVERYONE : new SeenByCount({ count: m.seenBy })) : null;
 }
 F(MessageInfo, 'MessageInfo');
+
+// What a conversation says between messages: an InformationalItem whose contents' class says what happened.
+const NOTICE_FIELDS = {
+  AddedGroupMembers: ['affectedParticipants', 'affectedUserIds', 'owner', 'sender', 'senderIsCurrentParticipant'],
+  RemovedGroupMembers: ['affectedParticipants', 'affectedUserIds', 'owner', 'sender', 'senderIsCurrentParticipant', 'accountDeleted'],
+  AddedGroupAdmins: ['affectedParticipants', 'affectedUserIds', 'owner', 'sender', 'senderIsCurrentParticipant'],
+  RemovedGroupAdmins: ['affectedParticipants', 'affectedUserIds', 'owner', 'sender', 'senderIsCurrentParticipant'],
+  ChangedGroupTitle: ['newTitle', 'sender', 'senderIsCurrentParticipant'],
+  ChangedGroupDescription: ['removed', 'sender', 'senderIsCurrentParticipant', 'newDescription'],
+  ChangedGroupAvatar: ['newAvatarUrl', 'sender', 'senderIsCurrentParticipant'],
+  GroupInviteEnabled: ['sender', 'senderIsCurrentParticipant'],
+  GroupInviteDisabled: ['disabledBy', 'sender', 'senderIsCurrentParticipant'],
+  DefaultTtlChanged: ['newTtl', 'sender', 'senderIsCurrentParticipant'],
+  MessagePinned: ['previewText', 'attachmentKind', 'sender', 'senderIsCurrentParticipant'],
+  MessageRequestAccepted: ['sender', 'senderIsCurrentParticipant'],
+  ConversationUpgraded: [],
+  CKeyChanged: [],
+  AVCallStarted: ['timestamp', 'senderInfo', 'avatarDisplayMode', 'isReceived', 'isAudioOnly', 'broadcastId', 'isGroupCall', 'shouldAffectRead'],
+  AVCallEnded: ['timestamp', 'duration', 'isAudioOnly', 'broadcastId', 'isGroupCall', 'isReceived'],
+  AVCallMissed: ['timestamp', 'isAudioOnly', 'isGroupCall', 'showCallBack', 'isReceived'],
+  // Not an event of the conversation: X's own line between two days.
+  DateChanged: ['date'],
+};
+const NOTICES = Object.fromEntries(Object.entries(NOTICE_FIELDS).map(([n, f]) => [n, data(n, f)]));
+const PinnedAttachmentKind = makeEnum('PinnedAttachmentKind', ['Photo', 'Video', 'Gif', 'VoiceMessage', 'File', 'Link', 'Post']);
+function InformationalItem(m, ctx) {
+  const n = m.notice;
+  const who = new User(ctx.user(m.from));
+  const people = (n.users || []).map((u) => ctx.user(u));
+  this.id = m.id;
+  this.contents = new NOTICES[n.kind]({
+    affectedParticipants: list(people.map((u) => new User(u))),
+    affectedUserIds: list(people.map((u) => new UserId(u.id))),
+    sender: n.noSender ? null : who,
+    senderInfo: new SenderInfo(ctx.user(m.from)),
+    senderIsCurrentParticipant: m.from === ctx.self,
+    accountDeleted: !!n.accountDeleted,
+    newTitle: n.text,
+    newDescription: n.text,
+    previewText: n.text,
+    removed: !!n.removed,
+    newTtl: n.ttlMs ? new Duration(n.ttlMs) : null,
+    attachmentKind: n.pinned ? PinnedAttachmentKind[n.pinned] : null,
+    timestamp: new Instant(m.ts),
+    duration: n.durationMs ? new Duration(n.durationMs) : null,
+    isAudioOnly: n.audioOnly !== false,
+    isGroupCall: !!n.group,
+    isReceived: m.from !== ctx.self,
+    showCallBack: true,
+    date: new Instant(m.ts),
+  });
+  this.created = new Instant(m.ts);
+  this.sequenceNumber = BigInt(m.seq);
+}
+F(InformationalItem, 'InformationalItem');
+const ReadOnlyReason = makeEnum('ReadOnlyReason', ['AgeRestricted', 'GroupDoesNotExist', 'InboxClosed', 'IsBlockedByMe', 'IsBlockingMe', 'NeedsPremium', 'AdminOnlySendMessages', 'RemovedFromGroup', 'Unknown']);
 
 /** The message item interface: everything is a getter over mangled fields, as Kotlin's exported interface is. */
 function MessageItem() {}
@@ -504,13 +639,32 @@ function defineItem(name) {
     return r ? new ReplyPreview(r) : null;
   });
   g('attachments', function () {
-    return list((this.o1k_1.attachments || []).map((a) => new MediaAttachment(a, this.p1k_1.media.get(a.id) || null)));
+    const m = this.o1k_1;
+    const out = (m.attachments || []).map((a) => new MediaAttachment(a, this.p1k_1.media.get(a.id) || null));
+    if (m.post) out.push(postAttachment(m.post, m, this.p1k_1));
+    if (m.card) out.push(cardAttachment(m.card, m));
+    if (m.payment) out.push(new PaymentReceipt({ receiptToken: `rcpt-${m.id}`, amountMicro: m.payment.amountMicro, currency: m.payment.currency, memo: m.payment.memo || null, timestampMillis: m.ts, isPending: !!m.payment.pending, id: `pay-${m.id}`, messageId: m.id }));
+    if (m.unknownAttachment) out.push(UNKNOWN_ATTACHMENT);
+    return list(out);
+  });
+  g('textEntities', function () {
+    const m = this.o1k_1;
+    const text = m.text || '';
+    const at = (word) => Math.max(0, text.indexOf(word));
+    return list([
+      ...(m.links || []).map((l) => new UrlEntity({ displayUrl: l.expanded.replace(/^https?:\/\//, '').slice(0, 30), expandedUrl: l.expanded, url: l.url, startIdx: at(l.url), endIdx: at(l.url) + l.url.length })),
+      ...(m.mentions || []).map((x) => new MentionEntity({ userId: new UserId(x.id), startIdx: at(`@${x.handle}`), endIdx: at(`@${x.handle}`) + x.handle.length + 1, screenName: x.handle })),
+    ]);
+  });
+  g('avCallCard', function () {
+    const c = this.o1k_1.call;
+    return c ? new AVCallCard[c.state]({ broadcastId: `call-${this.o1k_1.id}`, duration: c.durationMs ? new Duration(c.durationMs) : null, isAudioOnly: c.audioOnly !== false, isGroupCall: !!c.group, isReceived: this.o1k_1.from !== this.p1k_1.self }) : null;
   });
   g('editHistory', function () {
     return list(this.o1k_1.edited ? [this.o1k_1.edited] : []);
   });
   g('messageInfo', function () {
-    return new MessageInfo(!!this.o1k_1.edited);
+    return new MessageInfo(!!this.o1k_1.edited, this.o1k_1);
   });
   g('hiddenState', function () {
     // As x.com since 2026-11: a shown message's state is the sealed case NeverHidden, never null.
@@ -528,6 +682,10 @@ const MessageItemReceived = defineItem('MessageItemReceived');
 const MessageItemSentTextOnly = defineItem('MessageItemSentTextOnly');
 function ForwardedMessage(m) {
   this.y1k_1 = m.id;
+  // The forwarded message's own words, when it is shown apart from what the forwarder wrote.
+  this.text = m.forwardText || null;
+  this.fullText = m.forwardText || null;
+  this.textEntities = list([]);
 }
 F(ForwardedMessage, 'ForwardedMessage');
 function DateSeparatorItem(ms) {
@@ -547,7 +705,7 @@ function DmState(o) {
   this.convId = o.convId;
   this.toolbarState = null;
   this.chatItems = o.chatItems;
-  this.readOnlyReason = null;
+  this.readOnlyReason = o.readOnly ? ReadOnlyReason[o.readOnly] : null;
   this.isLegacy = o.isLegacy;
   this.currentParticipantIds = list(o.participants.map((p) => new UserId(p)));
   this.messageRequest = new MessageRequest(o.request ? TrustState.RequestReceived : TrustState.Trusted, null);
@@ -563,7 +721,7 @@ function MessageRequest(trustState, otherUser) {
 F(MessageRequest, 'MessageRequest');
 function ChatComposerState(o) {
   this.text = o.text || '';
-  this.rightButton = o.text || (o.attachments && o.attachments.length && o.attachments.every((a) => a.uploaded)) ? RightButton.SendActive : RightButton.SendInactive;
+  this.rightButton = !o.readOnly && (o.text || (o.attachments && o.attachments.length && o.attachments.every((a) => a.uploaded))) ? RightButton.SendActive : RightButton.SendInactive;
   this.replyingTo = o.replyingTo || null;
   this.replyingToAttachmentId = null;
   this.isEditing = !!o.editing;
@@ -685,7 +843,9 @@ D(M(DefaultChatComposerComponent), 'state', function () {
   return this.a1l_1;
 });
 M(DefaultChatComposerComponent).c1l = function (patch) {
-  this.b1l_1 = Object.assign({}, this.b1l_1, patch);
+  // Nothing can be sent where X closed the conversation to this account: the button stays inactive.
+  const c = this.z1k_1.e1l_1.a2k_1.convs.get(this.z1k_1.d1l_1);
+  this.b1l_1 = Object.assign({}, this.b1l_1, patch, { readOnly: !!(c && c.readOnly) });
   this.a1l_1.e1k(new ChatComposerState(this.b1l_1));
 };
 M(DefaultChatComposerComponent).onEvent = function (e) {
@@ -767,10 +927,11 @@ M(DefaultDmComponent).j1l = function () {
     const d = new Date(m.ts).toDateString();
     if (d !== day) items.push(new DateSeparatorItem(m.ts));
     day = d;
-    items.push(m.from === s.self ? new MessageItemSentTextOnly(m, ctx) : new MessageItemReceived(m, ctx));
+    if (m.notice) items.push(new InformationalItem(m, ctx));
+    else items.push(m.from === s.self ? new MessageItemSentTextOnly(m, ctx) : new MessageItemReceived(m, ctx));
   }
   const older = all.length > shown.length || (c.total || 0) > all.length ? new OlderItemsInfo(shown[0] ? shown[0].seq : 0) : null;
-  return new DmState({ convId: convIdOf(c), chatItems: new ChatItems(items, older), isLegacy: !!c.legacy, participants: c.members || [], request: !!c.request, forwarding: this.w1l_1 });
+  return new DmState({ convId: convIdOf(c), chatItems: new ChatItems(items, older), isLegacy: !!c.legacy, participants: c.members || [], request: !!c.request, forwarding: this.w1l_1, readOnly: c.readOnly || null });
 };
 M(DefaultDmComponent).onEvent = function (e) {
   const s = this.e1l_1.a2k_1;

@@ -7,7 +7,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey } from '@dither-chat/protocol';
-import { conversationFact, identityFact, messageFact } from './map.ts';
+import { conversationFact, identityFact, messageFact, noticeFact, peerOf } from './map.ts';
 import type { RawConversation, RawInbox, RawMessage, RawMessages, RawUser } from './raw.ts';
 
 interface KnownMessage {
@@ -17,6 +17,8 @@ interface KnownMessage {
   ts: number;
   /** emoji key → users who reacted with it (message-level reactions only). */
   reactions: Map<string, Set<string>>;
+  /** Its read receipt has been told (a message of mine the other side read). */
+  read?: boolean;
 }
 
 export class XState {
@@ -30,6 +32,8 @@ export class XState {
   /** The highest sequence number announced per conversation (kept across restarts). */
   readonly seen = new Map<string, string>();
   readonly typing = new Map<string, Set<string>>();
+  /** Conversations nothing can be written in, and X's name for why (map.ts readOnlyWords). */
+  readonly readOnly = new Map<string, string>();
   inboxLoaded = false;
 
   constructor(seen?: Record<string, string>) {
@@ -55,6 +59,11 @@ export class XState {
     this.msgs.clear();
     this.seqIds.clear();
     this.typing.clear();
+    this.readOnly.clear();
+  }
+  /** Someone the hub has been told of: the account itself, or anyone an identity fact went out for. */
+  knows(id: string): boolean {
+    return id === this.selfId || this.users.has(id);
   }
 }
 
@@ -140,7 +149,8 @@ function reactionMap(m: RawMessage, selfId: string | null): Map<string, Set<stri
   }
   return out;
 }
-const fingerprint = (f: P.MessageFact) => JSON.stringify({ b: f.body, k: f.kind, a: f.attachments?.map((a) => [a.url, a.mime, a.size]), r: f.replyTo, e: f.extra?.edited, f: !!f.forward });
+// What a message shows: a change in any of it sends the message again (a shared post the client resolved since, too).
+const fingerprint = (f: P.MessageFact) => JSON.stringify({ b: f.body, k: f.kind, a: f.attachments?.map((a) => [a.url, a.mime, a.size]), r: f.replyTo, e: f.extra?.edited, f: !!f.forward, s: f.extra?.shared, c: f.extra?.embeds, d: f.extra?.expiresInSeconds });
 
 export interface MessagesOpts {
   /**
@@ -177,9 +187,32 @@ export function ingestMessages(st: XState, raw: RawMessages, opts: MessagesOpts 
       events.push({ t: 'conversation', conversation: fact });
     }
   }
+  if (raw.readOnly) st.readOnly.set(conv, raw.readOnlyReason ?? 'Unknown');
+  else st.readOnly.delete(conv);
   const seenBefore = st.seen.get(conv);
   let maxSeq = seenBefore ?? null;
   const present = new Set<string>();
+  const group = !!c?.raw.group;
+  /** My messages the other side has read, as X marks each: told once, together. */
+  const nowRead: string[] = [];
+  let readTs = 0;
+  // What the conversation says between messages (people added, a call, a new name): system lines, told once. They
+  // have sequence numbers of their own, so the range check below sees them as it sees messages.
+  for (const n of raw.notices ?? []) {
+    if (n.seq) seqIds.set(n.seq, n.id);
+    present.add(n.id);
+    events.push(...userEvents(st, [...(n.senderUser ? [n.senderUser] : []), ...n.people]));
+    const fact = noticeFact(n, st.selfId, group ? null : (c ? peerOf(c.raw, st.selfId) : null));
+    if (!fact) continue;
+    const fp = fingerprint(fact);
+    const prev = known.get(n.id);
+    if (!prev) {
+      const fresh = !opts.backfill && !!seenBefore && cmpSeq(n.seq, seenBefore) > 0 && now - fact.ts < 15 * 60_000;
+      events.push({ t: 'message', message: fact, live: fresh && fact.kind === 'call' && n.kind === 'AVCallMissed' });
+    } else if (prev.fp !== fp || opts.backfill) events.push({ t: 'message', message: fact, live: false });
+    known.set(n.id, { fp, text: fact.body, seq: n.seq, ts: fact.ts, reactions: new Map() });
+    if (n.seq && (!maxSeq || cmpSeq(n.seq, maxSeq) > 0)) maxSeq = n.seq;
+  }
   for (const m of raw.messages) {
     if (m.hidden) {
       if (known.has(m.id)) {
@@ -190,7 +223,9 @@ export function ingestMessages(st: XState, raw: RawMessages, opts: MessagesOpts 
     }
     present.add(m.id);
     if (m.senderUser) events.push(...userEvents(st, [m.senderUser]));
-    const fact = messageFact(m, { selfId: st.selfId, selfHandle: st.selfUser?.screenName, idForSeq: (s) => seqIds.get(s) });
+    // A shared post's author is someone the hub may never have met: told before the message that names them.
+    for (const a of m.attachments) if (a.post?.author) events.push(...userEvents(st, [a.post.author]));
+    const fact = messageFact(m, { selfId: st.selfId, selfHandle: st.selfUser?.screenName, idForSeq: (s) => seqIds.get(s), knows: (id) => st.knows(id) });
     const fp = fingerprint(fact);
     const prev = known.get(m.id);
     const reactions = reactionMap(m, st.selfId);
@@ -212,8 +247,20 @@ export function ingestMessages(st: XState, raw: RawMessages, opts: MessagesOpts 
         for (const u of was) if (!users.has(u)) events.push({ t: 'reaction', conversation: conv, message: m.id, author: u, key, remove: true });
       }
     }
-    known.set(m.id, { fp, text: fact.body, seq: m.seq, ts: fact.ts, reactions });
+    // X marks each message of mine Sent or Read (in a group: seen by everyone, or by how many, which names nobody).
+    const isRead = fact.author === st.selfId && !!st.selfId && (group ? m.seenBy === 'everyone' : m.read === 'Read');
+    if (isRead && !prev?.read) {
+      nowRead.push(m.id);
+      readTs = Math.max(readTs, fact.ts);
+    }
+    known.set(m.id, { fp, text: fact.body, seq: m.seq, ts: fact.ts, reactions, ...(isRead || prev?.read ? { read: true } : {}) });
     if (m.seq && (!maxSeq || cmpSeq(m.seq, maxSeq) > 0)) maxSeq = m.seq;
+  }
+  // Who read them: the other side of a 1:1; in a group, everyone else in it. X gives no time, so the receipt carries
+  // the newest read message's own (never "now": a history page read today was not read today).
+  if (nowRead.length) {
+    const others = (c?.participants.length ? c.participants : (c?.raw.users.map((u) => u.id) ?? [])).filter((u) => u !== st.selfId);
+    for (const who of group ? others : others.slice(0, 1)) events.push({ t: 'receipt', conversation: conv, messages: nowRead, who, state: 'read', ts: readTs });
   }
   // Gone from inside the range the page has loaded: deleted (for everyone, or by its disappearing timer).
   const seqs = raw.messages.map((m) => m.seq).filter((s): s is string => !!s);

@@ -27,13 +27,13 @@ import { join } from 'node:path';
 import { BridgeServer, displayName, type FreeDisplay, pickFreeDisplay, Sandbox } from '@dither-accounts/browser';
 import type * as P from '@dither-chat/protocol';
 import { linkHub } from '@dither-chat/protocol/client';
-import { ADD_MEMBERS_MAX, aboutChangeProblem, composeState, createGroupProblem, POST_ACTS, POST_RULES } from '@dither-chat/protocol';
+import { ADD_MEMBERS_MAX, aboutChangeProblem, composeState, createGroupProblem, POST_ACTS, POST_RULES, REMOVE_LABEL } from '@dither-chat/protocol';
 import { aboutOf, directFact, groupFact, ingestRequests, requestFact, Requests } from './gaps.ts';
 import { ingestInbox, ingestMessages, XState } from './ingest.ts';
-import { FeedTracker, FIRST_READ_MS, FIRST_READ_PAGES, type FeedKept, HOME_COUNT, HOME_COUNT_MAX, LIKES_COUNT, LIKES_COUNT_MAX, parseHome, parseLikes, POST_MEDIA, postMediaProblem, REPLY_CONTROL, parseNotifications, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUserTweets, personAbout } from './feed.ts';
-import { conversationFact, identityFact, parseMediaRef, peerOf, shapeOf, toPlain } from './map.ts';
+import { FeedTracker, FIRST_READ_MS, FIRST_READ_PAGES, type FeedKept, HOME_COUNT, HOME_COUNT_MAX, LIKES_COUNT, LIKES_COUNT_MAX, parseHome, parseLikes, parsePost, POST_MEDIA, postMediaProblem, postPollProblem, REPLY_CONTROL, parseNotifications, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUserTweets, personAbout, type XUser } from './feed.ts';
+import { conversationFact, identityFact, parseMediaRef, peerOf, readOnlyWords, shapeOf, toPlain } from './map.ts';
 import { Pace } from './pace.ts';
-import type { Down, FeedHookName, FeedReply, HomeReply, HookName, LikesReply, OutFile, PageState, PersonRef, PostActReply, PostReply, ProfileReply, PublishReply, ReactorsReply, SelfTest, Up, TranslateReply, UnpublishReply } from './raw.ts';
+import type { Down, FeedHookName, FeedReply, HomeReply, HookName, LikesReply, OutFile, PageState, PersonRef, PostActReply, PostReply, ProfileReply, PublishReply, ReactorsReply, SelfTest, Up, TranslateReply, UnpublishReply, UserReply, VoteReply } from './raw.ts';
 import { FEED_HOOK_NAMES } from './raw.ts';
 import { capabilitiesOf, compute, CORE, type Facts, type FeedFacts, HOOK_GRACE_MS } from './status.ts';
 import * as V from './validate.ts';
@@ -336,8 +336,18 @@ async function onCommand(cmd: P.AdapterCommand): Promise<unknown> {
       const files: OutFile[] = (cmd.attachments ?? []).map((a) => ({ name: a.name, mime: a.mime, base64: readFileSync(a.path).toString('base64') }));
       if (!text && !files.length) throw new Error('nothing to send');
       if (cmd.replyTo) need('reply', 'reply');
-      const r = await run('send', () => pace.run(() => bridge.request<{ nativeId: string | null }>({ kind: 'send', conv: cmd.conversation, text, ...(cmd.replyTo ? { replyTo: cmd.replyTo } : {}), ...(files.length ? { files } : {}) }, files.length ? 240_000 : 90_000)));
-      return { nativeId: r?.nativeId ?? null };
+      // X's own reason a conversation takes no messages (a closed inbox, a block, a group you left), in words: known
+      // from the last look at it, or said by the page when the composer would not send.
+      const closed = st.readOnly.get(cmd.conversation);
+      if (closed) throw new Error(readOnlyWords(closed));
+      try {
+        const r = await run('send', () => pace.run(() => bridge.request<{ nativeId: string | null }>({ kind: 'send', conv: cmd.conversation, text, ...(cmd.replyTo ? { replyTo: cmd.replyTo } : {}), ...(files.length ? { files } : {}) }, files.length ? 240_000 : 90_000)));
+        return { nativeId: r?.nativeId ?? null };
+      } catch (e) {
+        const why = /read-only: (\w+)/.exec(String((e as Error).message ?? e));
+        if (why) throw new Error(readOnlyWords(why[1]));
+        throw e;
+      }
     }
     case 'history': {
       // The feed and the posts the hub logs (feed:<id>, posts:<id>) are no chat on X: never look for one in the page.
@@ -388,10 +398,20 @@ async function onCommand(cmd: P.AdapterCommand): Promise<unknown> {
       return post(cmd.post, cmd.cursor);
     case 'postAct':
       return postAct(cmd.post, cmd.act);
+    case 'postVote':
+      return postVote(cmd.post, cmd.options);
+    case 'resolve':
+      return resolveRef(cmd.ref);
+    case 'add':
+      return addRef(cmd.ref, cmd.action);
+    case 'remove':
+      return removeRelationship(cmd.identity, cmd.relationship);
+    case 'block':
+      return blockPerson(cmd.target, !!cmd.unblock);
     case 'translate':
       return translate(cmd.post, cmd.to, cmd.lang);
     case 'publish':
-      return publish(cmd.text, cmd.replyTo, cmd.quote, cmd.replies, cmd.media);
+      return publish(cmd.text, cmd.replyTo, cmd.quote, cmd.replies, cmd.media, cmd.poll);
     case 'unpublish':
       return unpublish(cmd.post);
     case 'home':
@@ -401,14 +421,15 @@ async function onCommand(cmd: P.AdapterCommand): Promise<unknown> {
     case 'postReactors':
       return postReactors(cmd.post, cmd.kind, cmd.cursor);
     case 'action':
-      return action(cmd.action);
+      return action(cmd.action, cmd.args);
     default:
       throw new Error(`x does not support ${cmd.t}`);
   }
 }
 
-async function action(name: string): Promise<unknown> {
-  if (name === 'diagnose') return diagnose('asked');
+async function action(name: string, args?: unknown): Promise<unknown> {
+  // With `conversation`, that conversation is opened first (quietly), so the shapes of what it holds are in the file.
+  if (name === 'diagnose') return diagnose('asked', typeof (args as { conversation?: unknown })?.conversation === 'string' ? (args as { conversation: string }).conversation : undefined);
   if (name === 'selftest') {
     if (!bridge.connected) throw new Error('the sandbox browser is not attached yet');
     const t = V.selfTest(await bridge.request({ kind: 'selftest' }, 20_000));
@@ -430,11 +451,11 @@ async function action(name: string): Promise<unknown> {
 
 /** The page's diagnostics (shapes, names, counts; never values) into diagnostics.json, at most once a minute. */
 let lastDiagnose = 0;
-async function diagnose(why: string): Promise<unknown> {
+async function diagnose(why: string, conv?: string): Promise<unknown> {
   if (!bridge.connected) throw new Error('the sandbox browser is not attached yet');
   if (why !== 'asked' && Date.now() - lastDiagnose < 10 * 60_000) return null;
   lastDiagnose = Date.now();
-  const d = await bridge.request<Record<string, unknown>>({ kind: 'diagnose' }, 30_000);
+  const d = await bridge.request<Record<string, unknown>>({ kind: 'diagnose', ...(conv ? { conv } : {}) }, conv ? 60_000 : 30_000);
   const out = { at: new Date().toISOString(), why, extractor: { dropped: Object.fromEntries(drops.counts), conversations: st.convs.size, capabilities: capabilitiesOf(selfTest), feed: { items: feed.items, people: feed.abouts, dropped: Object.fromEntries(feedDrops.counts), lastFetch: feedLastFetch, lastError: feedLastError } }, page: d };
   writeFileSync(DIAG_FILE, JSON.stringify(out, null, 2), { mode: 0o600 });
   diagnosticsAt = Date.now();
@@ -599,13 +620,129 @@ async function translate(id: string, to: string, lang?: string): Promise<P.Netwo
   return { text: r.text.slice(0, 20_000), ...(from ? { from } : {}), ...(by ? { by } : {}) };
 }
 
-/** Like, unlike, repost or unrepost a post. Answers how it stands after: `{ liked }` or `{ reposted }`. */
+/**
+ * Like, unlike, repost or unrepost a post, bookmark it or take the bookmark back. Answers how it stands after:
+ * `{ liked }`, `{ reposted }` or `{ bookmarked }`.
+ */
 async function postAct(id: string, act: P.PostAct): Promise<P.PostViewer> {
   if (typeof id !== 'string' || !POST_ID.test(id)) throw new Error('not an X post id');
   if (!POST_ACTS.includes(act)) throw new Error(`not a post action: ${String(act)}`);
   feedNeed('actions', act);
   const r = await run(`postAct.${act}`, () => pace.run(() => bridge.request<PostActReply>({ kind: 'postAct', post: id, act }, 60_000)));
+  if (act === 'bookmark' || act === 'unbookmark') return { bookmarked: r?.bookmarked ?? act === 'bookmark' };
   return act === 'like' || act === 'unlike' ? { liked: r?.liked ?? act === 'like' } : { reposted: r?.reposted ?? act === 'repost' };
+}
+
+/**
+ * A vote in a post's poll, as pressing a choice on X: one choice, once (X never takes a vote back). Answers the post
+ * as X then shows it; when that read failed, the vote still stands and the error says to look again.
+ */
+async function postVote(id: string, options: string[]): Promise<P.PostFact> {
+  if (typeof id !== 'string' || !POST_ID.test(id)) throw new Error('not an X post id');
+  if (!Array.isArray(options) || options.length !== 1 || !/^[1-4]$/.test(String(options[0]))) throw new Error("X's polls take one choice");
+  feedNeed('cards', 'vote in a poll');
+  feedNeed('posts', 'vote in a poll');
+  const r = await run('postVote', () => pace.run(() => bridge.request<VoteReply>({ kind: 'vote', post: id, choice: Number(options[0]) }, 90_000)));
+  const users = new Map<string, XUser>();
+  const tweet = r?.tweet as { result?: unknown } | null | undefined;
+  const back = tweet && typeof tweet === 'object' ? parsePost(tweet.result, { users, drops: feedDrops, testOrigin }) : null;
+  if (!back) throw new Error('Your vote was sent, but X did not give the post back: open it again to see the poll');
+  for (const ev of feed.identities(users.values(), st.selfId)) hub.emit(ev);
+  // X counts a vote a moment later than it takes it: the answer shows it at once, as X's own page does.
+  const poll = back.poll;
+  const mine = String(options[0]);
+  if (poll && (!poll.mine?.length || !poll.counts?.[mine])) {
+    const counts = { ...(poll.counts ?? {}) };
+    counts[mine] = (counts[mine] ?? 0) + 1;
+    back.poll = { ...poll, mine: [mine], counts, voters: (poll.voters ?? 0) + 1 };
+  }
+  return back;
+}
+
+// ------------------------------------------------------------ following
+/** The person an add reading names: an X handle (`@name`, a profile link's name) or a user id. */
+function refTarget(ref: P.AddRef): { user?: string; handle?: string } {
+  if (!ref || ref.network !== 'x' || ref.kind !== 'person' || typeof ref.handle !== 'string') throw new Error('On X only people can be followed: give a handle.');
+  const h = ref.handle.replace(/^@/, '');
+  if (/^\d{6,25}$/.test(h) && st.handleOf(h)) return { user: h };
+  if (!/^\w{1,15}$/.test(h)) throw new Error('That is not an X handle.');
+  return { handle: h };
+}
+async function lookUp(target: { user?: string; handle?: string }, what: string): Promise<XUser> {
+  feedNeed('profiles', what);
+  let r: UserReply | null;
+  try {
+    r = await run('user', () => readPace.run(() => bridge.request<UserReply>({ kind: 'user', ...target }, 60_000)));
+  } catch (e) {
+    // The page's own lookup throws when X has no such user (its GenericUserNotFound), or the account is suspended.
+    if (/user ?not ?found|GenericUserNotFound|UserUnavailable/i.test(String((e as Error).message ?? e))) throw new Error('X has nobody by that name.');
+    throw e;
+  }
+  const u = parseProfileUser(r?.user, feedDrops, testOrigin);
+  if (!u) throw new Error('X has nobody by that name.');
+  for (const ev of feed.identities([u], st.selfId)) hub.emit(ev);
+  return u;
+}
+const relationshipOf = (u: XUser): P.PersonRelationship => (u.blocking ? 'blocked' : u.followedByMe ? 'following' : u.requested ? 'requested' : 'stranger');
+
+/** Who a handle is on X and how you stand with them, as their profile's head says: nobody is told, nothing is followed. */
+async function resolveRef(ref: P.AddRef): Promise<P.AddPreview> {
+  const u = await lookUp(refTarget(ref), 'look someone up');
+  const rel = relationshipOf(u);
+  const self = u.id === st.selfId;
+  return {
+    what: 'person',
+    name: u.name ?? (u.handle ? `@${u.handle}` : u.id),
+    nativeId: u.id,
+    ...(u.avatar && /^https:/.test(u.avatar) ? { avatar: u.avatar } : {}),
+    ...(u.bio ? { description: u.bio } : {}),
+    ...(u.followers !== null ? { members: u.followers } : {}),
+    relationship: rel,
+    actions: self ? [] : [...(rel === 'stranger' && selfTest?.feed?.people?.ok ? (['follow'] as const) : []), ...(selfTest?.hooks.openDirect?.ok ? (['message'] as const) : [])],
+    ...(u.protected && rel === 'stranger' ? { notes: ['Their posts are protected: following asks them first.'] } : {}),
+  };
+}
+
+/** Follow someone, as their profile's Follow button does (friendships/create). A protected account is asked instead. */
+async function addRef(ref: P.AddRef, action: P.AddAction): Promise<P.AddResult> {
+  if (action !== 'follow') throw new Error('On X you can follow people or message them.');
+  feedNeed('people', 'follow');
+  const u = await lookUp(refTarget(ref), 'follow');
+  if (u.id === st.selfId) throw new Error('That is your own account.');
+  const now = relationshipOf(u);
+  if (now === 'blocked') throw new Error('You blocked them: unblock first.');
+  if (now !== 'stranger') return { identity: u.id, relationship: now, ...(now === 'requested' ? { pending: true } : {}) };
+  const r = await run('relate.follow', () => pace.run(() => bridge.request<UserReply>({ kind: 'relate', user: u.id, act: 'follow' }, 60_000)));
+  const after = parseProfileUser(r?.user, feedDrops, testOrigin);
+  // X's answer to a follow of a protected account says the request was sent; without an answer, what was asked stands.
+  const rel: P.PersonRelationship = after && after.id === u.id ? (relationshipOf(after) === 'stranger' ? (u.protected ? 'requested' : 'following') : relationshipOf(after)) : u.protected ? 'requested' : 'following';
+  hub.emit({ t: 'relationship', fact: { identity: u.id, relationship: rel === 'requesting' ? 'stranger' : rel } });
+  return { identity: u.id, relationship: rel, ...(rel === 'requested' ? { pending: true, notes: ['Their posts are protected: they were asked.'] } : {}) };
+}
+
+/** Unfollow (friendships/destroy) or unblock (blocks/destroy), when X still says what the owner saw. */
+async function removeRelationship(identity: string, relationship: P.PersonRelationship): Promise<P.AddResult> {
+  if (typeof identity !== 'string' || !/^\d{1,25}$/.test(identity)) throw new Error('not an X user id');
+  if (relationship !== 'following' && relationship !== 'blocked' && relationship !== 'requested') throw new Error('On X you can unfollow, cancel a follow request or unblock.');
+  feedNeed('people', REMOVE_LABEL[relationship].toLowerCase());
+  const u = await lookUp({ user: identity }, REMOVE_LABEL[relationship].toLowerCase());
+  if (relationshipOf(u) !== relationship) throw new Error('That changed; look again.');
+  const act = relationship === 'blocked' ? 'unblock' : 'unfollow';
+  await run(`relate.${act}`, () => pace.run(() => bridge.request<UserReply>({ kind: 'relate', user: u.id, act }, 60_000)));
+  hub.emit({ t: 'relationship', fact: { identity: u.id, relationship: 'stranger' } });
+  return { identity: u.id, relationship: 'stranger' };
+}
+
+/** Block someone, or unblock them, as their profile's menu does (blocks/create, blocks/destroy). X has no block for a group. */
+async function blockPerson(target: { kind: 'identity' | 'conversation'; nativeId: string }, unblock: boolean): Promise<{ blocked: boolean }> {
+  if (!target || target.kind !== 'identity') throw new Error('On X you block people, not conversations: leave the group instead.');
+  if (typeof target.nativeId !== 'string' || !/^\d{1,25}$/.test(target.nativeId)) throw new Error('not an X user id');
+  if (target.nativeId === st.selfId) throw new Error('That is your own account.');
+  feedNeed('people', unblock ? 'unblock' : 'block');
+  const act = unblock ? 'unblock' : 'block';
+  await run(`relate.${act}`, () => pace.run(() => bridge.request<UserReply>({ kind: 'relate', user: target.nativeId, act }, 60_000)));
+  hub.emit({ t: 'relationship', fact: { identity: target.nativeId, relationship: unblock ? 'stranger' : 'blocked' } });
+  return { blocked: !unblock };
 }
 
 /**
@@ -614,9 +751,14 @@ async function postAct(id: string, act: P.PostAct): Promise<P.PostViewer> {
  * rules (compose.ts POST_RULES, as the hub checks it; POST_MEDIA) before the page is asked. Identity facts for the
  * post's people first, then the post.
  */
-async function publish(text: string, replyTo?: string, quote?: string, replies?: string, media?: P.OutgoingAttachment[]): Promise<P.PostFact> {
+async function publish(text: string, replyTo?: string, quote?: string, replies?: string, media?: P.OutgoingAttachment[], poll?: { options: string[]; minutes: number }): Promise<P.PostFact> {
   const files = Array.isArray(media) ? media : [];
   if (typeof text !== 'string' || (!text.trim() && !files.length)) throw new Error('nothing to post');
+  if (poll !== undefined) {
+    const problem = postPollProblem(poll, files.length > 0, !!quote, text);
+    if (problem) throw new Error(problem);
+    feedNeed('cards', 'post a poll');
+  }
   const c = composeState(text, POST_RULES.x!);
   if (text.trim() && !c.sendable) throw new Error(`too long for X: ${c.length} of ${POST_RULES.x!.maxLength}`);
   if (replyTo !== undefined && (typeof replyTo !== 'string' || !POST_ID.test(replyTo))) throw new Error('not an X post id to reply to');
@@ -633,7 +775,7 @@ async function publish(text: string, replyTo?: string, quote?: string, replies?:
   if (out.reduce((n, f) => n + f.base64.length * 0.75, 0) > POST_MEDIA.totalBytes) throw new Error('too big to post from here: at most 40 MB of pictures or video on one post');
   const video = out.some((f) => POST_MEDIA.types[f.mime.toLowerCase()] !== 'image');
   const ms = !out.length ? 120_000 : video ? 290_000 : 180_000;
-  const r = await run('publish', () => pace.run(() => bridge.request<PublishReply>({ kind: 'publish', text, ...(replyTo ? { replyTo } : {}), ...(quote ? { quote } : {}), ...(control ? { replies: control } : {}), ...(out.length ? { files: out } : {}) }, ms)));
+  const r = await run('publish', () => pace.run(() => bridge.request<PublishReply>({ kind: 'publish', text, ...(replyTo ? { replyTo } : {}), ...(quote ? { quote } : {}), ...(control ? { replies: control } : {}), ...(out.length ? { files: out } : {}), ...(poll ? { poll: { options: poll.options.map((o) => o.trim()), minutes: poll.minutes } } : {}) }, ms)));
   const made = parsePublished(r, text, { id: st.selfId, handle: st.selfUser?.screenName ?? null }, feedDrops, testOrigin);
   // X answered without saying which post it made: it may have been made. Never "failed": that would invite a second.
   if (!made) throw new Error('X did not say which post it made: look on X before posting again');

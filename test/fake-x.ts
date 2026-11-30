@@ -69,6 +69,8 @@ export interface FakeConv {
   /** Declined, blocked or left: gone from every list. */
   gone?: boolean;
   blocked?: boolean;
+  /** Nothing can be written in it, and X's name for why (ReadOnlyReason: InboxClosed, RemovedFromGroup, …). */
+  readOnly?: string;
 }
 export interface FakeAttachment {
   id: string;
@@ -92,6 +94,28 @@ export interface FakeMsg {
   deleted?: boolean;
   undecryptable?: boolean;
   forwarded?: boolean;
+  /** The forwarded message's own words, shown apart from `text`. */
+  forwardText?: string;
+  /** t.co links in the text and where each goes; the people it names. */
+  links?: { url: string; expanded: string }[];
+  mentions?: { id: string; handle: string }[];
+  /** A post sent in it: resolved (its words, author and pictures), or `state` says why not. */
+  post?: { id: string; url: string; state?: 'NeedsResolution' | 'FailedToLoad' | 'PostNotVisibleOrDeleted'; text?: string; ts?: number; author?: string; media?: { url: string; type: string }[] };
+  /** A link's card. */
+  card?: { url: string; title: string; site: string; image?: string; viaSource?: boolean };
+  payment?: { amountMicro: number; currency: string; memo?: string; pending?: boolean };
+  /** Something X's client itself does not know. */
+  unknownAttachment?: boolean;
+  /** A call's card. */
+  call?: { state: 'started' | 'ended' | 'missed'; audioOnly?: boolean; group?: boolean; durationMs?: number };
+  /** X's read mark on a message of yours, and in a group who saw it. */
+  readStatus?: 'Sent' | 'Read';
+  seenBy?: 'everyone' | number;
+  /** A disappearing message: how long it lives, and since when. */
+  ttlMs?: number;
+  ttlFrom?: number;
+  /** No message: a line of the conversation (an InformationalItem), its contents' class and what they hold. */
+  notice?: { kind: string; users?: string[]; text?: string; removed?: boolean; ttlMs?: number; pinned?: string; audioOnly?: boolean; group?: boolean; durationMs?: number; accountDeleted?: boolean; noSender?: boolean };
 }
 
 export interface FakeXOpts {
@@ -117,6 +141,9 @@ export interface FakeX {
   /** Someone else writes in a conversation (as X's servers would push it). */
   deliver(conv: string, from: string, text: string, extra?: Partial<FakeMsg>): FakeMsg;
   react(conv: string, id: string, user: string, emoji: string, remove?: boolean): void;
+  /** A message or a conversation changed on X's side (a read mark, a post resolved, an inbox closed): pushed again. */
+  changed(m: FakeMsg): void;
+  changedConv(conv: string): void;
   typing(conv: string, user: string, stop?: boolean): void;
   /** A new message request arrives (X's servers push it): a one-to-one, or (`group`) a group they put you in. */
   request(from: FakeUser, text: string, group?: { id: string; title: string; members: string[] }): FakeConv;
@@ -299,6 +326,8 @@ export async function startFakeX(opts: FakeXOpts = {}): Promise<FakeX> {
         case 'send': {
           const c = convs.get(body.conv) ?? newDirect(body.conv);
           if (!c) return json({ error: 'no such conversation' }, 404);
+          // X takes nothing where it closed the conversation to this account (the page's own composer never asks).
+          if (c.readOnly) return json({ error: `read-only: ${c.readOnly}` }, 403);
           const atts = (body.media ?? []).map((id: string) => ({ id, name: `upload-${id}`, mime: media.get(id)?.mime ?? 'application/octet-stream', size: media.get(id)?.data.length ?? 0 }));
           calls.push({ op: 'send', conv: c.id, text: body.text, replyToSeq: body.replyToSeq ? Number(body.replyToSeq) : null, media: body.media ?? [] });
           const m = add({ conv: c.id, ts: Date.now(), from: SELF.id, text: body.text ?? '', replyToSeq: body.replyToSeq ? Number(body.replyToSeq) : null, ...(atts.length ? { attachments: atts } : {}) });
@@ -442,6 +471,12 @@ export async function startFakeX(opts: FakeXOpts = {}): Promise<FakeX> {
       m.reactions = m.reactions.filter((r) => !(r.user === user && r.emoji === emoji));
       if (!remove) m.reactions.push({ emoji, user });
       pushMsg(m);
+    },
+    changed(m) {
+      pushMsg(m);
+    },
+    changedConv(conv) {
+      pushConv(convs.get(conv)!);
     },
     typing(conv, user, stop) {
       push({ typing: { conv, user, stop: !!stop } });

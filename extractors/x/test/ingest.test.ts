@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
 import { ingestInbox, ingestMessages, XState } from '../src/ingest.ts';
 import type { RawInbox, RawMessages } from '../src/raw.ts';
-import { ALICE, BOB, conv, msg, SELF, T0 } from './fixtures.ts';
+import { ALICE, BOB, conv, file, msg, notice, SELF, T0 } from './fixtures.ts';
 
 const inbox = (over: Partial<RawInbox> = {}): RawInbox => ({ conversations: [conv()], typing: [], loading: false, loadedFromDb: true, keysChecked: true, more: false, failed: false, ...over });
-const open = (messages: RawMessages['messages'], over: Partial<RawMessages> = {}): RawMessages => ({ conv: '1001-2002', legacy: true, participants: [], readOnly: false, older: false, quiet: true, messages, other: {}, ...over });
+const open = (messages: RawMessages['messages'], over: Partial<RawMessages> = {}): RawMessages => ({ conv: '1001-2002', legacy: true, participants: [], readOnly: false, readOnlyReason: null, older: false, quiet: true, messages, notices: [], other: {}, ...over });
 const types = (evs: { t: string }[]) => evs.map((e) => e.t);
 
 test('the inbox: people, then conversations, then read state; once each until something changes', () => {
@@ -95,4 +95,80 @@ test('replies name their target by sequence number once it is known; participant
   const ev = ingestMessages(st, open([msg({ conv: 'g1', id: 'a', seq: '1' }), msg({ conv: 'g1', id: 'b', seq: '2', replyTo: { seq: '1', id: null } })], { conv: 'g1', participants: [SELF, ALICE.id, BOB.id] }));
   expect(ev[0]).toEqual({ t: 'conversation', conversation: expect.objectContaining({ nativeId: 'g1', participants: [SELF, ALICE.id, BOB.id] }) });
   expect(ev.filter((e) => e.t === 'message').map((e: any) => e.message.replyTo)).toEqual([undefined, 'a']);
+});
+
+test('notices are system lines told once, their people told first; one gone from inside the range is deleted', () => {
+  const st = new XState();
+  st.selfId = SELF;
+  ingestInbox(st, inbox({ conversations: [conv({ id: 'g1', group: true, legacy: false, users: [ALICE] })] }));
+  const page = (notices: RawMessages['notices']) => open([msg({ conv: 'g1', id: 'a', seq: '1' }), msg({ conv: 'g1', id: 'c', seq: '3' })], { conv: 'g1', notices });
+  const added = notice({ conv: 'g1', id: 'n2', seq: '2', users: [BOB.id], people: [BOB] });
+  const ev = ingestMessages(st, page([added]), { now: T0 });
+  expect(ev.slice(0, 2)).toEqual([
+    { t: 'identity', identity: expect.objectContaining({ nativeId: BOB.id }) },
+    { t: 'message', message: expect.objectContaining({ nativeId: 'n2', kind: 'system', body: '<@2002> added <@3003>.' }), live: false },
+  ]);
+  expect(ingestMessages(st, page([added]), { now: T0 })).toEqual([]);
+  // A page of history sends it again, as it does messages.
+  expect(types(ingestMessages(st, page([added]), { backfill: true }))).toEqual(['message', 'message', 'message']);
+  expect(ingestMessages(st, page([]))).toEqual([{ t: 'delete', conversation: 'g1', nativeId: 'n2' }]);
+});
+
+test('a missed call that just came in is live; other notices never notify', () => {
+  const st = new XState({ '1001-2002': '3' });
+  st.selfId = SELF;
+  const ev = ingestMessages(st, open([], { notices: [notice({ id: 'n4', seq: '4', kind: 'AVCallMissed', audioOnly: true, received: true }), notice({ id: 'n5', seq: '5', kind: 'MessageRequestAccepted' })] }), { now: T0 + 1000 });
+  expect(ev.filter((e) => e.t === 'message')).toEqual([
+    { t: 'message', message: expect.objectContaining({ kind: 'call', body: '📞 Missed voice call' }), live: true },
+    { t: 'message', message: expect.objectContaining({ kind: 'system' }), live: false },
+  ]);
+  expect(st.seen.get('1001-2002')).toBe('5');
+});
+
+test('my messages the other side read: one receipt for them, once, with the time of the newest', () => {
+  const st = new XState();
+  st.selfId = SELF;
+  ingestInbox(st, inbox());
+  const mine = (id: string, seq: string, read: string | null, ts = T0) => msg({ id, seq, ts, sender: SELF, senderUser: null, mine: true, read });
+  expect(ingestMessages(st, open([mine('m1', '1', 'Sent'), mine('m2', '2', 'Sent', T0 + 5)])).filter((e) => e.t === 'receipt')).toEqual([]);
+  const ev = ingestMessages(st, open([mine('m1', '1', 'Read'), mine('m2', '2', 'Read', T0 + 5), msg({ id: 'm3', seq: '3', read: 'Read' })]));
+  expect(ev.filter((e) => e.t === 'receipt')).toEqual([{ t: 'receipt', conversation: '1001-2002', messages: ['m1', 'm2'], who: ALICE.id, state: 'read', ts: T0 + 5 }]);
+  expect(ingestMessages(st, open([mine('m1', '1', 'Read'), mine('m2', '2', 'Read', T0 + 5)]))).toEqual([]);
+});
+
+test('in a group a message is read once X says everyone saw it: a receipt from each of the others', () => {
+  const st = new XState();
+  st.selfId = SELF;
+  ingestInbox(st, inbox({ conversations: [conv({ id: 'g1', group: true, legacy: false, users: [ALICE, BOB] })] }));
+  const mine = (seenBy: 'everyone' | number | null) => msg({ conv: 'g1', sender: SELF, senderUser: null, mine: true, read: 'Read', seenBy });
+  const o = { conv: 'g1', participants: [SELF, ALICE.id, BOB.id] };
+  expect(ingestMessages(st, open([mine(1)], o)).filter((e) => e.t === 'receipt')).toEqual([]);
+  expect(ingestMessages(st, open([mine('everyone')], o)).filter((e) => e.t === 'receipt')).toEqual([
+    { t: 'receipt', conversation: 'g1', messages: ['m1'], who: ALICE.id, state: 'read', ts: T0 },
+    { t: 'receipt', conversation: 'g1', messages: ['m1'], who: BOB.id, state: 'read', ts: T0 },
+  ]);
+});
+
+test('a shared post: its author is told before the message, and the message is sent again once the client resolved the post', () => {
+  const st = new XState();
+  st.selfId = SELF;
+  const bare = { id: '1800000000000000001', url: null, state: 'NeedsResolution', text: null, ts: null, author: null, media: [] };
+  const first = ingestMessages(st, open([msg({ attachments: [file({ what: 'post', post: bare })] })]));
+  expect((first.at(-1) as any).message.extra.shared[0]).toMatchObject({ id: bare.id, text: '' });
+  const ev = ingestMessages(st, open([msg({ attachments: [file({ what: 'post', post: { ...bare, state: 'ResolvedPost', text: 'Seedlings are up', ts: T0, author: BOB } })] })]), { now: T0 + 50 });
+  expect(types(ev)).toEqual(['identity', 'message']);
+  expect((ev[1] as any).message.extra.shared[0]).toMatchObject({ text: 'Seedlings are up', author: BOB.id });
+  // Resolving it is no edit of the message.
+  expect((ev[1] as any).message.editedTs).toBeUndefined();
+});
+
+test('why a conversation cannot be written in is kept while it holds, and forgotten when it can be again', () => {
+  const st = new XState();
+  st.selfId = SELF;
+  ingestMessages(st, open([msg()], { readOnly: true, readOnlyReason: 'InboxClosed' }));
+  expect(st.readOnly.get('1001-2002')).toBe('InboxClosed');
+  ingestMessages(st, open([msg()], { readOnly: true }));
+  expect(st.readOnly.get('1001-2002')).toBe('Unknown');
+  ingestMessages(st, open([msg()]));
+  expect(st.readOnly.has('1001-2002')).toBe(false);
 });

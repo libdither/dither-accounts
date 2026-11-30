@@ -166,7 +166,7 @@ export function postOf(s: any, ctx: Ctx, people: Map<string, P.IdentityFact>, de
   if (media.length) post.media = media;
   if (typeof s.spoiler_text === 'string' && s.spoiler_text.trim()) post.warning = s.spoiler_text.trim();
   if (s.pinned) post.pinned = true;
-  if (typeof s.favourited === 'boolean' || typeof s.reblogged === 'boolean') post.viewer = { liked: !!s.favourited, reposted: !!s.reblogged };
+  if (typeof s.favourited === 'boolean' || typeof s.reblogged === 'boolean') post.viewer = { liked: !!s.favourited, reposted: !!s.reblogged, ...(s.bookmarked === true ? { bookmarked: true } : {}) };
   if (typeof s.language === 'string' && s.language) post.lang = s.language;
   if (s.poll && Array.isArray(s.poll.options)) {
     const lines = s.poll.options.map((o: any) => `◯ ${o.title}${typeof o.votes_count === 'number' ? ` (${o.votes_count})` : ''}`);

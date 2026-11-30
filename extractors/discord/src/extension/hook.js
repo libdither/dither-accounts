@@ -250,6 +250,12 @@
     // that knows which window has focus.
     Router: (m) => !!exportedFn(m, 64, isTransitionTo),
     WindowStore: isStore('WindowStore'),
+    // Apps inside the client (Discord's Activities, docs/chat.md "Shown in the client, and apps inside it"): the store
+    // of what runs where, the store of apps' names, and the module whose functions a click on an activity's Join and
+    // Leave run (found by the actions they dispatch).
+    EmbeddedActivitiesStore: isStore('EmbeddedActivitiesStore'),
+    ApplicationStore: isStore('ApplicationStore'),
+    ActivityActions: (m) => !!exportedFn(m, 24, isActivityLaunch) && !!exportedFn(m, 24, isActivityClose),
     // Member search (walkMembers): what the client's own mention autocomplete and member search call to ask the
     // gateway for members by name (op 8). Without it, the action it dispatches, which the client's gateway store sends.
     MemberActions: (m) => typeof m.requestMembers === 'function' && typeof m.requestMembersById === 'function' && !storeName(m),
@@ -802,6 +808,7 @@
     log('info', 'subscribed to ' + FORWARD.length + ' dispatch events');
     subscribeSelf();
     subscribeCallStates();
+    subscribeActivities();
     subscribeInteractions();
   }
 
@@ -1090,6 +1097,12 @@
         return history(cmd);
       case 'browse':
         return browse(cmd);
+      case 'reveal':
+        return reveal(cmd);
+      case 'activity':
+        return activityCommand(cmd);
+      case 'activitySync':
+        return activitySync();
       case 'search':
         return search(cmd);
       case 'walkMembers':
@@ -3414,6 +3427,317 @@
       leave(true);
     }
     return { messages: raw.map(pickMessage).filter(Boolean), opened: !!landing, held: ackHeldCount, more };
+  }
+
+  // ------------------------------------------------------------- shown in the client (reveal)
+  /**
+   * A channel, or one message in it, opened in the client's own window for whoever is looking at the live view: the
+   * client's own navigation (a path with a message id is its jump to that message), and nothing else. The channel's
+   * automatic acks are held back as for reading (holdAcks), so showing it marks nothing read; they are the client's own
+   * again once someone clicks or types there (tookOver). Reading like a person stays out of the way meanwhile: this
+   * counts as the live view in use.
+   */
+  async function reveal(cmd) {
+    const channelId = String(cmd.channelId || '');
+    const messageId = cmd.messageId == null ? null : String(cmd.messageId);
+    if (!/^\d+$/.test(channelId) || (messageId !== null && !/^\d+$/.test(messageId))) throw new Error('what to show?');
+    const transition = mod.Router && exportedFn(mod.Router, 64, isTransitionTo);
+    if (!transition || !mod.SelectedChannelStore) throw new Error('the hook cannot open channels in this client build');
+    const c = mod.ChannelStore.getChannel(channelId);
+    if (!c) throw new Error('the client has not loaded this channel');
+    // Whatever reading had open is no longer its to leave.
+    clearTimeout(browsing.leaveTimer);
+    browsing.leaveTimer = null;
+    browsing.channelId = null;
+    browsing.home = null;
+    lastInputAt = Date.now();
+    const held = !!mod.ReadStateStore && watchAcks();
+    if (held) holdAcks(channelId);
+    const guildId = c.guild_id ?? c.guildId ?? (c.getGuildId && c.getGuildId()) ?? null;
+    const path = `/channels/${guildId || '@me'}/${channelId}${messageId ? '/' + messageId : ''}`;
+    if (location.pathname !== path) transition(path);
+    if (!(await browseUntil(() => mod.SelectedChannelStore.getChannelId() === channelId, 5000))) throw new Error('the channel did not open');
+    return { path, held };
+  }
+
+  // ------------------------------------------------------------- apps inside the client (Activities)
+  // Discord's Activities are web pages in a frame inside the client. What runs in which channel is in the client's own
+  // store (EMBEDDED_ACTIVITY_UPDATE_V2 and the guilds' activity_instances: what it was sent anyway, nothing asked).
+  // Joining one is the client's own launch function with isStart false, the one its Join button calls (read in the web
+  // build of 2026-11-29: it checks permissions, posts the channel's activity launch, and the client then opens the
+  // frame); leaving is its own close. The hook never talks to the app in the frame: it only says where on the screen
+  // the client drew it, so the device can show that part of the live view.
+  const ACTIVITY_VOICE = 2;
+  const isActivityLaunch = (f) => {
+    const s = fnSource(f);
+    return s.includes('EMBEDDED_ACTIVITY_LAUNCH_START') && s.includes('isStart');
+  };
+  const isActivityClose = (f) => {
+    const s = fnSource(f);
+    return s.includes('EMBEDDED_ACTIVITY_CLOSE') && s.includes('showFeedback');
+  };
+  const activitiesSaid = new Map(); // channelId -> what was last said of it, as JSON
+  let activitiesTimer = null;
+  let surfaceSaid = 'null';
+  let surfaceTimer = null;
+
+  function activityApp(id) {
+    try {
+      const a = mod.ApplicationStore && mod.ApplicationStore.getApplication(id);
+      if (!a) return {};
+      const icon = typeof a.icon === 'string' && /^[a-f0-9_]+$/i.test(a.icon) ? `https://cdn.discordapp.com/app-icons/${id}/${a.icon}.png?size=64` : undefined;
+      return { ...(typeof a.name === 'string' && a.name ? { name: a.name } : {}), ...(icon ? { icon } : {}) };
+    } catch (e) {
+      return {};
+    }
+  }
+  const activityChannelOf = (location) => (location && location.channel_id != null ? String(location.channel_id) : null);
+
+  /** Every channel with an app running in it, as the client's store has it now. */
+  function activitiesNow() {
+    const out = new Map();
+    let by = null;
+    try {
+      by = mod.EmbeddedActivitiesStore.getEmbeddedActivitiesByChannel();
+    } catch (e) {}
+    if (!by || typeof by.forEach !== 'function') return out;
+    by.forEach((list, channelId) => {
+      const acts = [];
+      for (const a of Array.isArray(list) ? list : []) {
+        if (!a || a.applicationId == null) continue;
+        const id = String(a.applicationId);
+        if (acts.some((x) => x.applicationId === id)) continue;
+        let userIds = [];
+        try {
+          userIds = [...(a.userIds || [])].map(String).sort();
+        } catch (e) {}
+        acts.push({ applicationId: id, ...activityApp(id), userIds });
+      }
+      acts.sort((x, y) => (x.applicationId < y.applicationId ? -1 : 1));
+      if (acts.length) out.set(String(channelId), acts);
+    });
+    return out;
+  }
+
+  /**
+   * The channels whose apps changed since they were last said, each with its whole list (none: an empty one). `whole`:
+   * every channel with one, said as all there are, so one that ended while nobody listened is not kept.
+   */
+  function flushActivities(whole) {
+    activitiesTimer = null;
+    if (!mod.EmbeddedActivitiesStore) return;
+    const now = activitiesNow();
+    const channels = [];
+    for (const [channelId, activities] of now) {
+      const key = JSON.stringify(activities);
+      if (activitiesSaid.get(channelId) === key) continue;
+      activitiesSaid.set(channelId, key);
+      channels.push({ channelId, activities });
+    }
+    for (const channelId of [...activitiesSaid.keys()]) {
+      if (now.has(channelId)) continue;
+      activitiesSaid.delete(channelId);
+      channels.push({ channelId, activities: [] });
+    }
+    if (channels.length || whole) {
+      const users = [...new Set(channels.flatMap((c) => c.activities.flatMap((a) => a.userIds)))].map((id) => resolveUser(id)).filter(Boolean);
+      if (users.length) up({ t: 'identities', users });
+      up({ t: 'dispatch', event: 'ACTIVITIES', data: whole ? { channels, whole: true } : { channels } });
+    }
+    surfaceSoon();
+  }
+  function activitiesChanged() {
+    if (!activitiesTimer) activitiesTimer = setTimeout(flushActivities, 500);
+  }
+
+  /** The app this client is in itself, or null. */
+  function selfActivity() {
+    const s = mod.EmbeddedActivitiesStore;
+    if (!s) return null;
+    try {
+      let a = typeof s.getCurrentEmbeddedActivity === 'function' ? s.getCurrentEmbeddedActivity() : null;
+      if (!a && typeof s.getSelfEmbeddedActivities === 'function') {
+        const all = s.getSelfEmbeddedActivities();
+        a = all && typeof all.values === 'function' ? all.values().next().value : null;
+      }
+      const channelId = a && activityChannelOf(a.location);
+      return a && a.applicationId != null && channelId ? { applicationId: String(a.applicationId), channelId, location: a.location } : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** The host activities' frames are served from, as the client's own environment says (discordsays.com). */
+  function activityHost() {
+    try {
+      const h = window.GLOBAL_ENV && window.GLOBAL_ENV.ACTIVITY_APPLICATION_HOST;
+      if (typeof h === 'string' && h) return h.replace(/^\/\//, '').replace(/[/:].*$/, '');
+    } catch (e) {}
+    return 'discordsays.com';
+  }
+
+  /**
+   * Where the client drew the app's frame, in the screen's pixels: the frame's box in the page, cut to what the window
+   * shows, moved by where the page sits on the screen (the window's place, and the browser's own bars above the page).
+   * Null while there is no frame, or it is out of sight.
+   */
+  function activityFrame() {
+    let frames = [];
+    try {
+      frames = [...document.querySelectorAll('iframe')];
+    } catch (e) {
+      return null;
+    }
+    const host = activityHost();
+    let best = null;
+    let bestFrame = null;
+    for (const f of frames) {
+      let h = '';
+      try {
+        h = new URL(f.src, location.href).hostname;
+      } catch (e) {}
+      if (h !== host && !h.endsWith('.' + host)) continue;
+      let r = null;
+      try {
+        r = f.getBoundingClientRect();
+      } catch (e) {}
+      if (!r || r.width < 16 || r.height < 16) continue;
+      if (!best || r.width * r.height > best.width * best.height) {
+        best = r;
+        bestFrame = f;
+      }
+    }
+    if (!best) return null;
+    const num = (v, d) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+    const vw = num(window.innerWidth, 0);
+    const vh = num(window.innerHeight, 0);
+    const x0 = Math.max(0, best.left);
+    const y0 = Math.max(0, best.top);
+    const x1 = Math.min(vw, best.right);
+    const y1 = Math.min(vh, best.bottom);
+    if (x1 - x0 < 16 || y1 - y0 < 16) return null;
+    const dpr = num(window.devicePixelRatio, 1) || 1;
+    const side = Math.max(0, (num(window.outerWidth, vw) - vw) / 2);
+    const ox = num(window.screenX, 0) + side;
+    const oy = num(window.screenY, 0) + Math.max(0, num(window.outerHeight, vh) - vh - side);
+    const sc = window.screen || {};
+    const rect = { x: Math.round((ox + x0) * dpr), y: Math.round((oy + y0) * dpr), width: Math.round((x1 - x0) * dpr), height: Math.round((y1 - y0) * dpr) };
+    const screen = num(sc.width, 0) > 0 && num(sc.height, 0) > 0 ? { width: Math.round(sc.width * dpr), height: Math.round(sc.height * dpr) } : undefined;
+    // Something of the client's own over the app that takes its clicks (the dialog that asks to let an app see the
+    // account): it is drawn outside the frame, so whoever looks at the frame alone could not answer it.
+    let covered = false;
+    try {
+      const top = document.elementFromPoint((x0 + x1) / 2, (y0 + y1) / 2);
+      covered = !!top && top !== bestFrame && !(top.contains && top.contains(bestFrame)) && !(bestFrame.contains && bestFrame.contains(top));
+    } catch (e) {}
+    return { rect, ...(screen ? { screen } : {}), ...(covered ? { covered: true } : {}) };
+  }
+
+  /** Says the app this client is in and where it is drawn, when either changed; looks again while it is in one. */
+  function surfaceTick() {
+    surfaceTimer = null;
+    const mine = selfActivity();
+    const data = mine ? { channelId: mine.channelId, applicationId: mine.applicationId, ...activityApp(mine.applicationId), ...(activityFrame() || {}) } : null;
+    const key = JSON.stringify(data);
+    if (key !== surfaceSaid) {
+      surfaceSaid = key;
+      up({ t: 'dispatch', event: 'ACTIVITY_SURFACE', data: { surface: data } });
+    }
+    // The frame moves when the window's layout does (the panel, the small floating one), with no action to hear.
+    if (mine) surfaceTimer = setTimeout(surfaceTick, 500);
+  }
+  function surfaceSoon() {
+    if (!surfaceTimer) surfaceTimer = setTimeout(surfaceTick, 100);
+  }
+
+  function subscribeActivities() {
+    const d = mod.Dispatcher;
+    if (!d) return;
+    const on = (ev, fn) => {
+      try {
+        d.subscribe(ev, () => {
+          try {
+            fn();
+          } catch (e) {}
+        });
+      } catch (e) {
+        log('warn', 'subscribe failed for ' + ev, String(e));
+      }
+    };
+    for (const ev of ['EMBEDDED_ACTIVITY_UPDATE_V2', 'CONNECTION_OPEN', 'CONNECTION_OPEN_SUPPLEMENTAL', 'GUILD_CREATE', 'GUILD_DELETE', 'CHANNEL_DELETE']) on(ev, activitiesChanged);
+    for (const ev of ['EMBEDDED_ACTIVITY_LAUNCH_SUCCESS', 'EMBEDDED_ACTIVITY_LAUNCH_FAIL', 'EMBEDDED_ACTIVITY_CLOSE', 'EMBEDDED_ACTIVITY_SET_PANEL_MODE', 'CHANNEL_SELECT']) on(ev, surfaceSoon);
+    if (currentUser()) activitiesChanged();
+  }
+
+  /** Everything said again from nothing: the adapter asks when it (re)connects, so it never trusts what it missed. */
+  function activitySync() {
+    activitiesSaid.clear();
+    surfaceSaid = '';
+    clearTimeout(activitiesTimer);
+    activitiesTimer = null;
+    flushActivities(true);
+    return { ok: true };
+  }
+
+  async function activityCommand(cmd) {
+    const store = mod.EmbeddedActivitiesStore;
+    const acts = mod.ActivityActions;
+    const close = acts && exportedFn(acts, 24, isActivityClose);
+    const launch = acts && exportedFn(acts, 24, isActivityLaunch);
+    if (!store || !close || !launch) throw new Error('the client has no activities to join here (Discord changed?)');
+    if (cmd.op === 'leave') {
+      const mine = selfActivity();
+      if (mine) close({ location: mine.location, applicationId: mine.applicationId, showFeedback: false });
+      surfaceSoon();
+      return { left: !!mine };
+    }
+    if (cmd.op !== 'join') throw new Error('unknown activity op ' + cmd.op);
+    const channelId = String(cmd.channelId || '');
+    const applicationId = String(cmd.applicationId || '');
+    if (!/^\d+$/.test(channelId) || !/^\d+$/.test(applicationId)) throw new Error('which activity?');
+    const ch = mod.ChannelStore.getChannel(channelId);
+    if (!ch) throw new Error('the client has not loaded this channel');
+    let running = [];
+    try {
+      running = store.getEmbeddedActivitiesForChannel(channelId) || [];
+    } catch (e) {}
+    if (!running.some((a) => a && String(a.applicationId) === applicationId)) throw new Error('that activity is not running there any more');
+    // In a voice channel the client's own join connects to voice first when it is not there (and asks in a dialog when
+    // it is in another call). A call is the owner's to join, from their device: never as a side effect of this.
+    let inVoice = null;
+    try {
+      inVoice = mod.SelectedChannelStore && mod.SelectedChannelStore.getVoiceChannelId();
+    } catch (e) {}
+    if (ch.type === ACTIVITY_VOICE && inVoice !== channelId) throw new Error('join the call there first');
+    const mine = selfActivity();
+    const already = !!mine && mine.applicationId === applicationId && mine.channelId === channelId;
+    // The channel open in the window, so the client draws the app in its panel and not as the small floating one.
+    clearTimeout(browsing.leaveTimer);
+    browsing.leaveTimer = null;
+    browsing.channelId = null;
+    browsing.home = null;
+    lastInputAt = Date.now();
+    openCallView(ch);
+    if (!already) {
+      let why = null;
+      const failed = (a) => {
+        if (a && String(a.applicationId) === applicationId) why = describeError(a.error) || 'Discord refused it';
+      };
+      try {
+        mod.Dispatcher.subscribe('EMBEDDED_ACTIVITY_LAUNCH_FAIL', failed);
+      } catch (e) {}
+      let ok = false;
+      try {
+        ok = await launch({ channelId, applicationId, isStart: false, analyticsLocations: [] });
+      } finally {
+        try {
+          mod.Dispatcher.unsubscribe('EMBEDDED_ACTIVITY_LAUNCH_FAIL', failed);
+        } catch (e) {}
+      }
+      if (!ok) throw new Error(why ? `Discord did not open it: ${why}` : 'Discord did not open the activity');
+    }
+    surfaceSoon();
+    return { joined: true, ...(already ? { already: true } : {}) };
   }
 
   /**

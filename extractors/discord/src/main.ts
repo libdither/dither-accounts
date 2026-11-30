@@ -42,6 +42,7 @@ import { contactNote, moreThanBio, noteFact, presenceCommand, presenceOf, profil
 import { forumFact as mapForum, ThreadOps, threadCapabilities, threadDispatch, THREAD_DISPATCHES, withThreads } from './threads.ts';
 import { attentionCapabilities, attentionDispatch, attentionSnapshot, markReadManyHookCommand, markUnreadHookCommand, mentionEvents, MentionsPacer, messageAnswerOutcome, messageRequestChannel, muteHookCommand, muteOutcome, newAttention, withMessageRequests, type RawMuted } from './attention.ts';
 import { commandsOutcome, interactCapabilities, interactCapability, interactDispatch, interactHookCommand, INTERACT_DISPATCHES, type RawCommands } from './interact.ts';
+import { activityHookCommand, revealHookCommand, surfaceCapabilities, surfaceDispatch, SURFACE_DISPATCHES } from './surface.ts';
 import { SchemaWatch } from '@dither-accounts/manager/schema-drift';
 
 const CAPABILITIES: P.Capability[] = ['send', 'history', 'react', 'edit', 'redact', 'markRead', 'typing', 'threads', 'media', 'liveView', 'sendMedia', 'openDirect', 'calls', 'forward', 'about', 'configure', 'profile', 'editProfile', 'members', 'search', 'walkMembers', 'listThreads', 'moderate', 'setPicture', 'sendStickers', 'searchGifs', 'sendVoice'];
@@ -403,6 +404,11 @@ function handleBridge(msg: BridgeUp) {
       // Saved messages and reminders (sending.ts).
       if (SENDING_DISPATCHES.has(msg.event)) {
         for (const ev of sendingDispatch(msg.event, msg.data, st)) hub.emit(ev);
+        break;
+      }
+      // The apps running in channels, and where the client drew the one it is in (surface.ts).
+      if (SURFACE_DISPATCHES.has(msg.event)) {
+        for (const ev of surfaceDispatch(msg.event, msg.data)) hub.emit(ev);
         break;
       }
       if (SERVER_DISPATCHES.has(msg.event)) {
@@ -823,6 +829,17 @@ async function onCommand(cmd: P.AdapterCommand): Promise<unknown> {
       // Not paced: a ring waits for nobody. The client's own Decline.
       if (!addCaps.includes('declineCall')) throw new Error("Declining isn't available: the hook did not find Discord's call module (Discord changed?)");
       return bridge.request({ kind: 'declineCall', channelId: cmd.conversation }, 15_000);
+    case 'reveal': {
+      // Not paced: it is the owner looking, and it sends nothing. The client's own navigation.
+      needCapability('reveal', 'Showing it in Discord');
+      const r = await bridge.request<{ held?: boolean }>(revealHookCommand(cmd), 20_000);
+      return (r?.held ? {} : { note: 'Discord may mark this channel read while it is open there.' }) satisfies P.RevealResult;
+    }
+    case 'activity':
+      // The client's own Join and Leave, on the owner's click.
+      needCapability('activities', 'Joining an activity');
+      await bridge.request(activityHookCommand(cmd), 45_000);
+      return {};
     case 'resolve':
       return resolveRef(cmd.ref);
     case 'add':
@@ -913,7 +930,7 @@ function needCapability(cap: P.Capability, what: string) {
 /** hello again when the modules found change what this account can do; the request and relationship lists once they come in. */
 function updateAddCapabilities() {
   // With the call, attention, self, sending, poll, pin and bots-and-apps capabilities, from the same finders (calls.ts, attention.ts, self.ts, sending.ts, polls.ts, interact.ts).
-  const next = [...addCapabilities(lastFinders), ...callCapabilities(lastFinders), ...attentionCapabilities(lastFinders), ...selfCapabilities(lastFinders), ...sendingCapabilities(lastFinders), ...pollCapabilities(lastFinders), ...interactCapabilities(lastFinders), ...mentionCapabilities(lastFinders)];
+  const next = [...addCapabilities(lastFinders), ...callCapabilities(lastFinders), ...attentionCapabilities(lastFinders), ...selfCapabilities(lastFinders), ...sendingCapabilities(lastFinders), ...pollCapabilities(lastFinders), ...interactCapabilities(lastFinders), ...mentionCapabilities(lastFinders), ...surfaceCapabilities(lastFinders)];
   if (next.join() === addCaps.join()) return;
   const gained = next.filter((c) => !addCaps.includes(c));
   addCaps = next;
@@ -921,6 +938,8 @@ function updateAddCapabilities() {
   hub.emit({ t: 'hello', network: 'discord', version: VERSION, capabilities: allCaps() });
   if (gained.includes('requests')) emitFacts(requestsEvent(st));
   if (gained.includes('relationships')) emitFacts(relationshipsEvent(st));
+  // What runs where, said from nothing: this process may be newer than the page it talks to.
+  if (gained.includes('activities')) sayActivitiesAgain();
 }
 
 /** hello again when the modules found change what this account can do with servers; their events once they can be read. */
@@ -1295,6 +1314,13 @@ function onConnect() {
   emitFacts(relationshipsEvent(st));
   // What the account said of itself, again: the hub keeps it, but one that lost it has it back.
   for (const ev of selfSaid.values()) hub.emit(ev);
+  sayActivitiesAgain();
+}
+
+/** What runs where and what the client itself is in, as all there is: an app that ended while nobody listened is not kept. */
+function sayActivitiesAgain() {
+  if (!addCaps.includes('activities')) return;
+  bridge.request({ kind: 'activitySync' }, 15_000).catch((e) => log('debug', 'activities were not said again', String(e?.message ?? e)));
 }
 
 async function onShutdown() {

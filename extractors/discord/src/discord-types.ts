@@ -14,6 +14,7 @@ import type { RawSelfUp, SelfHookCommand } from './self.ts';
 import type { AttentionDispatch, AttentionHookCommand } from './attention.ts';
 import type { InteractDispatch, InteractHookCommand } from './interact.ts';
 import type { RawThreadFields, ThreadDispatch, ThreadHookCommand } from './threads.ts';
+import type { SurfaceHookCommand } from './surface.ts';
 import type { SendingHookCommand } from './sending.ts';
 
 // ----------------------------------------------------------------- raw Discord
@@ -476,6 +477,8 @@ export type HookCommand =
   | ThreadHookCommand
   /** suppressEmbeds, save, savedList, nativeScheduled, cancelScheduled (sending.ts). */
   | SendingHookCommand
+  /** reveal, activity, activitySync (surface.ts). */
+  | SurfaceHookCommand
   | { kind: 'lab'; op: string; [k: string]: unknown }
   /** Run by the service worker itself: send the Discord tab back to `url`, or open one if there is none (pagewatch.ts). */
   | { kind: 'tab.reload'; url: string }

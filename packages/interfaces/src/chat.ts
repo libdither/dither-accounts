@@ -11,6 +11,7 @@ import type { GifPage, StickerPackFact, StickerPage } from '@dither-chat/protoco
 import type { CreateThreadResult, ThreadFact } from '@dither-chat/protocol';
 import { ev, iface, op, type Schema, s } from '@dither-accounts/spec';
 import type { Mentionables } from '@dither-chat/protocol';
+import type { RevealResult } from '@dither-chat/protocol';
 
 type Cmd = Exclude<AdapterCommand, { t: 'shutdown' }>;
 /** A command's input: the variant(s) with this `t`, without `t` and `id` (distributes over `call`'s variants). */
@@ -70,6 +71,8 @@ export const chat = iface({
     edit: op('write', 'Edit your message', input('edit'), out<unknown>()),
     redact: op('write', 'Delete a message', input('redact'), out<unknown>()),
     call: op('write', 'Join, leave or signal a call', input('call'), out<{ direct?: DirectVoiceSession } | unknown>(), 60_000),
+    reveal: op('write', "Show a conversation, or a message in it, in the account's own client, for its live view", input('reveal'), out<RevealResult>(), 60_000),
+    activity: op('write', "Join an app running in a conversation (a game, a shared player) in the account's own client, or leave it", input('activity'), out<unknown>(), 60_000),
     declineCall: op('write', 'Stop a call ringing for you, the network\'s own way', input('declineCall'), out<unknown>(), 20_000),
     interact: op('write', "Press a bot's button, choose in its select, run its command, or send a form it opened", input('interact'), out<InteractResult>(), 60_000),
     configure: op('manage', 'Change one setting of a conversation or space', input('configure'), out<About>(), 60_000),
@@ -141,6 +144,8 @@ export const chat = iface({
     callState: ev('A call ringing you, going on, or over', fact('callState')),
     voice: ev('Who is in a voice channel now (adversarial on the hub)', fact('voice')),
     voiceStatus: ev("A voice channel's status line", fact('voiceStatus')),
+    activities: ev('The apps running in a conversation now', fact('activities')),
+    activitySurface: ev("The app the account's own client has open, and where on its screen", fact('activitySurface')),
     requests: ev('Every request waiting on you: friend, follow, invite, message, join', fact('requests')),
     request: ev('A request waiting on you, new or changed', fact('request')),
     requestGone: ev('A request answered, withdrawn or expired', fact('requestGone')),

@@ -720,10 +720,50 @@ and the privacy rule: [manager.md](manager.md), "Schema drift".
 - **This repo's tests:** `test/chat-import.test.ts` covers the import, the process check, forgetting an account, and the interface's types. `test/chat-add.test.ts` adds chat accounts the page's way and reads them as the hub does: a fake chat account (and the hub's `createGroup` through the manager to it), Signal on a fake signal-cli (QR, new code, linked) and WhatsApp on a fake bridge (QR, pairing code).
 - **End to end:** dither-chat's `scripts/verify-accounts-matrix.ts` moves a testbed Matrix account from a hub into a manager and back. `scripts/verify-chat-add.ts` here adds Matrix (testbed), Signal and WhatsApp (fakes) on the page in headless Chromium and checks a throwaway hub sees and uses them.
 
+## Shown in the client, and apps inside it
+
+dither-chat's docs/surfaces.md has the hub's and the page's side; here, what an extractor does with the account's own
+client (protocol `surface.ts`).
+
+- **`reveal`** (capability `reveal`): show a conversation, or one message in it, in the account's own client, so the
+  owner can look at it in the account's live view and check what the hub holds against what the network's own app
+  shows. Only on the owner's click. An extractor that cannot do it without the client doing more (a network whose
+  client tells the others you have seen their messages as soon as the chat is open) does nothing the first time and
+  answers `{ confirm: "<what it does besides>" }`; sent again with `confirm: true`, it shows it.
+- **`activities`** (capability `activities`): the `activities` event says which apps run in a conversation, the
+  `activity` command joins or leaves one in the client, and the `activitySurface` event says which app the client has
+  open and where on its screen it is drawn. The app's own code only ever runs in the account's sandbox: dither-chat
+  shows that rectangle of the live view and sends clicks and keys back.
+
+On Discord (hook.js "shown in the client", "apps inside the client"; src/surface.ts):
+
+- **Reveal** is the client's own navigation (`transitionTo`) to `/channels/<server or @me>/<channel>[/<message>]`,
+  with the channel's acks held as for reading like a person, so opening it marks nothing read. It counts as the live
+  view being in use: a browse that would move the window waits. The reply's `note` says so when acks could not be held.
+- **What runs where** is read from the client's `EmbeddedActivitiesStore` whenever the gateway changes it
+  (`EMBEDDED_ACTIVITY_UPDATE_V2`, a server arriving or leaving): each changed channel with all of its apps, names and
+  icons from `ApplicationStore`, who is in each. Nothing is requested for it. After the extractor (re)connects, the
+  hook's `activitySync` says every channel again as `whole`, so an app that ended while nobody listened is dropped.
+- **Joining** is the client's own launch function called as a join (`isStart: false`), found by its code
+  (`EMBEDDED_ACTIVITY_LAUNCH_START` and `isStart`); leaving is its close (`EMBEDDED_ACTIVITY_CLOSE`). The channel is
+  opened in the window first, so the client draws the app in its panel and not as the small floating one. In a voice
+  channel the client's join would connect to voice by itself: the hook refuses unless the client is already in that
+  call ("join the call there first"), because a call is the owner's to join from their device. An app is never started
+  from here: the owner starts one in the live view.
+- **Where it is drawn** is the largest frame served from the activity host (`GLOBAL_ENV.ACTIVITY_APPLICATION_HOST`),
+  clipped to the window, in screen pixels: the page's rectangle moved by the window's place and the browser's own bars,
+  times the device pixel ratio, with the screen's size beside it. Said when it changes, looked at twice a second while
+  the client is in an app, and null once it is in none. An app joined by hand in the live view is said the same way.
+- **Covered** (`covered: true` beside the rectangle): the client has something of its own over the app, seen as the
+  element at the middle of the frame being neither the frame nor around or inside it. Discord asks "<app> wants to
+  access your Discord account" the first time an account opens an app, in a dialog of its own that is larger than the
+  app's panel, so dither-chat shows the whole screen until it is answered. Allowing an app is the owner's to press.
+
 ## Keeping the protocol in step
 
 `packages/chat-protocol` is a copy of dither-chat's `packages/protocol`, made at dither-chat 3598604. Until dither-chat
-reads it from here, a change to the adapter wire goes into both:
+reads it from here, a change to the adapter wire goes into both, by hand: each side has since gained things the other
+lacks, so copying the whole folder over would take some away.
 
 ```sh
 diff -r <your dither-chat checkout>/packages/protocol/src packages/chat-protocol/src

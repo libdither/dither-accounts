@@ -16,6 +16,7 @@ import type { Clock } from '../src/link.ts';
 import { type AdapterHost, CAPABILITIES, createGroupError, createGroupParams, LINK_MESSAGE, readSignalSettings, SignalAdapter, socketPathFor, untold, untoldNotes, updateGroupParams } from '../src/adapter.ts';
 import { SIGNAL_CLI_JAVA_OPTIONS } from '../src/cli.ts';
 import { AdapterState } from '../src/state.ts';
+import { fakeLog } from './fake-log.ts';
 
 const FAKE = join(import.meta.dir, 'fake-signal-cli.ts');
 const SELF = '5f2c7a8e-1111-4aaa-8bbb-000000000001';
@@ -74,10 +75,7 @@ const handClock = () => {
 };
 const of = <K extends AdapterEvent['t']>(t: K, from = 0) => events.slice(from).filter((e): e is Extract<AdapterEvent, { t: K }> => e.t === t);
 const lastStatus = () => of('status').at(-1);
-const records = () =>
-  existsSync(join(signalDir, 'fake-rpc.jsonl'))
-    ? readFileSync(join(signalDir, 'fake-rpc.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
-    : [];
+const records = () => fakeLog(join(signalDir, 'fake-rpc.jsonl'));
 const calls = (method: string) => records().filter((r) => r.t === 'rpc' && r.method === method);
 const argvs = (sub: string) => records().filter((r) => r.t === 'argv' && r.argv.includes(sub));
 const alive = (pid: number) => existsSync(`/proc/${pid}`);
@@ -1561,7 +1559,7 @@ describe('signal adapter against a fake signal-cli', () => {
       const st2 = () => ev2.filter((e): e is Extract<AdapterEvent, { t: 'status' }> => e.t === 'status');
       const qrsNow = () => new Set(st2().map((s) => s.attention?.qr).filter(Boolean));
       const paused = () => st2().some((s) => s.attention?.message.startsWith('The QR code expired'));
-      const linkRuns = () => readFileSync(join(dir2, 'signal-cli', 'fake-rpc.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.t === 'argv');
+      const linkRuns = () => fakeLog(join(dir2, 'signal-cli', 'fake-rpc.jsonl')).filter((r) => r.t === 'argv');
       await until('first QR', () => qrsNow().size === 1);
       clock.advance(1000); // 1 s in: time to rotate, still under 1.5 s without a scan
       await until('second QR', () => qrsNow().size === 2);

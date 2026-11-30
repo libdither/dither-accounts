@@ -5,13 +5,14 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AdapterEvent, RequestAnswer, RequestFact } from '@dither-chat/protocol';
 import { groupIdOfLink, groupIdOfMasterKey, groupLink, isMessageRequest, linkMasterKey, rateLimitSentence } from '../src/add.ts';
 import { acceptInviteParams, type AdapterHost, SignalAdapter } from '../src/adapter.ts';
 import { RpcError } from '../src/rpc.ts';
+import { fakeLog } from './fake-log.ts';
 
 const FAKE = join(import.meta.dir, 'fake-signal-cli.ts');
 const NUMBER = '+15550100';
@@ -109,10 +110,7 @@ const until = async <V>(what: string, fn: () => V | undefined | null | false, ms
   }
 };
 const of = <K extends AdapterEvent['t']>(t: K, from = 0) => events.slice(from).filter((e): e is Extract<AdapterEvent, { t: K }> => e.t === t);
-const records = () =>
-  existsSync(join(signalDir, 'fake-rpc.jsonl'))
-    ? readFileSync(join(signalDir, 'fake-rpc.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
-    : [];
+const records = () => fakeLog(join(signalDir, 'fake-rpc.jsonl'));
 const calls = (method: string) => records().filter((r) => r.t === 'rpc' && r.method === method);
 const methodsSince = (n: number) => records().slice(n).filter((r) => r.t === 'rpc' && r.method !== 'version').map((r) => r.method);
 const cmd = (c: any) => adapter.command({ id: String(Math.random()), ...c }) as Promise<any>;

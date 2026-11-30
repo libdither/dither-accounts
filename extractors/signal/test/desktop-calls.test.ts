@@ -6,12 +6,13 @@
  * Desktop with its own code.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AdapterEvent, Capability } from '@dither-chat/protocol';
 import { type AdapterHost, CAPABILITIES, SignalAdapter } from '../src/adapter.ts';
 import type { CallsHost, DesktopApp, DesktopOptions, HookEvent } from '../src/desktop/desktop.ts';
+import { fakeLog } from './fake-log.ts';
 
 const FAKE = join(import.meta.dir, 'fake-signal-cli.ts');
 const SELF = '5f2c7a8e-1111-4aaa-8bbb-000000000001';
@@ -127,12 +128,7 @@ const push = (w: World, envelope: Record<string, unknown>) => {
 };
 const hellos = (w: World) => w.events.filter((e): e is Extract<AdapterEvent, { t: 'hello' }> => e.t === 'hello');
 const cmd = (w: World, c: any) => w.adapter.command({ id: String(Math.random()), ...c });
-const rpc = (w: World, method: string) => {
-  const f = join(w.dir, 'signal-cli', 'fake-rpc.jsonl');
-  return existsSync(f)
-    ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.t === 'rpc' && r.method === method)
-    : [];
-};
+const rpc = (w: World, method: string) => fakeLog(join(w.dir, 'signal-cli', 'fake-rpc.jsonl')).filter((r) => r.t === 'rpc' && r.method === method);
 async function done(w: World) {
   await w.adapter.shutdown();
   rmSync(w.dir, { recursive: true, force: true });

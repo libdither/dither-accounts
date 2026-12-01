@@ -255,7 +255,7 @@ describe('reading', () => {
           from: 'The List <news@lists.example.test>',
           subject: 'Weekly digest',
           text: 'news',
-          headers: { 'List-Id': '"Weekly News" <weekly.lists.example.test>', 'List-Unsubscribe': '<https://lists.example.test/u/1>,\r\n <mailto:leave@lists.example.test>', Precedence: 'list', 'Auto-Submitted': 'y'.repeat(400) },
+          headers: { 'List-Id': '"Weekly News" <weekly.lists.example.test>', 'List-Unsubscribe': '<https://lists.example.test/u/1>,\r\n <mailto:leave@lists.example.test>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click', Precedence: 'list', 'Auto-Submitted': 'y'.repeat(400) },
         }),
       );
       await c.append('Lists', rfc822({ from: 'Robot <robot@example.test>', subject: 'Your build', text: 'done', inReplyTo: 'bare-id@ci.example.test', headers: { 'Auto-Submitted': 'auto-generated' } }));
@@ -269,7 +269,7 @@ describe('reading', () => {
     expect(deep.references).toEqual([refs[0], ...refs.slice(6)]);
     expect(deep.bulk).toBeUndefined();
     expect(by['Weekly digest']).toMatchObject({ inReplyTo: null, references: [] });
-    expect(by['Weekly digest'].bulk).toEqual({ listId: '"Weekly News" <weekly.lists.example.test>', unsubscribe: '<https://lists.example.test/u/1>, <mailto:leave@lists.example.test>', precedence: 'list', autoSubmitted: 'y'.repeat(300) });
+    expect(by['Weekly digest'].bulk).toEqual({ listId: '"Weekly News" <weekly.lists.example.test>', unsubscribe: '<https://lists.example.test/u/1>, <mailto:leave@lists.example.test>', precedence: 'list', autoSubmitted: 'y'.repeat(300), unsubscribePost: 'List-Unsubscribe=One-Click' });
     expect(by['Your build']).toMatchObject({ inReplyTo: '<bare-id@ci.example.test>', references: [], bulk: { listId: null, unsubscribe: null, precedence: null, autoSubmitted: 'auto-generated' } });
     const full = await h.call(acc, 'mail.get', { id: deep.id });
     expect([full.inReplyTo, full.references]).toEqual(['<r24@thread.example.test>', refs]);

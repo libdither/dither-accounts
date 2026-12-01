@@ -77,6 +77,8 @@ export async function parseMessage(raw: Buffer): Promise<ParsedMessage> {
   const lines = (p.headerLines ?? []) as { key: string; line: string }[];
   const one = (n: string) => rawHeaders(lines, n)[0] ?? null;
   const bulk: MailBulk = { listId: headerValue(one('list-id')), unsubscribe: headerValue(one('list-unsubscribe')), precedence: headerValue(one('precedence')), autoSubmitted: headerValue(one('auto-submitted')) };
+  const post = headerValue(one('list-unsubscribe-post'));
+  if (post) bulk.unsubscribePost = post;
   const html = typeof p.html === 'string' ? p.html : null;
   const text = p.text ?? (html ? convert(html, { wordwrap: false, selectors: [{ selector: 'img', format: 'skip' }] }) : null);
   const parts = new Map<string, Buffer>();

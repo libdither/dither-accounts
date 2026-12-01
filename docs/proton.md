@@ -302,7 +302,7 @@ Ids (`src/mail.ts`), opaque to apps:
 ### Threading and bulk headers: which calls carry them
 
 A summary's `inReplyTo`, `references` and `bulk` come from `ParsedHeaders` (Proton's parse of the message's headers:
-`In-Reply-To`, `References`, `List-Id`, `List-Unsubscribe`, `Precedence`, `Auto-Submitted`, matched without regard to
+`In-Reply-To`, `References`, `List-Id`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `Precedence`, `Auto-Submitted`, matched without regard to
 case; the first value where Proton gives a list). Only one call carries `ParsedHeaders`:
 
 | call | carries `ParsedHeaders` | so |

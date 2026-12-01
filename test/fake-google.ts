@@ -214,7 +214,7 @@ export function fakeEml(m: FakeMessage): string {
     `Date: ${new Date(m.date).toUTCString().replace('GMT', '+0000')}`,
     `Message-ID: ${m.messageId}`,
     ...(m.inReplyTo ? [`In-Reply-To: ${m.inReplyTo}`, `References: ${m.inReplyTo}`] : []),
-    ...(m.listId ? [`List-Id: ${m.listId}`, `List-Unsubscribe: <https://news.example.com/u/${m.id}>`] : []),
+    ...(m.listId ? [`List-Id: ${m.listId}`, `List-Unsubscribe: <https://news.example.com/u/${m.id}>`, 'List-Unsubscribe-Post: List-Unsubscribe=One-Click'] : []),
     'MIME-Version: 1.0',
   ];
   const alt = ['--alt-b', 'Content-Type: text/plain; charset=utf-8', '', m.body, '--alt-b', 'Content-Type: text/html; charset=utf-8', '', `<p>${m.body}</p>`, '--alt-b--'];

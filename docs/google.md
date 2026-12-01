@@ -666,7 +666,7 @@ needs no extra call for them.
   `since` adds `after:` and is checked to the ms. Up to 40 windows a call. Summaries: below.
 - **`mail.get { id }`**: the original from the download route, parsed (mailparser, as the proton kind parses a
   PGP/MIME body): `messageId`, `inReplyTo`, every reference, `bulk` (List-Id, List-Unsubscribe, Precedence,
-  Auto-Submitted, raw, 300 characters), from, to, cc, bcc, reply-to, subject and date from its headers; text (made from
+  Auto-Submitted, raw, 300 characters, and List-Unsubscribe-Post when it is there), from, to, cc, bcc, reply-to, subject and date from its headers; text (made from
   the HTML when there is none) and HTML; attachments with part numbers. Labels, flags and thread from Gmail: as last
   seen by a list, search or sync within 2 minutes, else its thread fetched again (`fd`), else a `bv` search for
   `rfc822msgid:<its Message-ID>`; found nowhere: no labels and `seen: true`. `receivedAt` is Gmail's date, `size` the

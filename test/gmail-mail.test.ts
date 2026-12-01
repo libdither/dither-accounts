@@ -484,7 +484,7 @@ test('get, attachment and raw: the original from the download route, parsed as M
   const gr = await mail.get({ id: reply.id });
   expect([gr.inReplyTo, gr.references, gr.threadId]).toEqual([reply.inReplyTo!, [reply.inReplyTo!], reply.thread]);
   const news = fake.gmail.messages.find((m) => m.listId)!;
-  expect((await mail.get({ id: news.id })).bulk).toEqual({ listId: news.listId!, unsubscribe: `<https://news.example.com/u/${news.id}>`, precedence: null, autoSubmitted: null });
+  expect((await mail.get({ id: news.id })).bulk).toEqual({ listId: news.listId!, unsubscribe: `<https://news.example.com/u/${news.id}>`, precedence: null, autoSubmitted: null, unsubscribePost: 'List-Unsubscribe=One-Click' });
   await expect(mail.get({ id: '1700000000099999999' })).rejects.toMatchObject({ status: 404 });
   await expect(mail.get({ id: 'msg-f:1' })).rejects.toMatchObject({ status: 404 });
   // mailparser read the same bytes the same way.

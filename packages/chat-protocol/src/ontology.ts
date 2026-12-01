@@ -15,7 +15,7 @@
  * (persons, folders, notification rules, triage) are never written back.
  */
 
-export type Network = 'discord' | 'signal' | 'matrix' | 'whatsapp' | 'telegram' | 'gmessages' | 'messenger' | 'instagram' | 'x' | 'reddit' | 'email' | 'calendar' | 't3' | 'substack' | 'mastodon' | 'lemmy' | 'bluesky' | 'zulip' | 'lesswrong' | 'luma' | 'partiful';
+export type Network = 'discord' | 'signal' | 'matrix' | 'whatsapp' | 'telegram' | 'gmessages' | 'messenger' | 'instagram' | 'x' | 'reddit' | 'email' | 'calendar' | 't3' | 'substack' | 'mastodon' | 'lemmy' | 'bluesky' | 'zulip' | 'lesswrong' | 'luma' | 'partiful' | 'patreon';
 /**
  * The chat networks this hub offers. telegram, gmessages (Google Messages: SMS and RCS), messenger, instagram and x
  * (X's direct messages) run only in dither-accounts, and so does reddit (a Reddit account's front page, inbox and
@@ -35,8 +35,11 @@ export type Network = 'discord' | 'signal' | 'matrix' | 'whatsapp' | 'telegram' 
  * `luma` and `partiful` are event sites (docs/events.md): chats like X's (their own chats, a read-only `feed` of
  * notifications, one conversation per event you are in) and a feed of events, the city's listing (`explore`) and your
  * own; they too run only in dither-accounts.
+ * `patreon` is Patreon from a patron's side (dither-accounts' docs/patreon.md): chats like X's (direct messages with
+ * creators, each creator a space whose community chats are its channels, a read-only `feed` of notifications) and a
+ * Following feed of creators' posts with their comments; it too runs only in dither-accounts.
  */
-export const NETWORKS: readonly Network[] = ['discord', 'signal', 'matrix', 'whatsapp', 'telegram', 'gmessages', 'messenger', 'instagram', 'x', 'reddit', 'calendar', 't3', 'substack', 'mastodon', 'lemmy', 'bluesky', 'zulip', 'lesswrong', 'luma', 'partiful'];
+export const NETWORKS: readonly Network[] = ['discord', 'signal', 'matrix', 'whatsapp', 'telegram', 'gmessages', 'messenger', 'instagram', 'x', 'reddit', 'calendar', 't3', 'substack', 'mastodon', 'lemmy', 'bluesky', 'zulip', 'lesswrong', 'luma', 'partiful', 'patreon'];
 /** Event sites (docs/events.md): their posts are events (PostFact.event), their timelines Explore and your events. */
 export const EVENT_NETWORKS: readonly Network[] = ['luma', 'partiful'];
 export const isEventNetwork = (n: string | null | undefined): boolean => n === 'luma' || n === 'partiful';
@@ -205,6 +208,9 @@ export const REACTION_RULES: Record<Network, ReactionRules> = {
   luma: { exclusive: true, freeText: false },
   // Partiful: reactions on an event's comments and in its chats (Stream Chat), several per person.
   partiful: { exclusive: false, freeText: false },
+  // Patreon: its chats are Stream Chat's, and its reaction button sends enforce_unique: one reaction each; a post's
+  // like is the Feed page's.
+  patreon: { exclusive: true, freeText: false },
 };
 
 export function discordEmojiUrl(id: string, animated?: boolean): string {
@@ -287,6 +293,8 @@ export const ATTACHMENT_LIMITS: Record<Network, { bytes: number; files: number }
   // Event sites: words only from here (a photo album is the site's own; docs/events.md).
   luma: { bytes: 0, files: 0 },
   partiful: { bytes: 0, files: 0 },
+  // Patreon: words only from here this round.
+  patreon: { bytes: 0, files: 0 },
 };
 
 /**
@@ -328,4 +336,6 @@ export const NETWORK_META: Record<Network, { name: string; color: string; spaceN
   // Event sites have no communities: a space, if one were made, would be a calendar (Luma's word) or a host's page.
   luma: { name: 'Luma', color: '#E0399F', spaceNoun: 'calendar', sectionNoun: 'section' },
   partiful: { name: 'Partiful', color: '#7C3AED', spaceNoun: 'host', sectionNoun: 'section' },
+  // Patreon: each creator you support or follow is a space, their community chats its channels.
+  patreon: { name: 'Patreon', color: '#FF424D', spaceNoun: 'creator', sectionNoun: 'section' },
 };

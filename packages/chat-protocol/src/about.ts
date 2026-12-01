@@ -437,6 +437,8 @@ export const ABOUT_RULES: Record<Network, AboutRules> = {
   // Event sites: an event's name and picture are the host's, changed on the site (docs/events.md).
   luma: { conversation: [], space: [] },
   partiful: { conversation: [], space: [] },
+  // Patreon: a creator's chats and their page are the creator's to name.
+  patreon: { conversation: [], space: [] },
 };
 
 export const ABOUT_LABEL: Record<AboutKey, string> = {

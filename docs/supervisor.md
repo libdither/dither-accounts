@@ -204,8 +204,8 @@ needs it.
 | `claude` | 15 min | none | only the cliproxy provider's link jobs use it (docs/claude.md) |
 
 Never a kind apps expect live events from: the chat kinds (Discord, Signal, Telegram, WhatsApp, X…), Proton's and
-Gmail's watch. Reddit, Substack and Partiful poll their sites every few minutes for dither-chat's feed, so they stay
-awake too.
+Gmail's watch. Reddit, Substack, Partiful and Patreon poll their sites every few minutes for dither-chat's feed, so they
+stay awake too.
 
 **When it falls asleep.** The supervisor looks every 30 s. An account falls asleep after its kind's idle minutes during
 which all of this held:

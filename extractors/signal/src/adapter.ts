@@ -893,6 +893,7 @@ export class SignalAdapter {
       originalOf: (id) => this.state.originalOf(id),
       aciOfNumber: (n) => this.byNumber.get(n),
       knownGroup: (g) => this.knownGroups.has(g),
+      hasDirect: (peer) => this.state.dms.has(peer),
       sticker: (packId, stickerId) => this.stickerInfo(packId, stickerId),
       exists: (path) => existsSync(path),
       nameOf: (aci) => this.names.get(aci),

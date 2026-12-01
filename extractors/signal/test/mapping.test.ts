@@ -274,6 +274,21 @@ describe('incoming data messages', () => {
     ok.exception = { type: 'AttachmentInvalidException', message: 'x' };
     expect(message(mapReceive(ok, ctx()).events).body).toContain('purple V4');
   });
+
+  test('one that could not be decrypted makes no 1:1: none when there is no 1:1 with them, none for a group sender key', () => {
+    // A session error from someone you have no 1:1 with: no line, and no 1:1 made for it.
+    const noDm = mapReceive(fixture('decrypt-error'), ctx({ hasDirect: () => false }));
+    expect(of(noDm.events, 'conversation')).toHaveLength(0);
+    expect(of(noDm.events, 'message')).toHaveLength(0);
+    expect(noDm.logs.some((l) => l.level === 'warn')).toBe(true);
+    // A missing sender key is a group message: no line even with a 1:1, since it was not sent there.
+    const rcv = fixture('decrypt-error');
+    rcv.exception = { type: 'ProtocolNoSessionException', message: 'org.signal.libsignal.protocol.NoSessionException: missing sender key state for distribution ID 0000aaaa-0000-4000-8000-000000000001' };
+    const group = mapReceive(rcv, ctx({ hasDirect: () => true }));
+    expect(of(group.events, 'conversation')).toHaveLength(0);
+    expect(of(group.events, 'message')).toHaveLength(0);
+    expect(group.logs.some((l) => l.level === 'warn' && l.msg.includes('missing sender key'))).toBe(true);
+  });
 });
 
 describe('what a message carries besides its text', () => {

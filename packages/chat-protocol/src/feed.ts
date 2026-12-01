@@ -119,6 +119,35 @@ export interface PostFact {
    * `text` is '' then, `ts` is the post's time where its id tells it, else 0, and the page draws the line in its place.
    */
   unavailable?: string;
+  /**
+   * Only some of its readers may see it, and the reading account is not one of them (Patreon: a post for a tier you
+   * are not in). `text` is what the network shows anyone (a teaser, or ''), and the card draws the lock and the words.
+   */
+  locked?: PostLock;
+  /** Files attached to it that are not pictures or video (Patreon: audio, PDFs, zips). */
+  files?: PostFile[];
+}
+
+/** Why a post is locked to the reader (PostFact.locked). */
+export interface PostLock {
+  /** The network's words for who may see it ("Join Gold to unlock", "For paid members"). */
+  reason: string;
+  /** The least a month that unlocks it, in the currency's smallest unit, where the network says. */
+  minAmount?: number;
+  /** ISO 4217 code for `minAmount` ('USD'). */
+  currency?: string;
+  /** Where to unlock it on the network. */
+  url?: string;
+}
+
+/** A file on a post (PostFact.files): audio, a document, an archive. */
+export interface PostFile {
+  name: string;
+  url: MediaUrl;
+  mime?: string;
+  bytes?: number;
+  /** Audio's length in ms, where the network says. */
+  durationMs?: number;
 }
 
 /** What a viewer who has not RSVP'd is shown about who is coming. */

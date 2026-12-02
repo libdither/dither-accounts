@@ -298,7 +298,14 @@ export class AppSandbox {
     const probe = Bun.spawnSync(['systemd-run', '--user', '--scope', '--quiet', '--collect', 'true'], { stdout: 'ignore', stderr: 'ignore', timeout: 5000 });
     if (probe.exitCode !== 0) return [];
     const unit = `dither-sandbox-${shortId(resolve(this.o.dir)).slice(0, 10)}-${Date.now().toString(36)}.scope`;
-    return ['systemd-run', '--user', '--scope', '--quiet', '--collect', `--unit=${unit}`, '--description=dither-accounts sandbox app', '--'];
+    // Pass the sandbox's noHostSession env via -E so systemd-run itself can talk to the host's systemd user bus
+    // (through spawn's extraEnv), then immediately replaces XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS before execing
+    // pasta/bwrap. Neither pasta, bwrap, nor the app ever sees the host session.
+    const setenvs: string[] = [];
+    for (const [k, v] of Object.entries(noHostSession(this.run))) {
+      if (v !== undefined) setenvs.push('-E', `${k}=${v}`);
+    }
+    return ['systemd-run', '--user', '--scope', '--quiet', '--collect', `--unit=${unit}`, '--description=dither-accounts sandbox app', ...setenvs, '--'];
   }
 
   /** Cgroup v2 directory of the running app process when started in its own `appScope`, else null. */
@@ -311,15 +318,28 @@ export class AppSandbox {
   /** Start (or start again) the app; its exits arrive as `app` events and it is not restarted here. */
   startApp() {
     if (this.stopped || (this.app && this.app.proc.exitCode === null)) return;
-    const cmd = [...this.appScopePrefix(), ...this.wrap(), ...this.bwrapArgs(), '--', ...this.appCommand()];
+    const scope = this.appScopePrefix();
+    const cmd = [...scope, ...this.wrap(), ...this.bwrapArgs(), '--', ...this.appCommand()];
+    const scopeEnv: Record<string, string | undefined> | undefined = scope.length
+      ? {
+          ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
+          ...(process.env.DBUS_SESSION_BUS_ADDRESS ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {}),
+        }
+      : undefined;
     this.appState = 'starting';
     this.appStartedAt = Date.now();
-    const proc = this.spawn('app', cmd, join(this.o.dir, 'home'), (code, signal) => {
-      this.appState = 'exited';
-      this.appExits++;
-      this.lastExit = { code, signal };
-      this.emit({ t: 'app', state: 'exited', code, signal, at: Date.now() });
-    });
+    const proc = this.spawn(
+      'app',
+      cmd,
+      join(this.o.dir, 'home'),
+      (code, signal) => {
+        this.appState = 'exited';
+        this.appExits++;
+        this.lastExit = { code, signal };
+        this.emit({ t: 'app', state: 'exited', code, signal, at: Date.now() });
+      },
+      scopeEnv,
+    );
     this.app = this.procs.find((p) => p.proc === proc) ?? null;
     // Running once it has lasted a moment (a broken sandbox exits at once).
     setTimeout(() => {

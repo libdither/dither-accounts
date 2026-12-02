@@ -20,6 +20,7 @@ import { createHmac } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
+import { cgroupFileWritable, cgroupOfPid, reclaimCgroup, type ReclaimResult } from '@dither-accounts/browser';
 import { type FailureKind, isExtractorCode, isFailureKind, retryAfterOf } from '@dither-accounts/spec';
 import { Handover, HandoverError } from '@dither-accounts/spec/handover';
 import { DEFAULT_DISPLAY_BACKEND, DISPLAY_BACKEND_ENV, type DisplayBackend, fromFork, parseBackend } from '@dither-accounts/spec/display';
@@ -1594,6 +1595,35 @@ export class Supervisor {
     this.start(id);
     this.opts.onChange(id);
     return true;
+  }
+
+  /**
+   * Manually push a running extractor's current RAM pages into swap/zram via cgroup v2 `memory.reclaim`.
+   * Only available when the extractor runs in a delegated user scope (`launch=scope`) with writable `memory.reclaim`.
+   */
+  reclaim(id: string, bytes?: number): ({ ok: true; accountId: string } & ReclaimResult) | { ok: false; accountId: string; reason: string } {
+    const r = this.running.get(id);
+    if (!r?.pid) return { ok: false, accountId: id, reason: 'extractor is not running' };
+    const cg = r.cgroup ? join('/sys/fs/cgroup', r.cgroup.replace(/^\/+/, '')) : cgroupOfPid(r.pid);
+    if (!cg || !OUR_SCOPE.test(cg.replace(/^\/sys\/fs\/cgroup/, ''))) return { ok: false, accountId: id, reason: 'extractor does not run in its own systemd scope' };
+    if (!cgroupFileWritable(cg, 'memory.reclaim')) return { ok: false, accountId: id, reason: 'memory.reclaim is not writable in this cgroup' };
+    try {
+      return { ok: true, accountId: id, ...reclaimCgroup(cg, bytes) };
+    } catch (e) {
+      return { ok: false, accountId: id, reason: (e as Error).message };
+    }
+  }
+
+  /** Reclaim RAM to swap/zram across all currently running scoped extractors. */
+  reclaimAll(): { accounts: ReturnType<Supervisor['reclaim']>[]; totalReclaimed: number } {
+    const accounts: ReturnType<Supervisor['reclaim']>[] = [];
+    let totalReclaimed = 0;
+    for (const id of this.running.keys()) {
+      const res = this.reclaim(id);
+      accounts.push(res);
+      if (res.ok) totalReclaimed += res.reclaimed;
+    }
+    return { accounts, totalReclaimed };
   }
 
   /**

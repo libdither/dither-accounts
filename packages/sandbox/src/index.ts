@@ -3,4 +3,4 @@ export { type BinSpec, BINS, resolveBin, type SandboxBins, sandboxBins, tryBin }
 export { DBusConnection, DBusError, decodeMessage, encodeMessage, marshal, type Message, MsgType, splitSignature, unmarshal, type Variant, variant } from './dbus.ts';
 export { AppSandbox, type AppSandboxOptions, type AudioDevices, displayEnv, pulseScript, type Download, type FileRequestRecord, listFiles, mergeMimeapps, mimeOf, type Network, runtimeDir, safeName, type SandboxEvent } from './sandbox.ts';
 export { CAPABILITIES, DesktopServices, type FileRequest, fileUri, type Notification, SANDBOX_NAME, SANDBOX_PATH, SERVER_INFO } from './services.ts';
-export { displayBackend, displayName, displayNote, displayState, type FreeDisplay, isWaylandBackend, isXBackend, pickFreeDisplay, portInUse } from '@dither-accounts/browser';
+export { cgroupWritable, displayBackend, displayName, displayNote, displayState, type FreeDisplay, freezeCgroup, isWaylandBackend, isXBackend, pickFreeDisplay, portInUse, reclaimCgroup, thawCgroup } from '@dither-accounts/browser';

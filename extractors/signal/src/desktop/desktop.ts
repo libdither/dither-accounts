@@ -9,7 +9,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { AppSandbox, type AudioDevices, displayName, displayState, type Network, pickFreeDisplay, resolveBin, runtimeDir } from '@dither-accounts/sandbox';
+import { AppSandbox, type AudioDevices, cgroupWritable, displayName, displayState, freezeCgroup, type Network, pickFreeDisplay, reclaimCgroup, resolveBin, runtimeDir, thawCgroup } from '@dither-accounts/sandbox';
 
 type Log = (level: 'debug' | 'info' | 'warn' | 'error', msg: string, data?: unknown) => void;
 type Layer = { name: string; state: 'ok' | 'waiting' | 'failed' | 'off'; note?: string };
@@ -44,9 +44,15 @@ export interface HookCallState {
 export interface CallsHost {
   start(): Promise<void>;
   stop(): Promise<void>;
-  /** Linked, signed in and its hook connected: calls can be made. */
+  /** Linked, signed in and its hook connected: calls can be made (including while frozen on standby). */
   readonly ready: boolean;
+  /** True while Signal Desktop's app scope is frozen and reclaimed to swap on idle standby. */
+  readonly frozen?: boolean;
   readonly app: DesktopApp | null;
+  /** Thaw Signal Desktop if frozen on standby (no-op when already awake). */
+  wake?(why?: string): Promise<void>;
+  /** Tell the host whether a call is currently active (prevents freezing mid-call). */
+  setCallActive?(active: boolean): void;
   request<T = unknown>(op: string, body?: Record<string, unknown>, timeoutMs?: number): Promise<T>;
   liveView(): { vncSocket: string; width: number; height: number } | null;
   layer(): Layer;
@@ -62,6 +68,12 @@ export interface DesktopOptions {
   width?: number;
   height?: number;
   network?: Network;
+  /**
+   * Idle time (ms) after which a signed-in Signal Desktop with no active call and no live view viewer is frozen via
+   * cgroup v2 (`cgroup.freeze = 1`) and its RAM reclaimed to swap/zram (`memory.reclaim`), thawing in <1 ms on a call,
+   * incoming ring, or live view. Default 120 s (0 disables freezing).
+   */
+  freezeIdleMs?: number;
 }
 
 /** The sandbox's audio: Signal plays the call into `call_out` and records `device_mic` (the device's microphone). */
@@ -107,12 +119,28 @@ export class SignalDesktop implements CallsHost {
   private restarts = 0;
   private restartTimer: Timer | null = null;
   private watchdog: Timer | null = null;
+  private freezeTimer: Timer | null = null;
+  private freezing: Promise<void> | null = null;
+  private waking: Promise<void> | null = null;
+  private frozen_ = false;
+  private callActive = false;
+  private viewerActive = false;
   private error: string | null = null;
   app: DesktopApp | null = null;
 
   constructor(private o: DesktopOptions) {
     this.dir = join(o.accountDir, 'desktop');
     this.hookDir = join(runtimeDir(this.dir), 'hook');
+  }
+
+  private get freezeIdleMs(): number {
+    if (this.o.freezeIdleMs !== undefined) return Math.max(0, this.o.freezeIdleMs);
+    if (process.env.DITHER_SIGNAL_FREEZE === '0') return 0;
+    return 120_000;
+  }
+
+  get frozen() {
+    return this.frozen_;
   }
 
   get ready() {
@@ -166,9 +194,15 @@ export class SignalDesktop implements CallsHost {
         env: { DITHER_SIGNAL_ASAR: asar, ELECTRON_FORCE_IS_PACKAGED: '1', DITHER_HOOK_SOCKET: `${HOOK_IN}/hook.sock` },
         network: this.o.network,
         fitWindow: 'Signal',
+        appScope: this.freezeIdleMs > 0,
         log: this.o.log,
         // The live view's server down or back (it is started again): said in the status at once.
         onScreenHealth: () => this.o.onChange(),
+        onViewerChange: (active) => {
+          this.viewerActive = active;
+          if (active) void this.wake('live view');
+          else this.scheduleFreeze();
+        },
         onEvent: (ev) => {
           if (ev.t !== 'app') return;
           if (ev.state === 'running') this.restarts = 0;
@@ -215,12 +249,104 @@ export class SignalDesktop implements CallsHost {
     }, ms);
   }
 
+  setCallActive(active: boolean) {
+    this.callActive = active;
+    if (active) {
+      if (this.freezeTimer) {
+        clearTimeout(this.freezeTimer);
+        this.freezeTimer = null;
+      }
+      void this.wake('call');
+    } else {
+      this.scheduleFreeze();
+    }
+  }
+
+  private scheduleFreeze() {
+    if (this.freezeTimer) {
+      clearTimeout(this.freezeTimer);
+      this.freezeTimer = null;
+    }
+    const ms = this.freezeIdleMs;
+    if (!ms || this.stopped || this.frozen_ || this.callActive || this.viewerActive || !this.ready) return;
+    this.freezeTimer = setTimeout(() => {
+      this.freezeTimer = null;
+      void this.freezeNow();
+    }, ms);
+  }
+
+  private async freezeNow() {
+    if (this.stopped || this.frozen_ || this.callActive || this.viewerActive || !this.ready) return;
+    const cg = this.sandbox?.appCgroup();
+    if (!cg || !cgroupWritable(cg)) return;
+    if (this.freezing) return this.freezing;
+    this.freezing = (async () => {
+      try {
+        await freezeCgroup(cg);
+        const rec = reclaimCgroup(cg);
+        // A call or viewer may have arrived while reclaiming: thaw right away if so.
+        if (this.stopped || this.callActive || this.viewerActive) {
+          await thawCgroup(cg).catch(() => {});
+          return;
+        }
+        this.frozen_ = true;
+        if (this.watchdog) {
+          clearTimeout(this.watchdog);
+          this.watchdog = null;
+        }
+        this.o.log('info', `Signal Desktop frozen on standby (RAM ${(rec.beforeRam / 1048576).toFixed(0)} MiB -> ${(rec.afterRam / 1048576).toFixed(0)} MiB, swap ${(rec.afterSwap / 1048576).toFixed(0)} MiB)`);
+        this.o.onChange();
+      } catch (e) {
+        await thawCgroup(cg).catch(() => {});
+        this.o.log('warn', `could not freeze Signal Desktop: ${(e as Error).message}`);
+      } finally {
+        this.freezing = null;
+      }
+    })();
+    return this.freezing;
+  }
+
+  async wake(why = 'call'): Promise<void> {
+    if (this.freezeTimer) {
+      clearTimeout(this.freezeTimer);
+      this.freezeTimer = null;
+    }
+    if (this.freezing) await this.freezing;
+    if (!this.frozen_) {
+      if (!this.callActive && !this.viewerActive) this.scheduleFreeze();
+      return;
+    }
+    this.waking ??= (async () => {
+      const cg = this.sandbox?.appCgroup();
+      const t0 = performance.now();
+      try {
+        if (cg) await thawCgroup(cg);
+        this.frozen_ = false;
+        this.o.log('info', `Signal Desktop thawed for ${why} in ${Math.round(performance.now() - t0)} ms`);
+        this.o.onChange();
+      } catch (e) {
+        this.o.log('warn', `could not thaw Signal Desktop: ${(e as Error).message}`);
+      } finally {
+        this.waking = null;
+        if (!this.callActive && !this.viewerActive) this.scheduleFreeze();
+      }
+    })();
+    return this.waking;
+  }
+
   async stop() {
     this.stopped = true;
+    if (this.freezeTimer) clearTimeout(this.freezeTimer);
+    this.freezeTimer = null;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = null;
     if (this.watchdog) clearTimeout(this.watchdog);
     this.watchdog = null;
+    if (this.frozen_) {
+      const cg = this.sandbox?.appCgroup();
+      if (cg) await thawCgroup(cg).catch(() => {});
+      this.frozen_ = false;
+    }
     this.conn?.end();
     this.conn = null;
     this.socket?.stop(true);
@@ -265,6 +391,7 @@ export class SignalDesktop implements CallsHost {
       case 'app': {
         const was = this.app;
         this.app = m.app as DesktopApp;
+        if (this.ready) this.scheduleFreeze();
         if (!!was?.signedIn !== !!this.app.signedIn || !!was?.linkUrl !== !!this.app.linkUrl || was?.linkUrl !== this.app.linkUrl) this.o.onChange();
         return;
       }
@@ -275,7 +402,8 @@ export class SignalDesktop implements CallsHost {
     }
   }
 
-  request<T = unknown>(op: string, body: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
+  async request<T = unknown>(op: string, body: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<T> {
+    if (this.frozen_) await this.wake(`request ${op}`);
     const conn = this.conn;
     if (!conn) return Promise.reject(new Error('Signal Desktop is not running'));
     const id = ++this.seq;
@@ -302,12 +430,12 @@ export class SignalDesktop implements CallsHost {
     if (!this.sandbox.appAlive) return { name: 'calls', state: 'waiting', note: this.restarts ? `Signal Desktop exited; starting it again (${this.restarts} so far)` : 'starting Signal Desktop' };
     if (!this.conn || !this.app?.ready) return { name: 'calls', state: 'waiting', note: 'Signal Desktop is loading' };
     if (!this.app.signedIn) return { name: 'calls', state: 'waiting', note: this.app.linkUrl ? 'link Signal Desktop: scan the code in the live view with Signal on your phone (Settings → Linked devices)' : 'Signal Desktop is linking' };
-    return { name: 'calls', state: 'ok', note: 'through Signal Desktop' };
+    return { name: 'calls', state: 'ok', note: this.frozen_ ? 'through Signal Desktop (frozen on standby)' : 'through Signal Desktop' };
   }
 
   details(): Record<string, string | number | boolean | null> {
     return {
-      'calls body': this.ready ? 'Signal Desktop, linked' : this.app?.signedIn ? 'Signal Desktop, hook away' : 'Signal Desktop, not linked',
+      'calls body': this.frozen_ ? 'Signal Desktop, frozen on standby' : this.ready ? 'Signal Desktop, linked' : this.app?.signedIn ? 'Signal Desktop, hook away' : 'Signal Desktop, not linked',
       ...(this.sandbox ? { 'calls display': displayName(this.sandbox.screen?.free) ?? 'starting' } : {}),
     };
   }

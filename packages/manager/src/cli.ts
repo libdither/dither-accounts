@@ -163,6 +163,22 @@ async function main() {
       console.log(`${id}: display ${value === 'default' ? "the manager's default" : value} (its extractor restarts to take it)`);
       return;
     }
+    case 'reclaim': {
+      const target = rest[0];
+      if (!target) die('reclaim <account> | --all');
+      if (!up) die(`the manager is not running at ${url}`);
+      const mb = (b: number) => `${(b / 1048576).toFixed(1)} MiB`;
+      if (target === '--all') {
+        const r = await call('POST', '/api/reclaim');
+        const ok = (r.accounts as any[]).filter((x) => x.ok);
+        for (const x of ok) console.log(`${x.accountId}  RAM ${mb(x.beforeRam)} -> ${mb(x.afterRam)}  (reclaimed ${mb(x.reclaimed)}, swap ${mb(x.afterSwap)})`);
+        console.log(`total reclaimed: ${mb(r.totalReclaimed)} across ${ok.length} accounts`);
+      } else {
+        const r = await call('POST', `/api/accounts/${encodeURIComponent(target)}/reclaim`);
+        console.log(`${target}: RAM ${mb(r.beforeRam)} -> ${mb(r.afterRam)} (reclaimed ${mb(r.reclaimed)}, swap ${mb(r.afterSwap)})`);
+      }
+      return;
+    }
     case 'import-dither-chat':
       return importDitherChat(up);
     case 'export-to-dither-chat':
@@ -230,7 +246,7 @@ async function main() {
       return cliproxy(up);
     default:
       die(
-        'usage: cli.ts accounts | apps | approve <request> | grant <app> <interface> <level> | set <account> <setting> on|off | import-dither-chat --hub-data <dir> (--accounts id,id | --all) [--dry-run] | forget <account> | add <kind> [key=value…] [--label L] [--sign-in-with <account>] | sign-in <account> --with <account> | export-to-dither-chat <account> --hub-data <dir> | set-password [--file <file>] | sessions | revoke-sessions | cliproxy (status | connect [keys.env] | add-claude <email> [--mail <account>] | relink|enable|disable|remove <account>)',
+        'usage: cli.ts accounts | apps | approve <request> | grant <app> <interface> <level> | set <account> <setting> on|off | display <account> <backend>|default | reclaim <account>|--all | import-dither-chat --hub-data <dir> (--accounts id,id | --all) [--dry-run] | forget <account> | add <kind> [key=value…] [--label L] [--sign-in-with <account>] | sign-in <account> --with <account> | export-to-dither-chat <account> --hub-data <dir> | set-password [--file <file>] | sessions | revoke-sessions | cliproxy (status | connect [keys.env] | add-claude <email> [--mail <account>] | relink|enable|disable|remove <account>)',
       );
   }
 }

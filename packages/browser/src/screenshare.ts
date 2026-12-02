@@ -30,6 +30,7 @@ import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, writeFileSync } 
 import { dirname, join } from 'node:path';
 import type { Subprocess } from 'bun';
 import { type BinSpec, cleanEnv, type Log, noHostSession, resolveBin } from './bins.ts';
+import { LazySocketProxy } from './lazy-socket.ts';
 import type { Screen, ScreenSpawn } from './screen.ts';
 
 export const SHARE_BINS = {
@@ -95,6 +96,9 @@ set-default-source microphone
 /** What a client of the audio server reads: no server of its own started for it, no shared memory. */
 export const AUDIO_CLIENT_CONF = 'autospawn = no\nenable-shm = no\n';
 
+/** Defense-in-depth ALSA config: route default PCM/ctl to null so Chromium never opens host `/dev/snd`. */
+export const ALSA_NULL_CONF = 'pcm.!default {\n  type null\n}\nctl.!default {\n  type null\n}\n';
+
 /** The bus: session policy, listening only on <dir>/bus, starting only the services in <dir>/services. */
 export function busConf(dir: string): string {
   return `<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -109,6 +113,7 @@ export class ScreenShare {
   readonly procNames = ['xdg-desktop-portal', 'xdg-desktop-portal-wlr', 'wireplumber', 'pipewire', 'pulseaudio', 'dbus-daemon'] as const;
   /** What this share started, so a capture that failed halfway can end its own (startOrBusOnly). */
   private procs: Subprocess[] = [];
+  private lazyAudio: LazySocketProxy | null = null;
   /** The portal and PipeWire run (start with capture), not only the bus. */
   capturing = false;
 
@@ -137,6 +142,7 @@ export class ScreenShare {
       PULSE_SERVER: `unix:${this.audioSocket}`,
       PULSE_CLIENTCONFIG: join(this.dir, 'pulse-client.conf'),
       PULSE_COOKIE: join(this.dir, 'pulse-cookie'),
+      ALSA_CONFIG_PATH: join(this.dir, 'asound.conf'),
     };
   }
 
@@ -166,7 +172,7 @@ export class ScreenShare {
     };
   }
 
-  private prepare(portalBin: string) {
+  private prepare(portalBin: string, pulseSocket: string) {
     const d = this.dir;
     rmSync(d, { recursive: true, force: true });
     for (const sub of ['', 'home', 'pulse', 'config/xdg-desktop-portal', 'config/xdg-desktop-portal-wlr', 'config/wireplumber/wireplumber.conf.d', 'data', 'state', 'cache', 'services', 'portals'])
@@ -174,8 +180,9 @@ export class ScreenShare {
     const st = lstatSync(d);
     if (!st.isDirectory() || st.uid !== process.getuid?.() || st.mode & 0o077) throw new Error(`the screen share's directory ${d} is not this user's own`);
     writeFileSync(join(d, 'bus.conf'), busConf(d));
-    writeFileSync(join(d, 'audio.pa'), audioScript(this.audioSocket));
+    writeFileSync(join(d, 'audio.pa'), audioScript(pulseSocket));
     writeFileSync(join(d, 'pulse-client.conf'), AUDIO_CLIENT_CONF);
+    writeFileSync(join(d, 'asound.conf'), ALSA_NULL_CONF);
     writeFileSync(join(d, 'config/xdg-desktop-portal/sway-portals.conf'), portalsConf());
     writeFileSync(join(d, 'config/xdg-desktop-portal/portals.conf'), portalsConf());
     writeFileSync(join(d, 'config/xdg-desktop-portal-wlr/config'), wlrConfig());
@@ -189,7 +196,7 @@ export class ScreenShare {
    * Up: the bus and the audio server, and with `capture` (on wayland) ready for a ScreenCast. With `capture: false` a
    * client that must not reach the machine's session but has nothing to share gets a bus with nothing on it.
    */
-  async start(o: { capture?: boolean } = {}) {
+  async start(o: { capture?: boolean; audioIdleMs?: number } = {}) {
     const capture = o.capture ?? true;
     const waylandSocket = this.o.waylandSocket;
     if (capture && !waylandSocket) throw new Error('screen sharing through the portal needs a Wayland compositor');
@@ -198,16 +205,31 @@ export class ScreenShare {
         .filter(([k]) => capture || (SESSION_BINS as readonly string[]).includes(k))
         .map(([k, spec]) => [k, this.o.bins?.[k as keyof typeof SHARE_BINS] ?? resolveBin(spec, this.o.log)]),
     ) as Record<keyof typeof SHARE_BINS, string>;
-    this.prepare(bins.portal ?? '');
+    const audioIdleMs = o.audioIdleMs ?? (process.env.DITHER_LAZY_AUDIO === '0' ? 0 : 60_000);
+    const realAudioSocket = audioIdleMs > 0 ? join(this.dir, 'pulse', 'real.sock') : this.audioSocket;
+    this.prepare(bins.portal ?? '', realAudioSocket);
     const d = this.dir;
     const bus = this.spawn('dbus-daemon', [bins.dbusDaemon, `--config-file=${join(d, 'bus.conf')}`, '--nofork', '--nopidfile', '--nosyslog'], join(d, 'bus.conf'));
     await this.waitForFile(join(d, 'bus'), bus, 5000, 'dbus-daemon');
-    const pa = this.spawn(
-      'pulseaudio',
-      [bins.pulseaudio, '-n', '--daemonize=no', '--system=no', '--use-pid-file=no', '--realtime=no', '--high-priority=no', '--exit-idle-time=-1', '--disallow-module-loading', '--disable-shm=yes', '--log-target=stderr', '--log-level=1', '-F', join(d, 'audio.pa')],
-      join(d, 'audio.pa'),
-    );
-    await this.waitForFile(this.audioSocket, pa, 8000, 'pulseaudio');
+    const paArgs = [bins.pulseaudio, '-n', '--daemonize=no', '--system=no', '--use-pid-file=no', '--realtime=no', '--high-priority=no', '--exit-idle-time=-1', '--disallow-module-loading', '--disable-shm=yes', '--log-target=stderr', '--log-level=1', '-F', join(d, 'audio.pa')];
+    if (audioIdleMs > 0) {
+      this.lazyAudio = new LazySocketProxy({
+        name: 'pulseaudio',
+        publicSocket: this.audioSocket,
+        internalSocket: realAudioSocket,
+        idleMs: audioIdleMs,
+        log: this.o.log,
+        start: async (sock) => {
+          const pa = this.spawn('pulseaudio', paArgs, join(d, 'audio.pa'));
+          await this.waitForFile(sock, pa, 8000, 'pulseaudio');
+          return pa;
+        },
+      });
+      this.lazyAudio.start();
+    } else {
+      const pa = this.spawn('pulseaudio', paArgs, join(d, 'audio.pa'));
+      await this.waitForFile(this.audioSocket, pa, 8000, 'pulseaudio');
+    }
     if (!capture || !waylandSocket) return;
     const wlrPortal = join(dirname(dirname(bins.portalWlr)), 'share/xdg-desktop-portal/portals/wlr.portal');
     if (!existsSync(wlrPortal)) throw new Error(`no wlr.portal beside ${bins.portalWlr}`);
@@ -242,6 +264,8 @@ export class ScreenShare {
 
   /** End what this share started (its owner's list keeps them too, and stops what is left at the end). */
   private async endOwn() {
+    await this.lazyAudio?.stop();
+    this.lazyAudio = null;
     const procs = this.procs.splice(0);
     for (const p of procs) {
       try {
@@ -288,8 +312,15 @@ export class ScreenShare {
     }
   }
 
+  /** Stop the lazy audio proxy (before process teardown so nothing respawns). */
+  async stopProxy() {
+    await this.lazyAudio?.stop();
+    this.lazyAudio = null;
+  }
+
   /** Its files gone; the processes are its owner's to stop (procNames), as the screen's are. */
   async stop() {
+    await this.stopProxy();
     rmSync(this.dir, { recursive: true, force: true });
   }
 }

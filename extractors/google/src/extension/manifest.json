@@ -5,7 +5,16 @@
   "description": "Lets a local extractor call Google Calendar and Gmail as their signed-in pages do. Personal use.",
   "minimum_chrome_version": "111",
   "background": { "service_worker": "sw.js" },
-  "permissions": ["tabs", "alarms"],
+  "permissions": ["tabs", "alarms", "declarativeNetRequest"],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "sidebar_frames",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
   "host_permissions": ["https://calendar.google.com/*", "https://mail.google.com/*", "https://accounts.google.com/*"],
   "content_scripts": [
     {

@@ -86,9 +86,11 @@ it('the live view speaks RFB on its own socket (0600, in the 0700 sandbox direct
   expect(lstatSync(sb.vncSocket).mode & 0o777).toBe(0o600);
   expect(statSync(dir).mode & 0o777).toBe(0o700);
   expect(await rfbBanner(sb.vncSocket)).toMatch(/^RFB 003\.00\d\n/);
+  const vncTargets = [sb.vncSocket, ...(sb.screen?.runtimeDir ? [join(sb.screen.runtimeDir, 'x11vnc.sock')] : [])];
   const pids = x11vncs(readdirSync('/proc').filter((p) => /^\d+$/.test(p)).map(Number)).filter((p) => {
     try {
-      return readFileSync(`/proc/${p}/cmdline`, 'utf8').split('\0').includes(sb.vncSocket);
+      const args = readFileSync(`/proc/${p}/cmdline`, 'utf8').split('\0');
+      return vncTargets.some((t) => args.includes(t));
     } catch {
       return false;
     }

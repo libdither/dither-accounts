@@ -322,8 +322,8 @@ export class AppSandbox {
     const cmd = [...scope, ...this.wrap(), ...this.bwrapArgs(), '--', ...this.appCommand()];
     const scopeEnv: Record<string, string | undefined> | undefined = scope.length
       ? {
-          ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
-          ...(process.env.DBUS_SESSION_BUS_ADDRESS ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {}),
+          XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+          DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
         }
       : undefined;
     this.appState = 'starting';

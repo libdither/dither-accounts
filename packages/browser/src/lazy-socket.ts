@@ -32,8 +32,41 @@ export interface LazySocketProxyOptions {
 
 interface ClientState {
   upstream: Socket<unknown> | null;
-  queue: Uint8Array[];
+  toUpstream: Uint8Array[];
+  toClient: Uint8Array[];
   closed: boolean;
+}
+
+/**
+ * Write `chunk` to a non-blocking Bun socket, queuing any unwritten tail in `queue` and pausing `reader` until `drain`
+ * flushes it. Bun's `socket.write()` does not buffer short writes on its own, so dropping the tail corrupts framed
+ * protocols like RFB on multi-megabyte framebuffer updates.
+ */
+function writeOrQueue(dst: Socket<any>, queue: Uint8Array[], reader: Socket<any> | null, chunk: Uint8Array) {
+  if (chunk.length === 0) return;
+  if (queue.length > 0) {
+    queue.push(chunk);
+    reader?.pause();
+    return;
+  }
+  const n = dst.write(chunk);
+  if (n < chunk.length) {
+    queue.push(chunk.subarray(n));
+    reader?.pause();
+  }
+}
+
+function flushQueue(dst: Socket<any>, queue: Uint8Array[], reader: Socket<any> | null) {
+  while (queue.length > 0) {
+    const head = queue[0]!;
+    const n = dst.write(head);
+    if (n < head.length) {
+      queue[0] = head.subarray(n);
+      return;
+    }
+    queue.shift();
+  }
+  reader?.resume();
 }
 
 export class LazySocketProxy {
@@ -71,22 +104,20 @@ export class LazySocketProxy {
       unix: this.o.publicSocket,
       socket: {
         open(client) {
-          client.data = { upstream: null, queue: [], closed: false };
+          client.data = { upstream: null, toUpstream: [], toClient: [], closed: false };
           self.onClientOpen(client);
         },
         data(client, buf) {
           const st = client.data;
           if (!st || st.closed) return;
           const bytes = new Uint8Array(buf);
-          if (st.upstream) {
-            const written = st.upstream.write(bytes);
-            if (written < bytes.length) client.pause();
-          } else {
-            st.queue.push(bytes);
-          }
+          if (st.upstream) writeOrQueue(st.upstream, st.toUpstream, client, bytes);
+          else st.toUpstream.push(bytes);
         },
         drain(client) {
-          client.data?.upstream?.resume();
+          const st = client.data;
+          if (!st || st.closed) return;
+          flushQueue(client, st.toClient, st.upstream);
         },
         close(client) {
           self.onClientClose(client);
@@ -121,7 +152,8 @@ export class LazySocketProxy {
     const st = client.data;
     if (st && !st.closed) {
       st.closed = true;
-      st.queue = [];
+      st.toUpstream = [];
+      st.toClient = [];
       try {
         st.upstream?.end();
       } catch {}
@@ -161,17 +193,17 @@ export class LazySocketProxy {
               return;
             }
             st.upstream = up;
-            for (const chunk of st.queue) up.write(chunk);
-            st.queue = [];
+            flushQueue(up, st.toUpstream, client);
           },
           data(up, data) {
-            if (client.data.closed) return;
-            const bytes = new Uint8Array(data);
-            const written = client.write(bytes);
-            if (written < bytes.length) up.pause();
+            const st = client.data;
+            if (st.closed) return;
+            writeOrQueue(client, st.toClient, up, new Uint8Array(data));
           },
-          drain() {
-            if (!client.data.closed) client.resume();
+          drain(up) {
+            const st = client.data;
+            if (st.closed) return;
+            flushQueue(up, st.toUpstream, client);
           },
           close() {
             if (!client.data.closed) client.end();

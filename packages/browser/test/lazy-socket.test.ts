@@ -129,6 +129,87 @@ describe('LazySocketProxy', () => {
     expect(starts).toBe(2);
     expect(proxy.backendRunning).toBe(true);
   });
+
+  test('preserves every byte on multi-megabyte bursts that trigger Unix socket short writes', async () => {
+    const dir = tempDir();
+    const pub = join(dir, 'big-pub.sock');
+    const internal = join(dir, 'big-int.sock');
+    // 4 MiB payload (same order as a 1280x800 raw VNC framebuffer update).
+    const payload = Buffer.alloc(4 * 1024 * 1024);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + 7) & 0xff;
+
+    const proxy = new LazySocketProxy({
+      name: 'big-echo',
+      publicSocket: pub,
+      internalSocket: internal,
+      idleMs: 200,
+      log: () => {},
+      start: async (sock) => {
+        // Server writes the whole 4 MiB payload back as soon as a client connects.
+        const code = `
+          import { rmSync } from 'node:fs';
+          const sock = process.argv[1];
+          rmSync(sock, { force: true });
+          const payload = Buffer.alloc(4 * 1024 * 1024);
+          for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + 7) & 0xff;
+          const s = Bun.listen({
+            unix: sock,
+            socket: {
+              open(c) {
+                let off = 0;
+                const push = () => {
+                  while (off < payload.length) {
+                    const n = c.write(payload.subarray(off));
+                    if (n === 0) return;
+                    off += n;
+                  }
+                };
+                (c as any)._push = push;
+                push();
+              },
+              drain(c) { (c as any)._push?.(); },
+            },
+          });
+          process.on('SIGTERM', () => { s.stop(true); process.exit(0); });
+        `;
+        const p = Bun.spawn([process.execPath, '-e', code, sock], { stdout: 'ignore', stderr: 'ignore' });
+        await waitFile(sock);
+        return p;
+      },
+    });
+    cleanups.push(() => proxy.stop());
+    proxy.start();
+
+    const received = await new Promise<Buffer>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const timer = setTimeout(() => reject(new Error(`only got ${total} of ${payload.length} bytes`)), 5000);
+      void Bun.connect({
+        unix: pub,
+        socket: {
+          data(s, d) {
+            const b = Buffer.from(d);
+            chunks.push(b);
+            total += b.length;
+            if (total >= payload.length) {
+              clearTimeout(timer);
+              s.end();
+              resolve(Buffer.concat(chunks, total));
+            }
+          },
+          error(_s, e) {
+            clearTimeout(timer);
+            reject(e);
+          },
+        },
+      }).catch((e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
+    });
+    expect(received.length).toBe(payload.length);
+    expect(Buffer.compare(received, payload)).toBe(0);
+  });
 });
 
 const hasSystemdScope =

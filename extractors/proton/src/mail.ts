@@ -171,6 +171,8 @@ const headerValue = (v: string | null) => (v ? v.replace(/[\u0000-\u001f\u007f\s
 /** List-Id, List-Unsubscribe, Precedence, Auto-Submitted from ParsedHeaders; null when none is there. */
 export function bulkOf(h: Headers | undefined): MailBulk | null {
   const b: MailBulk = { listId: headerValue(header(h, 'List-Id')), unsubscribe: headerValue(header(h, 'List-Unsubscribe')), precedence: headerValue(header(h, 'Precedence')), autoSubmitted: headerValue(header(h, 'Auto-Submitted')) };
+  const post = headerValue(header(h, 'List-Unsubscribe-Post'));
+  if (post) b.unsubscribePost = post;
   return b.listId || b.unsubscribe || b.precedence || b.autoSubmitted ? b : null;
 }
 /**

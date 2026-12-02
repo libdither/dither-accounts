@@ -368,12 +368,12 @@ describe('against the fake Proton', () => {
       subject: 'The weekly',
       text: 'this week',
       labelIds: ['6'],
-      headers: { 'In-Reply-To': '<w24@weekly.example>', References: refs.join(' '), 'List-Id': ' "The Weekly"\r\n <weekly.list.example> ', 'List-Unsubscribe': ['<https://list.example/u/1>', '<mailto:leave@list.example>'], Precedence: 'bulk' },
+      headers: { 'In-Reply-To': '<w24@weekly.example>', References: refs.join(' '), 'List-Id': ' "The Weekly"\r\n <weekly.list.example> ', 'List-Unsubscribe': ['<https://list.example/u/1>', '<mailto:leave@list.example>'], 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click', Precedence: 'bulk' },
     });
     const m = await mail.get(id);
     expect([m.inReplyTo, m.references]).toEqual(['<w24@weekly.example>', refs]);
     // The first List-Unsubscribe of two; folding and spaces made one space.
-    expect(m.bulk).toEqual({ listId: '"The Weekly" <weekly.list.example>', unsubscribe: '<https://list.example/u/1>', precedence: 'bulk', autoSubmitted: null });
+    expect(m.bulk).toEqual({ listId: '"The Weekly" <weekly.list.example>', unsubscribe: '<https://list.example/u/1>', precedence: 'bulk', autoSubmitted: null, unsubscribePost: 'List-Unsubscribe=One-Click' });
     const listed = (await mail.list({ mailboxId: '6', limit: 5 })).messages.find((x) => x.id === id)!;
     expect(listed).toMatchObject({ inReplyTo: null, references: [] });
     expect(listed.bulk).toBeUndefined();

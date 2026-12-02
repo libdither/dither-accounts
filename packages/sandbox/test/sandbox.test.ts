@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pickFreeDisplay } from '@dither-accounts/browser';
+import { cgroupWritable, freezeCgroup, pickFreeDisplay, reclaimCgroup, thawCgroup } from '@dither-accounts/browser';
 import { mergeMimeapps } from '../src/sandbox.ts';
 import { AppSandbox, type SandboxEvent } from '../src/sandbox.ts';
 import { BINS, resolveBin } from '../src/bins.ts';
@@ -154,3 +154,55 @@ test('mimeapps.list keeps what the app wrote and points links at the shim', () =
   mergeMimeapps(q, ['x-scheme-handler/http'], 'dither-open.desktop');
   expect(readFileSync(q, 'utf8')).toBe('[Default Applications]\nx-scheme-handler/http=dither-open.desktop\n');
 });
+
+const hasSystemdScope =
+  ok &&
+  Bun.spawnSync(['systemd-run', '--user', '--scope', '--quiet', '--collect', 'true'], { stdout: 'ignore', stderr: 'ignore', timeout: 5000 }).exitCode === 0;
+
+(hasSystemdScope ? test : test.skip)(
+  'appScope runs the app inside its own delegated systemd user scope without leaking host session env, and supports freeze + reclaim',
+  async () => {
+    const sdir = mkdtempSync(join(root, 'scoped-'));
+    const scoped = new AppSandbox({
+      dir: sdir,
+      display: await pickFreeDisplay(),
+      width: 640,
+      height: 480,
+      command: ['/bin/sh', '-c', 'echo "ready" > "$HOME/scoped.txt"; sleep 60'],
+      network: 'host',
+      appScope: true,
+      log: () => {},
+      onEvent: () => {},
+    });
+    try {
+      await scoped.start();
+      expect(await until(() => existsSync(join(scoped.home, 'scoped.txt')) && scoped.appCgroup() !== null, 15_000)).toBe(true);
+      const cg = scoped.appCgroup()!;
+      expect(cg).toContain('dither-sandbox-');
+      // Verify systemd-run replaced the host session env via -E before execing bwrap.
+      const procs = (JSON.parse(readFileSync(join(sdir, 'sandbox.json'), 'utf8')) as { procs: { name: string; pid: number }[] }).procs;
+      const appPid = procs.find((p) => p.name === 'app')!.pid;
+      const appEnv = Object.fromEntries(
+        readFileSync(`/proc/${appPid}/environ`, 'utf8')
+          .split('\0')
+          .filter(Boolean)
+          .map((e) => {
+            const i = e.indexOf('=');
+            return [e.slice(0, i), e.slice(i + 1)];
+          }),
+      );
+      if (process.env.XDG_RUNTIME_DIR) expect(appEnv.XDG_RUNTIME_DIR).not.toBe(process.env.XDG_RUNTIME_DIR);
+      if (process.env.DBUS_SESSION_BUS_ADDRESS) expect(appEnv.DBUS_SESSION_BUS_ADDRESS).not.toBe(process.env.DBUS_SESSION_BUS_ADDRESS);
+      expect(appEnv.DBUS_SESSION_BUS_ADDRESS).toContain('no-bus');
+      if (cgroupWritable(cg)) {
+        await freezeCgroup(cg);
+        const rec = reclaimCgroup(cg);
+        expect(rec.afterRam).toBeLessThanOrEqual(rec.beforeRam);
+        await thawCgroup(cg);
+      }
+    } finally {
+      await scoped.stop();
+    }
+  },
+  30_000,
+);

@@ -72,6 +72,8 @@ function trap(name: string, path: string) {
   );
 }
 
+const savedEnv: Record<string, string | undefined> = {};
+
 beforeAll(() => {
   if (!base) return;
   mkdirSync(host, { mode: 0o700 });
@@ -85,11 +87,16 @@ beforeAll(() => {
   trap('PIPEWIRE_REMOTE', join(host, 'pipewire-remote'));
   hostEntries = readdirSync(host).sort();
   // Every process started from here on gets these as the machine's session (the manager's own environment).
+  for (const k of Object.keys(HOST_ENV)) savedEnv[k] = process.env[k];
   Object.assign(process.env, HOST_ENV);
 });
 
 afterAll(() => {
   for (const t of traps) t.stop();
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
 });
 
 /**

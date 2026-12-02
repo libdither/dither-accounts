@@ -130,13 +130,19 @@ needed all the time stays open:
   sends, suggestions and the canary all go through it. It also says, while Calendar's tab is closed, whether Google is
   still signed in.
 - **Calendar's tab: while Calendar is used.** It is only for `google.calendar` calls (and their key probe). Once no
-  Calendar call has started or ended for `calendarIdleSeconds` (600) and its page has been up that long, it is closed
+  Calendar call has started or ended for `calendarIdleSeconds` (600) and its page has been up that long (measured from
+  when the tab first hooked up, not reset by the 250 s MV3 port rotation), it is closed
   (the worker's `tab.close`), if: Google is signed in and a key known (no sign-in or probe under way), no call or
   reload is under way, and Gmail's page is up, signed in, in a tab of its own. The status stays `online`: `signed in`
   is then Gmail's page's word (`details.calendarTabClosed` true, the `extension` layer "attached, in the Gmail page",
   the `Calendar API` layer ok, its note saying the tab is closed). The next Calendar call opens it again, in front (the
   start page, as before), and waits up to 20 s within its own time for its hook and sign-in; calls that come
   meanwhile wait for the same reopening. An app that syncs every few minutes (dither-calendar: every 2) keeps it open.
+- **Unused sidebar iframes blocked.** The extension includes a `declarativeNetRequest` static ruleset (`rules.json`)
+  blocking `sub_frame` loads initiated by `mail.google.com` or `calendar.google.com` to `chat.google.com`,
+  `hangouts.google.com`, `tasks.google.com`, `keep.google.com`, `ogs.google.com`, and `companion.google.com`. This
+  prevents Chromium from spawning extra site-isolated renderers for sidebar widgets the extractor never uses, while
+  leaving sign-in (`accounts.google.com`), API fetches, and top-level navigations untouched.
 - Never closed: the browser's last tab (closing it would end the browser), so with `mail: false` Calendar's tab is
   always open. Signed out while it is closed (Gmail's page says so), or Gmail's tab gone, it opens again, so the
   sign-in in the live view goes on on Calendar's page as before. A Calendar page opened in the live view counts as

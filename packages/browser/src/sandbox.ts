@@ -263,12 +263,17 @@ export class Sandbox {
 
   private async stopNow() {
     this.stopped = true;
-    // The screen first hears it is stopping, so it starts nothing again as its processes end (screen.ts KeptServer).
+    // The screen and share first hear they are stopping, so neither starts anything again as its processes end.
     // Whatever goes wrong there, the processes below are still ended.
     try {
       await this.screen_?.stop();
     } catch (e) {
       this.opts.log('warn', `stopping the screen: ${(e as Error).message}`);
+    }
+    try {
+      await this.share?.stopProxy();
+    } catch (e) {
+      this.opts.log('warn', `stopping the screen share proxy: ${(e as Error).message}`);
     }
     // Browser and vnc first, display last.
     for (const name of ['chromium', ...(this.share?.procNames ?? []), ...(this.screen_?.procNames ?? [])]) {

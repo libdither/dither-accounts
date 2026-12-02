@@ -49,6 +49,7 @@ export class DesktopCalls {
     const conversation = this.calls.get(call);
     if (conversation === undefined) return;
     this.calls.delete(call);
+    if (this.calls.size === 0) this.o.host.setCallActive?.(false);
     this.o.left?.(conversation, Date.now());
   }
 
@@ -86,6 +87,7 @@ export class DesktopCalls {
 
   async command(cmd: P.AdapterCommand): Promise<unknown> {
     if (!this.o.host.ready) throw new Error('Calls on this Signal account are not set up: turn on its calls setting and link Signal Desktop');
+    await this.o.host.wake?.('call');
     if (cmd.t === 'declineCall') {
       await this.o.host.request('decline', { target: this.targetOf(cmd.conversation) });
       return {};
@@ -96,6 +98,7 @@ export class DesktopCalls {
         if (cmd.mode !== 'bridge') throw new Error('Signal calls go through bridge mode');
         const target = this.targetOf(cmd.conversation);
         this.calls.set(cmd.call, cmd.conversation);
+        this.o.host.setCallActive?.(true);
         try {
           await this.o.host.request('join', { call: cmd.call, target, ring: !!cmd.ring, muted: !!cmd.muted, deafened: !!cmd.deafened }, 40_000);
         } catch (e) {

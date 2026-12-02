@@ -25,11 +25,19 @@ class StubDesktop implements CallsHost {
   app: DesktopApp | null = null;
   hookIn = false;
   asked: { op: string; body: Record<string, unknown> }[] = [];
+  wakes: string[] = [];
+  callActiveLog: boolean[] = [];
   started = 0;
   stopped = 0;
   constructor(public o: DesktopOptions) {}
   get ready() {
     return this.hookIn && !!this.app?.signedIn;
+  }
+  async wake(why = 'call') {
+    this.wakes.push(why);
+  }
+  setCallActive(active: boolean) {
+    this.callActiveLog.push(active);
   }
   async start() {
     this.started++;
@@ -357,5 +365,34 @@ describe('a calls-only account (the call lab): Signal Desktop alone, no signal-c
     const mark = events.length;
     adapter.onHubConnect();
     expect(events.slice(mark).filter((e) => e.t === 'conversation').length).toBe(1);
+  });
+
+  test('calls wake Desktop before requests, track callActive, and incoming 1:1 rings pre-thaw Desktop', async () => {
+    const w2 = await world({ calls: true });
+    try {
+      w2.desk!.set({ ready: true, signedIn: true, aci: SELF }, true);
+      w2.desk!.wakes = [];
+      w2.desk!.callActiveLog = [];
+
+      // Incoming 1:1 call offer from signal-cli pre-thaws Signal Desktop immediately.
+      w2.adapter.received({
+        envelope: {
+          sourceUuid: ALICE,
+          timestamp: Date.now(),
+          callMessage: { offerMessage: { id: 999001, type: 'AUDIO_CALL' } },
+        },
+      });
+      expect(w2.desk!.wakes).toContain('incoming call');
+
+      // Outgoing/answer join wakes Desktop and marks callActive true until leave.
+      await cmd(w2, { t: 'call', call: 'c-wake', op: 'join', conversation: `dm:${SELF}:${ALICE}`, mode: 'bridge' });
+      expect(w2.desk!.wakes).toContain('call');
+      expect(w2.desk!.callActiveLog).toContain(true);
+
+      await cmd(w2, { t: 'call', call: 'c-wake', op: 'leave', conversation: `dm:${SELF}:${ALICE}` });
+      expect(w2.desk!.callActiveLog.at(-1)).toBe(false);
+    } finally {
+      await done(w2);
+    }
   });
 });

@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { DISPLAY_BINS, type Log, noHostSession, resolveBin, run, tryBin, withoutDisplays } from './bins.ts';
 import { BACKENDS, type DisplayBackend, displayIsOurs, type FreeDisplay, type WaylandBackend, type WaylandDisplay, type XBackend, type XDisplay } from './display.ts';
 import { KeptServer, prepareVncSocket, vncSocketPath, waitForRfbBanner, waitForVncSocket, x11vncArgs, xvncArgs, type XvncBackend } from './vnc.ts';
+import { LazySocketProxy } from './lazy-socket.ts';
 import { privateDir, renderNode, SESSION_LONGEST, socketPlace, WaylandScreen } from './wayland.ts';
 import { gpuFlags } from './flags.ts';
 import { closeWindow } from './x11.ts';
@@ -82,6 +83,10 @@ export interface ScreenOptions {
   log: Log;
   /** The live view's server went down or came back (health()). */
   onHealth?: (h: ScreenHealth) => void;
+  /** Live view viewer presence changed (`true` when a viewer connects, `false` when the last viewer disconnects). */
+  onViewerChange?: (active: boolean) => void;
+  /** x11: how long after the last live view client leaves before stopping x11vnc (default 30 s; 0 disables lazy mode). */
+  vncIdleMs?: number;
 }
 
 /** Real input and pictures, the same on both backends (the `browser` interface's: docs/browser.md). */
@@ -194,6 +199,7 @@ class XScreen implements Screen {
   private xdotool: string | null = null;
   private importBin: string | null = null;
   private vnc: KeptServer | null = null;
+  private lazyVnc: LazySocketProxy | null = null;
   /** An Xvnc's process, and why it is gone once it is (health()). */
   private xvnc: Subprocess | null = null;
   private xvncGone: string | null = null;
@@ -233,6 +239,7 @@ class XScreen implements Screen {
 
   health(): ScreenHealth {
     if (this.xvncGone) return { ok: false, note: this.xvncGone };
+    if (this.lazyVnc) return this.lazyVnc.health();
     return this.vnc?.health() ?? { ok: true };
   }
 
@@ -242,7 +249,7 @@ class XScreen implements Screen {
     return this.server.start(this);
   }
 
-  /** Xvfb, then x11vnc beside it (X_SERVERS: x11). */
+  /** Xvfb, then x11vnc beside it — lazily on first live view connection by default (X_SERVERS: x11). */
   async startXvfb() {
     const d = `:${this.display}`;
     const xvfbBin = resolveBin(DISPLAY_BINS.xvfb, this.o.log);
@@ -253,7 +260,29 @@ class XScreen implements Screen {
     const xvfb = this.o.spawn('Xvfb', args, { match: d });
     await this.waitForDisplay(xvfb, 8000);
     // The live view: on the account's own Unix socket and no TCP port, no password (the manager carries it, behind its
-    // login). -forever so it survives viewers leaving; -shared for several viewers. Started again if it dies.
+    // login). By default x11vnc spawns lazily when a viewer connects (~60 ms) and exits after `vncIdleMs` (30 s) with
+    // no viewers, saving RAM and SysV SHM segments across idle sandboxes. Set DITHER_LAZY_VNC=0 or vncIdleMs=0 for
+    // the always-on KeptServer.
+    const idleMs = this.o.vncIdleMs ?? (process.env.DITHER_LAZY_VNC === '0' ? 0 : 30_000);
+    if (idleMs > 0) {
+      const internalSocket = join(this.runtimeDir, 'x11vnc.sock');
+      this.lazyVnc = new LazySocketProxy({
+        name: 'x11vnc',
+        publicSocket: this.vncSocket,
+        internalSocket,
+        idleMs,
+        log: this.o.log,
+        onClients: this.o.onViewerChange,
+        onHealth: this.o.onHealth,
+        start: async (sock) => {
+          const vnc = this.o.spawn('x11vnc', x11vncArgs(x11vncBin, d, sock), { match: `-unixsock ${sock}`, env: { DISPLAY: d } });
+          await waitForVncSocket(sock, vnc, 10_000, 'x11vnc');
+          return vnc;
+        },
+      });
+      this.lazyVnc.start();
+      return;
+    }
     this.vnc = new KeptServer({
       name: 'x11vnc',
       start: async () => {
@@ -419,6 +448,8 @@ class XScreen implements Screen {
   }
 
   async stop() {
+    await this.lazyVnc?.stop();
+    this.lazyVnc = null;
     this.vnc?.stop();
     this.xvnc = null;
   }

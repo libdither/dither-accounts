@@ -165,7 +165,7 @@ it(
     await until(() => evs().filter((e) => e.t === 'hello').at(-1)?.capabilities.includes('reveal'), 15_000, 'the reveal capability');
     expect(statusOf()?.details?.['hook.ls.reveal']).not.toBe('missing');
     const asked = fake.fake.calls.length;
-    expect(await call('reveal', { conversation: MS.group })).toEqual({ confirm: 'Messenger marks the chat read, and tells them you have seen their messages, once it is open in its app.' });
+    expect(await call('reveal', { conversation: MS.group })).toEqual({ confirm: 'Messenger marks the chat read, and tells them you have seen their messages, once it is open in its app, and goes on doing so for each new message while it stays open there.' });
     expect(fake.fake.calls.length).toBe(asked);
     // The hook answers once the page is on that chat: its link in the chat list was there and took the click.
     expect(await call('reveal', { conversation: MS.group, confirm: true })).toEqual({});

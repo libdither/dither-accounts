@@ -17,8 +17,8 @@ function page(can = true) {
 describe('showing a chat in the client', () => {
   test('the first time nothing is done: the owner is asked, in a sentence that names the site', async () => {
     const p = page();
-    expect(await reveal('Messenger', cmd(CHAT), p)).toEqual({ confirm: 'Messenger marks the chat read, and tells them you have seen their messages, once it is open in its app.' });
-    expect(await reveal('Instagram', cmd(CHAT), p)).toEqual({ confirm: 'Instagram marks the chat read, and tells them you have seen their messages, once it is open in its app.' });
+    expect(await reveal('Messenger', cmd(CHAT), p)).toEqual({ confirm: 'Messenger marks the chat read, and tells them you have seen their messages, once it is open in its app, and goes on doing so for each new message while it stays open there.' });
+    expect(await reveal('Instagram', cmd(CHAT), p)).toEqual({ confirm: 'Instagram marks the chat read, and tells them you have seen their messages, once it is open in its app, and goes on doing so for each new message while it stays open there.' });
     // Anything but a plain yes is still the question.
     expect(await reveal('Messenger', cmd(CHAT, { confirm: false as never }), p)).toEqual({ confirm: revealAsk('Messenger') });
     expect(await reveal('Messenger', cmd(CHAT, { confirm: 'yes' as never }), p)).toEqual({ confirm: revealAsk('Messenger') });

@@ -500,16 +500,19 @@
           e.sub && e.sub.cancel();
         } catch (err) {}
         dms.delete(id);
-        // Someone in the live view closed what reveal had put there (the hook's own closing forgets it first): it is
-        // no longer ours, and if they open it again its read marks are theirs.
-        if (shown === id) {
-          shown = null;
-          if (openedByUs === id) openedByUs = null;
-          quiet.delete(id);
-          pendingQuiet.delete(id);
-        }
         post({ t: 'closed', conv: id });
       }
+    }
+    // Someone in the live view closed what reveal had put there, or went elsewhere (the hook's own closing forgets it
+    // first): it is no longer ours, and if they open it again its read marks are theirs. Only once the page has left
+    // its address too: a component missing while the page is still on the conversation is the UI drawing it anew, or
+    // a scan that did not reach it, and what it marks read when it is found again is still held.
+    if (shown && !dms.has(shown) && !atConversation(shown)) {
+      const id = shown;
+      shown = null;
+      if (openedByUs === id) openedByUs = null;
+      quiet.delete(id);
+      pendingQuiet.delete(id);
     }
     pageCheck();
   }
@@ -1399,6 +1402,14 @@
   }
   /** A conversation's address as the client's toConversation makes it; a message request's is under /requests. */
   const convPath = (conv) => `${chatBase()}${isRequest(conv) ? '/requests' : ''}/${encodeURIComponent(pathId(conv))}`;
+  /** Whether the page is at this conversation's address. */
+  function atConversation(conv) {
+    try {
+      return location.pathname.replace(/\/+$/, '') === convPath(conv);
+    } catch (e) {
+      return false;
+    }
+  }
   async function closeConversation(conv) {
     const e = dms.get(conv);
     if (openedByUs === conv) openedByUs = null;
@@ -1769,8 +1780,10 @@
    * A conversation opened in the client's own window for whoever looks at the live view, and left open. It is opened
    * as reading opens one: quietly, so the read marks the UI makes for what is on screen are held for as long as it is
    * ours (`held` says whether they are). No timer closes it; like any conversation of ours it is closed when a later
-   * command needs another one open, since the UI has one. A conversation someone opened by hand in the live view is
-   * left as it is: what it marks read is their own.
+   * command needs another one open, since the UI has one (the Requests page opened by its address closes it as well).
+   * A conversation someone opened by hand in the live view is left as it is: what it marks read is their own. One
+   * they close, or leave for another address, is theirs from then on (scan); one the UI only draws anew at the same
+   * address stays ours and held.
    */
   async function cmdReveal(cmd) {
     const conv = String(cmd.conv || '');

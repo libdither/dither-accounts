@@ -877,7 +877,8 @@
   // does when a chat is opened, which on both sites includes marking it read (Messenger's `markRead` here is opening
   // the chat; Instagram's thread view commits its mark-read mutation), and nothing in the hook holds that back: the
   // extractor asks the owner before it sends this command. Nothing closes the chat again; the next chat the composer
-  // has to open replaces it. Neither client is taken to one message from here.
+  // has to open replaces it, and until then the client marks read what arrives in it, as an open chat does (the
+  // question says that too). Neither client is taken to one message from here.
   /** Whether the page has chat links to click at all: what `reveal` needs (probe: `<backend>.reveal`). */
   function chatLinks() {
     try {
@@ -891,8 +892,9 @@
     if (mode === 'ls') return LS.native.has(thread) ? [thread] : null;
     const rec = threadRec(thread);
     if (!rec) return null;
+    // The page's own record: it goes into a selector and a pattern below, so only a number is taken from it.
     const ig = idOf(field(rec, 'thread_id'));
-    return ig && ig !== thread ? [thread, ig] : [thread];
+    return ig && ig !== thread && /^\d{1,40}$/.test(ig) ? [thread, ig] : [thread];
   }
   async function reveal(cmd) {
     const thread = String(cmd.thread || '');

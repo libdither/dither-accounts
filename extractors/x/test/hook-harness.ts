@@ -177,7 +177,7 @@ export async function harness() {
   // ------------------------------------------------------------ the chat, as the embed draws it
   const pathId = (id: string) => id.replaceAll(':', '-');
   type Pane = { conv: string; container: any; dm: any; sub: { cancel(): void }; reported: string };
-  type Surface = { graph: any; list: any; pane: Pane | null; requests: any; route(): void; unmount(): void };
+  type Surface = { graph: any; list: any; pane: Pane | null; requests: any; route(): void; unmount(): void; dropPane(): void };
   let surface: Surface | null = null;
   const go = (path: string, replace?: boolean) => {
     hist[replace ? 'replaceState' : 'pushState'](hist.state, '', path);
@@ -188,7 +188,7 @@ export async function harness() {
     const graph = new core.WebDmObjectGraph(SELF.id);
     const root: { current: Fiber } = { current: fiber(HOST_ROOT, null) };
     let gone = false;
-    const s: Surface = { graph, list: null, pane: null, requests: null, route, unmount };
+    const s: Surface = { graph, list: null, pane: null, requests: null, route, unmount, dropPane };
     s.list = graph.conversationListComponent({ onConversationClicked: (cid: { id: string }) => go(`/i/chat/${pathId(cid.id)}`), onLocalKeysMissing() {} }, { cancel() {} }, false);
     const listSub = s.list.state.subscribe(() => render());
 
@@ -237,6 +237,11 @@ export async function harness() {
         p.reported = last;
         p.dm.onEvent(new core.DmEvent.VisibleReadableItemsChanged(true, core.KtList.fromJsArray(seqs)));
       }
+    }
+    /** The open conversation's component thrown away and the tree committed without it; `route` makes a new one. */
+    function dropPane() {
+      closePane();
+      render();
     }
     function unmount() {
       closePane();
@@ -329,6 +334,11 @@ export async function harness() {
     back() {
       surface!.pane!.dm.onEvent(core.DmEvent.BackButtonClicked);
     },
+    /**
+     * The UI draws the open conversation anew without the address changing, as React does when a parent remounts:
+     * `drop` commits the tree without its component, `again` makes a new one for the same address.
+     */
+    redraw: { drop: () => surface!.dropPane(), again: () => surface!.route() },
     /** Someone in the live view goes to another address of X's. */
     go,
   };

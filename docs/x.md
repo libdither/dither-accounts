@@ -250,8 +250,11 @@ What each kind of conversation comes to is decided in `src/reveal.ts`; the hook'
 
 - **A DM conversation** (a group, a request's conversation) is opened as reading opens one, quietly, and marked as
   shown: the close that every conversation the hook opens gets a few seconds later is not set for it. It stays until
-  the hook has to open another conversation (the UI holds one) or you close it in
-  the live view; closed by hand, it is no longer held, and opening it yourself marks it read as ever. One you already
+  the hook has to open another conversation (the UI holds one: a message arriving in another conversation is read by
+  opening that one, so on a busy account the shown one can be gone within seconds), the hook opens the Requests page
+  by its address, or you close it in the live view or go elsewhere; closed by hand, it is no longer held, and opening
+  it yourself marks it read as ever. When X's UI only draws it anew at the same address it is still the one shown,
+  and what the new component marks read is held as before. One you already
   have open by hand is left as it is: nothing of it is held or closed. The read marks are held by `quietReads`, so
   there is no question; while that hook is not found (it is looked for once a conversation has been open), the first
   call does nothing and answers the question "X may mark this chat read, and tell them you have seen their messages,
@@ -972,8 +975,8 @@ and path templates only, never a body or an id.
   what `reveal` comes to for each kind of conversation, its questions and its capability (`reveal.test.ts`).
 - `extractors/x/test/hook-reveal.test.ts`: `hook.js` itself without a browser (`hook-harness.ts`: the stamped hook in
   stand-ins for the window, the fake core from `fake-page/dm-core.js` against the fake server, and a small embed that
-  draws it as React would). A conversation shown stays open with its reads held, the hook's own opening and closing
-  go on after it, and one closed or opened by hand is the owner's.
+  draws it as React would). A conversation shown stays open with its reads held (also when the UI draws it anew at the
+  same address), the hook's own opening and closing go on after it, and one closed or opened by hand is the owner's.
 - `test/x-browser.test.ts`: the extractor in its real sandbox against the fake (`test/fake-x.ts`), skipped without
   Xvfb, chromium and x11vnc (`DITHER_BINS`, nix/README.md). The fake's server (`test/fake-x-feed.ts`) also follows,
   blocks, bookmarks, looks people up by handle and runs polls (the cards API); its chat core

@@ -1,8 +1,8 @@
 /**
  * hook.js's part in `reveal` (hook.js "shown in the client"): a conversation opened in the chat and left open with
- * its read marks held, the hook's own later opening and closing going on as before, a conversation the owner closes
- * or opens by hand being theirs again, and a page outside the chat (a post, the notifications) with the chat brought
- * back by the next chat command. Run on hook-harness.ts: the fake server and core, no browser.
+ * its read marks held (also when the UI draws it anew at the same address), the hook's own later opening and closing
+ * going on as before, and a conversation the owner closes or opens by hand being theirs again. Run on hook-harness.ts:
+ * the fake server and core, no browser. (What may be shown at all is reveal.test.ts.)
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { ALICE, DIRECT, GROUP, LEGACY } from '../../../test/fake-x.ts';
@@ -99,6 +99,25 @@ describe('hook.js shows a conversation in the client', () => {
     expect(x.timers()).not.toContain(KEEP_MS);
     expect(x.open()).toBe(GROUP);
     expect(x.all('closed')).toEqual([]);
+  });
+
+  test('drawn anew at the same address, it is still the one shown: what the new component marks read is held too', async () => {
+    const x = await started();
+    await x.cmd({ kind: 'reveal', conv: GROUP });
+    const before = await held(x, 1);
+    // The UI throws the conversation's component away and the hook sees it gone, with the page still at its address.
+    x.redraw.drop();
+    await closed(x, GROUP);
+    expect(x.path()).toBe('/i/chat/g9001');
+    // A new component for the same conversation: it reports what is on screen as read, as the first one did.
+    x.redraw.again();
+    await held(x, before + 1);
+    expect(x.reads()).toEqual([]);
+    expect(x.fake.convs.get(GROUP)!.readSeq).toBe(0);
+    // Still ours and shown: nothing closes it, and showing it again finds it as it was.
+    expect(await x.cmd({ kind: 'reveal', conv: GROUP })).toEqual({ path: '/i/chat/g9001', ours: true, held: true });
+    expect(x.asked(KEEP_MS)).toBe(0);
+    expect(x.open()).toBe(GROUP);
   });
 
   test('closed by hand in the live view, it is no longer ours: opened by hand again, its reads are the owner’s', async () => {

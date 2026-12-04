@@ -166,12 +166,15 @@ Only on your click. `src/reveal.ts` decides it; the hook's section "shown in the
   messages: on Messenger opening the chat is the hook's own fallback for `markRead`, and Instagram's thread view
   commits the mark-read mutation. Nothing in the hook holds that back. So the first call asks the page nothing and
   answers `{ confirm: "Messenger marks the chat read, and tells them you have seen their messages, once it is open in
-  its app." }` (on Instagram the same sentence with its name). Sent again with `confirm: true`, the chat is opened.
+  its app, and goes on doing so for each new message while it stays open there." }` (on Instagram the same sentence
+  with its name). Sent again with `confirm: true`, the chat is opened.
 - **Opening** is one click on the chat's link in the page's chat list, the way the composer opens a chat on Messenger:
   `/t/<thread>/` (`/e2ee/t/<thread>/` for an encrypted chat), and on Instagram `/direct/t/<id>/`, where the link is
   looked for by the thread's messaging id and by its Instagram id. A chat that is already open is left as it is. The
   hook sends nothing of its own. The chat stays open: nothing closes it, and the next chat the hook has to open (a
-  send through the composer, a mark read by opening) replaces it.
+  send through the composer, a mark read by opening) replaces it. Until then the client marks read what arrives in
+  it, as it does for any chat left open (assumed from how both clients treat an open chat, not checked on a live
+  account): that is why the question says so.
 - **A message:** neither client is taken to one message from here. The chat is shown and the reply's `note` says "The
   chat is shown; Messenger cannot be taken to one message in it."
 - **Refused:** a chat the page does not hold ("unknown chat"), one that is not in the page's chat list ("open it once
@@ -325,5 +328,5 @@ Instagram:
    real name).
 5. `hook.slide.reveal` in details is not `missing` while the inbox is showing. Show a chat from dither-chat: it asks
    first, and after your yes the live view has that chat open.
-5. Survey: `presence.users` (how many users have an fbid, how many only an Instagram id) and `presence.contentTypes`.
-6. Have someone message you, react, type: they arrive live.
+6. Survey: `presence.users` (how many users have an fbid, how many only an Instagram id) and `presence.contentTypes`.
+7. Have someone message you, react, type: they arrive live.

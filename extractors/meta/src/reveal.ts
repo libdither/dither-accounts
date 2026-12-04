@@ -20,8 +20,11 @@ export type RevealPlan =
   /** What the hook is asked, and what the owner is told after. */
   | { hook: RevealHookCommand; note?: string };
 
-/** What the owner is asked first, with the site's name (Messenger, Instagram). */
-export const revealAsk = (site: string) => `${site} marks the chat read, and tells them you have seen their messages, once it is open in its app.`;
+/**
+ * What the owner is asked first, with the site's name (Messenger, Instagram). The chat is left open, and an open chat
+ * goes on marking what arrives in it read: the question says so, since it is the one time the owner is asked.
+ */
+export const revealAsk = (site: string) => `${site} marks the chat read, and tells them you have seen their messages, once it is open in its app, and goes on doing so for each new message while it stays open there.`;
 export const revealNote = (site: string) => `The chat is shown; ${site} cannot be taken to one message in it.`;
 export const revealUnavailable = (site: string) => `${site}: reveal is not available here (the links of its chat list were not found in the page; see the account's layers)`;
 

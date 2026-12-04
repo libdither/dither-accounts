@@ -773,8 +773,10 @@ On X (hook.js "shown in the client"; src/reveal.ts; [x.md](x.md), "Shown in the 
 - **A DM conversation** (a group and a request's conversation too) is opened in the chat the way reading opens one,
   quietly: the read marks X's UI makes for what is on screen are held, so nothing is marked read, nobody is told, and
   no question is asked. It is left open, with no close set for it, until the extractor has to open another
-  conversation (the UI holds one) or the owner closes it in the live view; from then
-  on it is the owner's again, and so are its reads. `markRead` on the shown conversation still sends its one read.
+  conversation (the UI holds one: reading a message that arrives in another conversation is enough, so on a busy
+  account that can be seconds), the hook opens the Requests page by its address, or the owner closes it in the live
+  view or goes elsewhere; from then on it is the owner's again, and so are its reads. Drawn anew by X's UI at the same
+  address, it is still the one shown and still held. `markRead` on the shown conversation still sends its one read.
   While the hook that holds read marks has not been found (it is looked for once a conversation has been open), the
   first `reveal` does nothing and answers `{ confirm: "X may mark this chat read, and tell them you have seen their
   messages, once it is open in its app." }`.
@@ -791,7 +793,9 @@ On Messenger and Instagram (extractors/meta hook.js "shown in the client"; src/r
   messages (on Messenger opening the chat is the hook's own way to mark it read; Instagram's thread view commits its
   mark-read mutation), and nothing in the hook holds that back. The first `reveal` asks the page nothing and answers
   `{ confirm: "Messenger marks the chat read, and tells them you have seen their messages, once it is open in its
-  app." }` (on Instagram, "Instagram marks the chat read, …"). Sent again with `confirm: true`, the chat is opened.
+  app, and goes on doing so for each new message while it stays open there." }` (on Instagram, "Instagram marks the
+  chat read, …"). Sent again with `confirm: true`, the chat is opened. It is left open, so the one yes covers what
+  arrives in it until another chat replaces it: the question says so.
 - **Opening** is one click on the chat's own link in the page's chat list (`/t/<id>/`, `/e2ee/t/<id>/` for an
   encrypted chat, on Instagram `/direct/t/<id>/` by either of the thread's two ids), as sending through Messenger's
   composer opens one. The chat is left open; the next chat the hook has to open replaces it. A chat that is not in the

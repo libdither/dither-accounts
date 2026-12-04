@@ -1343,7 +1343,7 @@ export type ClientEvent =
   | { t: 'voice'; channels: import('./call.ts').VoiceChannelView[] }
   /**
    * Conversations whose running apps changed, and accounts whose own client opened, moved or left one (surface.ts,
-   * docs/surfaces.md). Of the moment, like `voice`: a page asks GET /api/activities after each bootstrap.
+   * docs/surfaces.md). Of the moment, like `voice`: a page asks GET /api/surfaces after each bootstrap.
    */
   | { t: 'activities'; channels: import('./surface.ts').ActivityChannelView[]; surfaces: (import('./surface.ts').ActivitySurfaceView | { accountId: string; gone: true })[] }
   /**

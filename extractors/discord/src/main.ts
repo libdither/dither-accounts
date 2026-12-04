@@ -42,7 +42,7 @@ import { contactNote, moreThanBio, noteFact, presenceCommand, presenceOf, profil
 import { forumFact as mapForum, ThreadOps, threadCapabilities, threadDispatch, THREAD_DISPATCHES, withThreads } from './threads.ts';
 import { attentionCapabilities, attentionDispatch, attentionSnapshot, markReadManyHookCommand, markUnreadHookCommand, mentionEvents, MentionsPacer, messageAnswerOutcome, messageRequestChannel, muteHookCommand, muteOutcome, newAttention, withMessageRequests, type RawMuted } from './attention.ts';
 import { commandsOutcome, interactCapabilities, interactCapability, interactDispatch, interactHookCommand, INTERACT_DISPATCHES, type RawCommands } from './interact.ts';
-import { activityHookCommand, revealHookCommand, surfaceCapabilities, surfaceDispatch, SURFACE_DISPATCHES } from './surface.ts';
+import { activityHookCommand, revealHookCommand, revealResult, surfaceCapabilities, surfaceDispatch, SURFACE_DISPATCHES } from './surface.ts';
 import { SchemaWatch } from '@dither-accounts/manager/schema-drift';
 
 const CAPABILITIES: P.Capability[] = ['send', 'history', 'react', 'edit', 'redact', 'markRead', 'typing', 'threads', 'media', 'liveView', 'sendMedia', 'openDirect', 'calls', 'forward', 'about', 'configure', 'profile', 'editProfile', 'members', 'search', 'walkMembers', 'listThreads', 'moderate', 'setPicture', 'sendStickers', 'searchGifs', 'sendVoice'];
@@ -832,8 +832,7 @@ async function onCommand(cmd: P.AdapterCommand): Promise<unknown> {
     case 'reveal': {
       // Not paced: it is the owner looking, and it sends nothing. The client's own navigation.
       needCapability('reveal', 'Showing it in Discord');
-      const r = await bridge.request<{ held?: boolean }>(revealHookCommand(cmd), 20_000);
-      return (r?.held ? {} : { note: 'Discord may mark this channel read while it is open there.' }) satisfies P.RevealResult;
+      return revealResult(await bridge.request<{ held?: boolean; confirm?: string }>(revealHookCommand(cmd), 20_000));
     }
     case 'activity':
       // The client's own Join and Leave, on the owner's click.

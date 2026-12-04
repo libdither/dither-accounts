@@ -740,17 +740,25 @@ On Discord (hook.js "shown in the client", "apps inside the client"; src/surface
 
 - **Reveal** is the client's own navigation (`transitionTo`) to `/channels/<server or @me>/<channel>[/<message>]`,
   with the channel's acks held as for reading like a person, so opening it marks nothing read. It counts as the live
-  view being in use: a browse that would move the window waits. The reply's `note` says so when acks could not be held.
+  view being in use: a browse that would move the window waits. Two things it asks first (`confirm`, and nothing is
+  opened until the owner agrees): a client build whose acks cannot be held, where opening the channel would mark it
+  read (agreed, the reply's `note` says so again), and a voice or stage channel the account is not in, which the client
+  may connect to when it opens it (not checked on a live account: reading like a person never opens one for the same
+  reason). While a call is on in another channel it is refused ("a call is on in this client"): the call's view is
+  what asks the voice server for people's video, and the window shows one channel.
 - **What runs where** is read from the client's `EmbeddedActivitiesStore` whenever the gateway changes it
   (`EMBEDDED_ACTIVITY_UPDATE_V2`, a server arriving or leaving): each changed channel with all of its apps, names and
   icons from `ApplicationStore`, who is in each. Nothing is requested for it. After the extractor (re)connects, the
   hook's `activitySync` says every channel again as `whole`, so an app that ended while nobody listened is dropped.
 - **Joining** is the client's own launch function called as a join (`isStart: false`), found by its code
   (`EMBEDDED_ACTIVITY_LAUNCH_START` and `isStart`); leaving is its close (`EMBEDDED_ACTIVITY_CLOSE`). The channel is
-  opened in the window first, so the client draws the app in its panel and not as the small floating one. In a voice
-  channel the client's join would connect to voice by itself: the hook refuses unless the client is already in that
-  call ("join the call there first"), because a call is the owner's to join from their device. An app is never started
-  from here: the owner starts one in the live view.
+  opened in the window first, so the client draws the app in its panel and not as the small floating one, with its
+  acks held as for reveal: being in an app marks nothing read. Where a call can be (a voice or stage channel, a direct
+  message, a group) the client's join would connect to the call by itself: the hook refuses unless the client is
+  already in that call ("join the call there first"), because a call is the owner's to join from their device. That
+  the client does so in direct messages and groups is assumed, not checked on a live account. While a call is on in
+  another channel a join is refused as reveal is. An app is never started from here: the owner starts one in the live
+  view.
 - **Where it is drawn** is the largest frame served from the activity host (`GLOBAL_ENV.ACTIVITY_APPLICATION_HOST`),
   clipped to the window, in screen pixels: the page's rectangle moved by the window's place and the browser's own bars,
   times the device pixel ratio, with the screen's size beside it. Said when it changes, looked at twice a second while

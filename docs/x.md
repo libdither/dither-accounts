@@ -217,7 +217,8 @@ page says why, the same words.
 **Quiet reads.** X's UI reports whatever is on screen as read (`VisibleReadableItemsChanged`). For conversations the
 hook opens itself, it holds that event back (`readsHeld` in the details counts them), so reading does not mark
 anything read on X. `markRead` sends that same event on purpose, for the messages up to the one named. Conversations
-you open yourself in the live view are not touched.
+you open yourself in the live view are not touched. A conversation shown with `reveal` is held the same way for as long
+as it stays shown ("Shown in the client").
 
 ### Requests, new chats and groups
 
@@ -240,6 +241,34 @@ toast they raise is the refusal.
 - **New chats and groups** go through X's own search, which takes a handle: the account must have seen the person's
   handle (any identity it announced), or the hub passes a handle for `openDirect`.
 
+### Shown in the client
+
+`reveal { conversation, message?, confirm? }` → `{ confirm?, note? }` (capability `reveal`, offered once the `inbox`
+hook is found): the conversation shown in x.com's own client, for you to look at in the live view. Only on your click.
+What each kind of conversation comes to is decided in `src/reveal.ts`; the hook's section "shown in the client" does it.
+[chat.md](chat.md), "Shown in the client, and apps inside it", has the command itself.
+
+- **A DM conversation** (a group, a request's conversation) is opened as reading opens one, quietly, and marked as
+  shown: the close that every conversation the hook opens gets a few seconds later is not set for it. It stays until
+  the hook has to open another conversation (the UI holds one: a message arriving in another conversation is read by
+  opening that one, so on a busy account the shown one can be gone within seconds), the hook opens the Requests page
+  by its address, or you close it in the live view or go elsewhere; closed by hand, it is no longer held, and opening
+  it yourself marks it read as ever. When X's UI only draws it anew at the same address it is still the one shown,
+  and what the new component marks read is held as before. One you already
+  have open by hand is left as it is: nothing of it is held or closed. The read marks are held by `quietReads`, so
+  there is no question; while that hook is not found (it is looked for once a conversation has been open), the first
+  call does nothing and answers the question "X may mark this chat read, and tell them you have seen their messages,
+  once it is open in its app.", and if the hook turns out missing after opening, the reply's `note` says X may have
+  marked the chat read.
+- **A message** in a DM: nothing here takes X's client to one message, so the conversation is shown and the `note`
+  says "The conversation is shown; X cannot be taken to one message in it."
+- **Only the chat.** The Notifications conversation (`feed:<your id>`) and the logged posts (`posts:<your id>`) are
+  pages outside the chat. Showing one would take the client off its Chat page, where all DM reading happens, and would
+  mark your notifications seen or count a view of the post, so they are refused: "only a chat is shown in X from here:
+  open a post by its link". A post's own link opens it anywhere.
+- **Refused** besides: a conversation X has not shown this account, and an id that is not a conversation's or a
+  message's.
+
 ### Commands
 
 | op | what the page does |
@@ -251,6 +280,7 @@ toast they raise is the refusal.
 | `redact` | delete for everyone, if X offers it (your own messages; X decides) |
 | `react` | the reaction picker's click; again on a reaction of yours removes it. No super reactions. |
 | `markRead` | the read event for the messages up to the one named |
+| `reveal` | a DM conversation opened quietly and left open ("Shown in the client") |
 | `typing` | a space typed into the composer and taken out again (X's own typing indicator goes, at most one per conversation every 6 s); nothing for a stop, nothing in a request, never over a draft |
 | `forward` | the message's Forward action and X's forward dialog: the target conversation picked, the note typed, Send. A conversation the dialog does not offer answers `{ fallback }` (the hub sends the content itself) |
 | `answer` | a request's Accept, Delete (decline) or Block on the Requests page (a group's, Accept in its conversation); declined or blocked, the conversation goes (`leave`) |
@@ -847,6 +877,7 @@ bundles; only using a signed-in page shows:
 - the forward dialog's first suggestions, and what `result` holds for a conversation (`inboxItem.conversationId` is
   what is matched);
 - that `/i/chat/<id with - for :>` opens a one-to-one nobody has written in yet.
+- `reveal`: that a conversation left open for long keeps its read marks held like one open for a few seconds.
 
 **The feed and profiles, unverified on a real account** (read from the signed-in bundle as of November 2026, run
 only against the fake):
@@ -902,7 +933,10 @@ only against the fake):
 13. **Typing**: start typing a reply in dither-chat to someone whose app you can watch: X's typing dots should show
     there; the live view's composer should be empty afterwards.
 14. **Forward** a message into another conversation with a note: the phone shows it as forwarded, with the note.
-15. Anything wrong: the account's log lines for that command, `lastCommand`, `dropped`, and `diagnostics.json`.
+15. **Shown in the client**: from dither-chat, show a DM conversation with unread messages: the live view has it
+    open, it stays open, and **your phone shows it still unread**. Close it in the live view and open it there
+    yourself: now it is read.
+16. Anything wrong: the account's log lines for that command, `lastCommand`, `dropped`, and `diagnostics.json`.
 
 ## Facts for dither-chat's tables (`packages/protocol`)
 
@@ -937,7 +971,12 @@ and path templates only, never a body or an id.
 
 - `extractors/x/test/*.test.ts`: validation (`validate.test.ts`), mapping (`map.test.ts`), diffs (`ingest.test.ts`),
   status and capabilities (`status.test.ts`), pacing (`pace.test.ts`), the feed and profiles (`feed.test.ts`, with X's
-  GraphQL built by `feed-fixtures.ts`), requests, About and the facts of what is made from here (`gaps.test.ts`).
+  GraphQL built by `feed-fixtures.ts`), requests, About and the facts of what is made from here (`gaps.test.ts`),
+  what `reveal` comes to for each kind of conversation, its questions and its capability (`reveal.test.ts`).
+- `extractors/x/test/hook-reveal.test.ts`: `hook.js` itself without a browser (`hook-harness.ts`: the stamped hook in
+  stand-ins for the window, the fake core from `fake-page/dm-core.js` against the fake server, and a small embed that
+  draws it as React would). A conversation shown stays open with its reads held (also when the UI draws it anew at the
+  same address), the hook's own opening and closing go on after it, and one closed or opened by hand is the owner's.
 - `test/x-browser.test.ts`: the extractor in its real sandbox against the fake (`test/fake-x.ts`), skipped without
   Xvfb, chromium and x11vnc (`DITHER_BINS`, nix/README.md). The fake's server (`test/fake-x-feed.ts`) also follows,
   blocks, bookmarks, looks people up by handle and runs polls (the cards API); its chat core

@@ -10,7 +10,7 @@
  * - GET /api/v1/notifications (limit, max_id, min_id, newest first)
  * - GET /api/v1/timelines/home (max_id, min_id), /api/v1/trends/statuses (offset)
  * - GET /api/v1/statuses/:id, /context, /favourited_by, /reblogged_by (Link next by max_id)
- * - POST /api/v1/statuses/:id/favourite|unfavourite|reblog|unreblog, POST /api/v1/statuses (Idempotency-Key),
+ * - POST /api/v1/statuses/:id/favourite|unfavourite|reblog|unreblog|bookmark|unbookmark, POST /api/v1/statuses (Idempotency-Key),
  *   DELETE /api/v1/statuses/:id, POST /api/v2/media (202, ready on the second look), GET /api/v1/media/:id
  * - X-RateLimit-Remaining and X-RateLimit-Reset on every answer; `limitNext(n)` answers 429 n times
  */
@@ -87,6 +87,7 @@ export function startFakeMastodon(opts: { self: string; selfToken?: string } = {
   const codes = new Map<string, string>();
   const favourites = new Set<string>();
   const reblogs = new Set<string>();
+  const bookmarks = new Set<string>();
   const media = new Map<string, { id: string; looks: number; type: string }>();
   const idem = new Map<string, string>();
   const calls: FakeMastodon['calls'] = [];
@@ -156,6 +157,7 @@ export function startFakeMastodon(opts: { self: string; selfToken?: string } = {
       favourites_count: [...favourites].filter((k) => k.startsWith(`${id}:`)).length,
       favourited: viewer ? favourites.has(`${id}:${viewer}`) : undefined,
       reblogged: viewer ? reblogs.has(`${id}:${viewer}`) : undefined,
+      bookmarked: viewer ? bookmarks.has(`${id}:${viewer}`) : undefined,
       ...(s.quote_of && depth < 1 ? { quote: { state: 'accepted', quoted_status: statusJson(s.quote_of, viewer, depth + 1) } } : {}),
       ...(s.quote_approval ? { quote_approval: { automatic: ['public'], manual: [], current_user: s.quote_approval.current_user } } : {}),
     };
@@ -275,6 +277,8 @@ export function startFakeMastodon(opts: { self: string; selfToken?: string } = {
           statuses.set(rid, { id: rid, account: viewer, created_at: new Date().toISOString(), content: '', reblog_of: id });
           return json(statusJson(rid, viewer));
         } else if (sub === 'unreblog') reblogs.delete(k);
+        else if (sub === 'bookmark') bookmarks.add(k);
+        else if (sub === 'unbookmark') bookmarks.delete(k);
         else return err(404, 'Not found');
         return json(statusJson(id, viewer));
       }

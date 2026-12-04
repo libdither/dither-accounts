@@ -113,6 +113,13 @@ export function capabilitiesOf(st: SelfTest | null): P.Capability[] {
   if (api && feedOkOrPending(st, 'reactors')) caps.push('postReactors');
   if (api && feedOkOrPending(st, 'home')) caps.push('home');
   if (api && feedOk(st, 'actions') && feedOkOrPending(st, 'upload')) caps.push('postMedia');
+  // Bookmarks are the same factory's `bookmark`; polls are the cards slice (a vote, and a poll on a post).
+  if (api && feedOk(st, 'actions')) caps.push('postBookmarks');
+  if (api && feedOk(st, 'cards') && feedOk(st, 'posts')) caps.push('postVote');
+  if (api && feedOk(st, 'cards') && feedOk(st, 'actions')) caps.push('postPoll');
+  // Following: looking someone up by handle (the profiles factory), then the people factory's follow and unfollow.
+  if (api && feedOk(st, 'profiles')) caps.push('resolve');
+  if (api && feedOk(st, 'profiles') && feedOk(st, 'people')) caps.push('connect', 'disconnect', 'block');
   // Your likes: the Likes tab's fetchLikes lives on the Posts tab's factory.
   if (api && feedOk(st, 'profiles')) caps.push('likes');
   return caps;

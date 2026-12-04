@@ -161,7 +161,7 @@ does a state made one way when the server now has another (it gained or lost CON
 
 Every summary (`mail.list`, `mail.search`, `mail.changes`' `added`, `mail.arrived`) comes from one FETCH per page:
 FLAGS, ENVELOPE, BODYSTRUCTURE, INTERNALDATE, the size, Gmail's thread and labels where there are any, and
-`BODY.PEEK[HEADER.FIELDS (REFERENCES LIST-ID LIST-UNSUBSCRIBE PRECEDENCE AUTO-SUBMITTED)]` (a few lines a message, and
+`BODY.PEEK[HEADER.FIELDS (REFERENCES LIST-ID LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST PRECEDENCE AUTO-SUBMITTED)]` (a few lines a message, and
 never \Seen). From those:
 
 - `inReplyTo`: ENVELOPE's In-Reply-To, as `<id>` like `messageId` (a bare `id@host` gets its brackets; the first id
@@ -171,6 +171,9 @@ never \Seen). From those:
 - `bulk`: `{ listId, unsubscribe, precedence, autoSubmitted }`, the raw values of List-Id, List-Unsubscribe,
   Precedence and Auto-Submitted (unfolded, spaces made one, trimmed, 300 characters at most, null when absent),
   present only when at least one is there. `Auto-Submitted: no` is kept as it is: deciding what is bulk is the app's.
+  With them, `unsubscribePost`: List-Unsubscribe-Post (RFC 8058, `List-Unsubscribe=One-Click`: the https address in
+  List-Unsubscribe unsubscribes with one POST), the same way, only when the message has it. The Gmail and Proton kinds
+  read it too, wherever they read the other four.
 
 - `mail.mailboxes`: every mailbox from LIST, its role from SPECIAL-USE (`\Sent`, `\Trash`, …; INBOX is always `inbox`;
   imapflow guesses well-known names when the server says nothing), counts from STATUS.

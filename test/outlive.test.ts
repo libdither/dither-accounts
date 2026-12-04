@@ -572,7 +572,8 @@ test('two new defaults in quick succession share one queue per kind: never two o
   expect((await putDefault(m, 'wayland')).status).toBe(200);
   // The pauses between them are let go as they come; each account ends on the last default.
   await until(() => (endPauses(m), ids.every((id) => online(m, id) && backendNow(m, id) === 'wayland')), 30_000, 'all on wayland');
-  await until(() => (m.sup as any).rollingKinds.size === 0, 5000, 'the roll over');
+  // An account asked for twice may still be in the queue, with nothing left to do: its pause is let go like the others.
+  await until(() => (endPauses(m), (m.sup as any).rollingKinds.size === 0), 5000, 'the roll over');
   down.stop();
   expect(down.two).toBe(false);
   expect(seen.max).toBe(1);
@@ -599,7 +600,7 @@ test('a new default during a deploy roll joins its queue: never two of a kind re
   const down = watchDown(m2, ids);
   expect((await putDefault(m2, 'tigervnc')).status).toBe(200);
   await until(() => (endPauses(m2), ids.every((id) => online(m2, id) && backendNow(m2, id) === 'tigervnc' && !m2.sup.details(id).adopted)), 30_000, 'all restarted on tigervnc');
-  await until(() => (m2.sup as any).rollingKinds.size === 0, 5000, 'the roll over');
+  await until(() => (endPauses(m2), (m2.sup as any).rollingKinds.size === 0), 5000, 'the roll over');
   down.stop();
   expect(down.two).toBe(false);
   expect(seen.max).toBe(1);

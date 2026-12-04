@@ -167,6 +167,53 @@ restart only the ones with something new (`x-state.json` keeps the newest sequen
 conversation, and nothing else). The inbox is scrolled a page at a time, as a person scrolls, up to 100
 conversations.
 
+**What changes with no newer message.** A reaction, an edit and an unsend reach an open conversation only; a closed
+one's inbox row is all that says so. The row's `latestMessagePreview` moves for each (a reaction sets `lastReaction`
+and raises `previewLatestSeqNum` and the row's time while `sequenceNumber` stays; an edit or an unsend of the newest
+message changes the preview's words, and an unsend takes `sequenceNumber` back). The hook sends each row a short mark
+made of those (a hash, never the words), and a conversation whose mark changed is looked at again like one with a
+newer message. Seen on x.com on 2026-11-30: each reached the other account in 2 to 3 seconds. A read by the other side
+changes nothing on the row: its receipt comes with the next look at the conversation. An edit or an unsend of a message
+that is not the newest does not change the row either, and is told at the next look too.
+
+### What a message holds beyond words and files
+
+X's client says what each attachment is by its class (`MessageItemAttachment`), and the mapping keeps them apart;
+before, each was taken for a file and shown as one that would not open.
+
+| on X | from the page | becomes |
+|---|---|---|
+| a picture, video, GIF, voice message, file (`Media.FromServer`) | type, `fileSize` (`bytes`), dimensions, `duration`, `filename`, `mediaHashKey`; no address (`uriToLoad` and `uriState`, a `ResolvedMedia`, hold a key of the client's own) | an attachment (`x-media://…`); a GIF is `gif: true` on a video, a voice message `voice: { seconds }` |
+| a post sent in the message (`Post(postId, url, postState)`) | once `ResolvedPost`: the post's words, time, author, pictures | `extra.shared`: a `PostFact` (the author as an identity first). Unresolved: only its id and address, and the message is sent again when the client resolves it. `PostNotVisibleOrDeleted`, `FailedToLoad`: `unavailable` in words. The post's own link leaves the end of the text |
+| a link's card (`UrlCard.Resolved`: `urlToOpen`, `displayTitle`, `displayHostname`, `bannerImage`, on the card or on its `source`) | title, site, address, picture | `extra.embeds`: `{ url, title, provider, image }`, drawn by the hub as any link preview |
+| a card X draws itself (`UnifiedCard`, `Jetfuel`), something its client does not know (`Unknown`) | — | a line in the body: "Something X shows here cannot be shown yet. Open it on X." |
+| a payment (`PaymentReceipt`) | amount, currency, memo, pending | a line: "💸 Payment of 4.50 USD (pending): …" |
+| media held until the request is accepted (`BlockedUntilAccepted`) | — | a line saying so |
+| a call's card (`AVCallCardStarted`, `…Ended(duration)`, `…Missed`) | audio only, group, received, length | `kind: 'call'`: "📞 Missed voice call", "📹 Video call, 1:05", "📞 Group voice call started" |
+
+Also read from each message: `textEntities` (X's short `t.co` links are put back to where they go; a named person
+the hub knows becomes a `<@id>` mention, and a mention of you sets `mentionsSelf` whatever your handle was then), a
+forwarded message's own words, `messageInfo.timeToLive` (a disappearing message: `extra.expiresInSeconds`), and
+`messageInfo.readStatus` and `seenBy`: a message of yours X marks `Read` is a `receipt` event (`state: 'read'`) from
+the other side of a one-to-one, and in a group one from each other member once X says `Everyone` saw it (a count
+names nobody, so it tells nothing). X gives no time for a read: the receipt carries the read message's own.
+
+**Notices.** What a conversation says between messages (`InformationalItem(id, contents, created,
+sequenceNumber)`) becomes a `kind: 'system'` message whose body is a sentence with the people as mentions: members
+added or removed ("<@id> added <@id>.", "<@id> left."), admins made or removed, the group named, described or given
+a picture, its invite link turned on or off, the disappearing timer set, a message pinned, a request accepted, the
+keys changed, the conversation made encrypted, a message that could not be decrypted. Calls (`AVCallStarted`,
+`AVCallEnded`, `AVCallMissed`) are `kind: 'call'` lines; only a missed call that just came in is live (it may
+notify). X's date lines (`DateChanged`, `NewMessageDate`) are layout, not events. A kind this does not know is left
+out and shows in the hook's `other` counts. Notices are told once, sent again with a history page, and deleted when
+they leave the loaded range, as messages are.
+
+**A conversation that takes no messages.** X says why by name (`ReadOnlyReason`: `InboxClosed`, `IsBlockingMe`,
+`IsBlockedByMe`, `NeedsPremium`, `AdminOnlySendMessages`, `RemovedFromGroup`, `RecipientRequiresEncryption`, …). The
+last look at the conversation keeps it, and `send` fails at once with it in words ("They do not take messages from
+this account: their inbox is closed to it.") without typing into the page; when the composer will not send and the
+page says why, the same words.
+
 **Quiet reads.** X's UI reports whatever is on screen as read (`VisibleReadableItemsChanged`). For conversations the
 hook opens itself, it holds that event back (`readsHeld` in the details counts them), so reading does not mark
 anything read on X. `markRead` sends that same event on purpose, for the messages up to the one named. Conversations
@@ -213,7 +260,7 @@ toast they raise is the refusal.
 | `about` | the inbox row's settings and members (a group's name, description, picture, admins, admin-only flags; a one-to-one's two people) |
 | `configure` | `name` and `topic` (description) on Edit Group, where the About says this account may; the picture is refused (not built) |
 | `history` | scrolls to the top (`ScrolledToTop`) until it has enough before `beforeTs` or X has no more; the 400 messages just before `beforeTs` arrive as backfill (the ones sent before too: the hub counts a page by what comes with it), and the answer says the oldest one's time (`oldest`) |
-| `fetchMedia` (`x-media://<conversation>/<message>/<n>`) | the attachment as the page shows it: its blob, or after `ResolveMediaImmediately` (the client loading it), or its twimg URL fetched with the page's cookies as an `<img>` would. At most 25 MB. |
+| `fetchMedia` (`x-media://<conversation>/<message>/<n>`) | the attachment as the page shows it. A legacy DM's has an address: its blob, or after `ResolveMediaImmediately` (the client loading it), or its twimg URL fetched with the page's cookies as an `<img>` would. An encrypted conversation's has none, so it is read from what the page drew once the client decrypted it: the blob of the `<img>`, `<video>` or `<audio>` under the component that holds that attachment (matched by `mediaHashKey`), else the message row's files in the order drawn. At most 25 MB. |
 | `profile` | someone's profile and recent posts through responsive-web's own endpoints ("Notifications and profiles") |
 | `post` | one post's thread (what it answers, the post, its replies; `cursor` for more replies) through the post page's own endpoint ("Notifications and profiles", `post`) |
 | `postAct` | like, unlike, repost or unrepost a post, the one call its button makes ("Answering on X") |
@@ -257,6 +304,8 @@ missing one takes only the feed, `profile`, `posts` or answering on X away.
 | `profiles` | the factories whose source has `fetchOneUser:(` (UserByRestId) and `fetchUserTweets:(` (UserTweets, the Posts tab), found by reading the module sources (`require.m`, each once, with the page's untouched `toString`) and taking the export that holds the words (`module`) | no `profile` capability |
 | `posts` | the factory whose source has `fetchTweetDetail:(` (TweetDetail, a post's page; in x.com's main bundle). x.com keeps it private to its module and exports only the conversation timeline built on it, so the hook makes that timeline for no post and takes the factory from its `network.getEndpoint` with a stand-in api (`timeline`; nothing is fetched); an exported factory is used as is (`module`) | no `posts` capability; no quoting (the quoted post is read through it) |
 | `actions` | the tweet actions factory: the export whose source has `sendTweet:function(` and also `unretweet(` (in x.com's main bundle, one factory with `like`, `unlike`, `retweet`, `unretweet`, `sendTweet`, `destroy`, bookmarks and more), found the same way (`module`) | no `postActions`, no `publish`, no `unpublish` |
+| `people` | the people actions' factory: the export whose source has `"friendships/create"` (`follow`, `unfollow`, `block`, `unblock`, `mute`, `unmute`, each `({ id_str })`, answering the user normalized as the user lookup does), in x.com's main bundle (`module`) | no follow or unfollow from here |
+| `cards` | the cards slice: in the module whose source has `customActions:{vote:`, the export with `vote`, `createPoll`, `fetchOne` and `select` (thunks for the page's store, as a poll's buttons and the composer's poll dispatch them) (`module`) | no vote in a poll, no poll on a post |
 | `reactors` | the factory whose source has `fetchLikedBy:(` (`fetchLikedBy`: Favoriters, `fetchRetweetedBy`: Retweeters, `fetchEditHistory`). Its chunk is lazy: `shared~bundle.QuoteTweetActivity~bundle.TweetActivity` (also `bundle.TweetEditHistory`). At the first `postReactors` the route table's loader with a chunk named `bundle.TweetActivity` by `require.u` (else `bundle.TweetEditHistory`) is run as opening a post's likes would: its chunks, then its module (`loader`); found already loaded when someone opened a post's likes in the page (`module`). `pending` until then, and `postReactors` is offered while pending | no `postReactors` |
 | `home` | the factory whose source has `fetchHomeLatest(` and `home_timeline_urt` (`fetchHome`: HomeTimeline, For you; `fetchHomeLatest`: HomeLatestTimeline, Following). Its chunk is lazy: `shared~bundle.Compose~bundle.HomeTimeline~bundle.LoggedInMain` (the same module is also in `loader.WideLayout` and others). Found loaded (`module`: Home or the wide layout was opened in the page); else at the first `home` the route table's loader with a chunk named `bundle.HomeTimeline` by `require.u` (else one sharing a chunk with it, `…~bundle.HomeTimeline~…`) is run as opening Home would (`loader`). `pending` until then, and `home` is offered while pending | no `home` |
 | `upload` | the composer's media uploader. Since 2026-11 x.com's composer uploads through its store: in the module that says `Media has no uploader`, an export adding files as media items (arity 2, its source has `withDimensionsAndOrientation` and `Promise.all`: `MR` in the bundle read, `(files, { location })`), one uploading items by id (its source has `Media has no uploader`: `o7`), and one dropping them (arity 1, short, `.dispose()` and `abort()`: `m9`); the location `Tweet` comes from the media kinds' module (the one with `TweetImage:"tweet_image"`, export `rz`). The older shape, an `upload(file, options)` export in a module with `imageCategory` and `withMediaUploadMetrics`, is still taken where a page has it. Found loaded (`module`: a composer was opened in the page); else at the first post with media a lazy component loader is run as the composer would be (`loader`): one named for composing (x.com named it `TweetReplyInlineComposer` until its names were minified), else the loaders whose chunks are the composer's own by their file names (`bundle.Compose`, `bundle.ComposeMedia`, then `bundle\|ondemand\|loader.…Compos…`), at most 8. `pending` until then, and `postMedia` is offered while pending | no `postMedia` |
@@ -308,8 +357,11 @@ message ids announced (ids and cursors only).
 
 For each actor seen, a `personAbout` event (`{ who, about, ts }`) at most once per person per 24 hours (kept in memory,
 not on disk; after a restart they are announced again): `displayName`, `handle`, `avatar`, `bio` (links expanded),
-`createdAt`, `counts` (`followers`, `following`, `posts`), `followsYou`, `relationship: 'following'` when you follow
-them, `links` (their X profile, and their website), and their location as a fact. Never posts.
+`createdAt`, `counts` (`followers`, `following`, `posts`), `followsYou`, `banner`, `badges` (verified, a verified
+organization or government account, and X's own label on the account), `links` (their X profile, and their website),
+their location as a fact, and `relationship` as X says you stand with them: `blocked`, `following`, `requested` (a
+protected account you asked), or `stranger` when X says you do not follow them (left out when X says nothing, as in
+some notification rows). Never posts.
 
 ### `profile`
 
@@ -339,10 +391,13 @@ X shows it) and `more`: the page's Bottom cursor ("Show more replies"), else Sho
 ShowMoreThreadsPrompt, or null. Asked again with that `cursor`, the answer is the next page: more modules, and posts
 added to a chain already shown (`TimelineAddToModule`) as one more chain; `focal` may be absent then. A module's own
 "Show replies" cursor (ShowMore) is not followed. Promoted entries (`promoted-…`, `promotedMetadata`) and "Discover
-more" (`tweetdetailrelatedtweets-…`) are left out; posts that are gone (`TweetTombstone`, unavailable) are dropped and
-counted (`post.TweetTombstone`). Every `PostFact` (here, in profiles and in the feed) carries `root`, the thread's first
+more" (`tweetdetailrelatedtweets-…`) are left out. A post above the focal one that X will not show (a
+`TweetTombstone`: deleted, from a protected or suspended account, limited by its author) stays in `ancestors` as a
+post with `unavailable` set to X's own words for it, empty `text` and its time from its id, so the thread keeps its
+shape; a gone reply is dropped and counted (`post.TweetTombstone`), and a quoted post that is gone is a `quoteOf`
+with `unavailable`. Every `PostFact` (here, in profiles and in the feed) carries `root`, the thread's first
 post (`legacy.conversation_id_str`). Identity facts for every author come first. A post X does not give (deleted,
-protected, unknown) fails with "X did not give this post".
+protected, unknown) fails with "X did not give this post", followed by X's words when the page showed any.
 
 The copy the hook forwards of a TweetDetail answer may hold 200,000 nodes (60,000 for other answers), and its cursor
 entries are copied first, so a long thread cut short still says where more replies are (`detail.too-big` counts a
@@ -389,19 +444,25 @@ factories (`actions`, `reactors` above), made **once, when the command comes**: 
 retried after. A write goes at a person's pace (the DMs' writing pace: 1.2-2.1 s after the last write ended); a read of
 who liked goes at the reading pace (2.5-6 s, shared with every other read). Every `PostFact` the extractor gives
 (threads, profiles, the feed, a post just made) carries `viewer: { liked, reposted }`, from the post's
-`legacy.favorited` and `legacy.retweeted` as X answered them for this account (left out when X sends neither).
+`legacy.favorited` and `legacy.retweeted` as X answered them for this account (left out when X sends neither), with
+`bookmarked: true` when you bookmarked it (`legacy.bookmarked`; never `false`, so a post you did not bookmark says
+nothing).
 
 Capabilities: `postActions`, `publish` and `unpublish` when `store`, `endpoints` and `actions` are found;
 `postReactors` when `store` and `endpoints` are found and `reactors` is found or pending; `postMedia` (pictures and
-video on `publish`) when `actions` is found too and `upload` is found or pending.
+video on `publish`) when `actions` is found too and `upload` is found or pending; `postBookmarks` with `actions`;
+`postVote` when `cards` and `posts` are found, `postPoll` when `cards` and `actions` are; `resolve` with `profiles`,
+`connect`, `disconnect` and `block` when `profiles` and `people` are.
 
 ### `postAct`
 
 `{ t: 'postAct', post, act }`: `like` calls the factory's `like({ id })` (FavoriteTweet `{ tweet_id }`), `unlike`
 `unlike({ id })` (UnfavoriteTweet), `repost` `retweet({ id })` (CreateRetweet `{ tweet_id }`), `unrepost`
-`unretweet({ id })` (DeleteRetweet `{ source_tweet_id }`). No `promotedContent` is passed (that is for ads). The
-answer is a `PostViewer` with the one flag the act sets: `{ liked: true }`, `{ liked: false }`, `{ reposted: true }`,
-`{ reposted: false }`; the other flag is not read (ask `post` for the whole post). When X answers that it is so
+`unretweet({ id })` (DeleteRetweet `{ source_tweet_id }`), `bookmark` `bookmark({ id })` (CreateBookmark
+`{ tweet_id }`) and `unbookmark` `unbookmark({ id })` (DeleteBookmark). No `promotedContent` is passed (that is for
+ads). The answer is a `PostViewer` with the one flag the act sets: `{ liked: true }`, `{ liked: false }`,
+`{ reposted: true }`, `{ reposted: false }`, `{ bookmarked: true }`, `{ bookmarked: false }`; the other flags are not
+read (ask `post` for the whole post). When X answers that it is so
 already (code 139 for a like, 327 for a repost) the act counts as done. Any other failure fails the call with X's
 words: the page's API client rejects with an ApiError whose `errors` hold X's codes and messages (the message after
 its "Kind: " prefix, as the client cuts it); the first message is the error, else the error's own message.
@@ -443,6 +504,41 @@ is made or has failed. (On a page with the older `upload(file, options)`, each f
 video is given `videoLimits`: 140 s, 512 MB.) The ids go into `sendTweet`'s options as `media_ids: '<id>,<id>'`, which
 the builder turns into `media.media_entities`. A file X refuses fails the call with X's words ("X did not take file 2:
 …"), and nothing is posted. A post with a video may take up to 5 minutes (the call's own limit).
+
+**A poll** (`poll: { options, minutes }`, capability `postPoll`): 2 to 4 choices of at most 25 characters, running 5
+minutes to 7 days, with words and nothing else (no media, no quote), checked before the page is asked
+(`postPollProblem`, a sentence each: "A poll on X has 2 to 4 choices."). The poll is a card: the hook dispatches the
+composer's own `createPoll(null, { choices, durationMinutes })` on the page's store (the `cards` hook), which answers
+`{ status: 'OK', card_uri }`, and names that card on the post (`sendTweet`'s `card_uri`). The post read back has
+`poll`.
+
+### `postVote`
+
+`{ t: 'postVote', post, options }` → the `PostFact` with its poll as X then counts it (capability `postVote`). X
+takes exactly one choice (`options: ['1']` … `['4']`, the choice's place) and never takes a vote back. The hook reads
+the post alone first (its card: `{ uri, name }`, which may have closed), puts the card where the page keeps cards
+when it is not there (the slice's own `fetchOne([uri], { name })`: the page's `vote` reads the card's name from its
+store and throws without it), then dispatches the page's `vote(uri, { tweetId, selectedIndex })`, once, at the
+writing pace, and reads the post again. X counts a vote a moment after it takes it, so the answer adds your own vote
+to the counts when X has not yet. "That post has no poll.", a closed poll and a second vote fail in a sentence (the
+last two in X's words).
+
+### Following: `resolve`, `add`, `remove`
+
+`{ t: 'resolve', ref: { network: 'x', kind: 'person', handle } }` → an `AddPreview`: who that handle (or user id) is,
+as their profile's head says (`fetchOneUserByScreenName({ screen_name })`, or `fetchOneUser` for an id): name,
+picture, bio, followers, `relationship`, and `actions`: `follow` for a stranger (when `people` is found) and
+`message`. Nobody is told and nothing is followed; a protected account carries a note that following asks first.
+Nobody by that name is "X has nobody by that name.".
+
+`{ t: 'add', ref, action: 'follow' }` looks them up the same way, then calls the people actions' `follow({ id_str })`
+(REST `friendships/create`), once. Someone you follow already is answered as they stand, with nothing sent; a
+protected account answers `relationship: 'requested'` and `pending`. A `relationship` event tells the hub.
+`{ t: 'remove', identity, relationship }` unfollows (`friendships/destroy`), cancels a follow request, or unblocks
+(`blocks/destroy`), only when X still says what the owner saw: otherwise "That changed; look again." and nothing is
+sent. `{ t: 'block', target: { kind: 'identity', nativeId }, unblock? }` → `{ blocked }` (capability `block`, with
+`people`): the people actions' `block` or `unblock` (`blocks/create`, `blocks/destroy`), once, and a `relationship`
+event. X has no block for a group. Muting someone is in the hook (`relate`) with no command of its own yet.
 
 ### `unpublish`
 
@@ -590,7 +686,11 @@ message text, a notification's words, a person's name or handle (the account's o
   the message again with `editedTs` (when it was seen). Live only when newer than what was announced in that
   conversation and less than 15 minutes old.
 - **Deletes**: a message the client hides (`hiddenState` names a reason: not `Visible`, `None` or `NeverHidden`; a state
-  with no name counts as shown), or one gone from inside the range the page has loaded.
+  with no name counts as shown), or one gone from inside the range the page has loaded. XChat takes an unsent message
+  out of the list, so the newest one unsent is past the list's end: it is a delete when the list reaches the
+  conversation's newest message (`newest`: not a page cut off before a time, not loading) and the inbox row names
+  nothing as new as it (`lastSeq` below the message's). The state's `mostRecentMessageId` is no check of it: it keeps
+  naming a message after that one is unsent.
 - **Read state**: from the inbox row (unread count, up to the last read message when it is known).
 - **Typing**: from the inbox's typing indicators (start, and stop when gone; 8 s).
 - **Groups**: a group's description is its `topic`; a conversation you muted on X has `mute: { level: 'none' }`.
@@ -599,7 +699,31 @@ message text, a notification's words, a person's name or handle (the account's o
   block; a group someone put you in is `kind: 'invite'` with its name and size, answered only with accept (X's
   list answers one-to-ones only, and its conversation bar has no decline for groups). The request's conversation is
   announced and read as any other (quietly); the hub keeps it quiet until it is accepted.
-- **Attachments**: `x-media://…` references, fetched through the page; kind from the mime or X's media type.
+- **Attachments**: `x-media://…` references, fetched through the page; kind from the mime or X's media type. Only a
+  file is an attachment: what else a message holds is below ("What a message holds beyond words and files").
+
+## What a post holds beyond words and pictures
+
+Every `PostFact` (the feed, Home, profiles, threads, likes, a post just made) carries what X shows on the post:
+
+- **Video and GIFs**: `media[]` of kind `video` or `gif` has `durationMs` and `play`: the MP4 a `<video>` plays by
+  itself, picked from `video_info.variants` as the best one at 2.5 Mbit/s or less, else the smallest (HLS playlists
+  are left out), with its size from the file's address. An X GIF is a silent MP4 that loops. `warning` is X's own
+  label on a picture or video ("Adult content", "Graphic violence", from `sensitive_media_warning`).
+- **A link's card** (`card`): `url`, `title`, `description`, `site`, `image`, `size` (`summary` is small,
+  `summary_large_image` large) and `kind` for a `player`, a Space (`audio`), a broadcast (`live`) or an app; the
+  newer `unified_card` is read for its first link and picture. The card's own short link is taken from the end of the
+  text, as X's page does.
+- **A poll** (`poll`, never beside `card`: on X the poll is the card): `question` is `''` (the post's words are the
+  question), `options` with ids `'1'`…`'4'`, `expires`, `counts` and `voters`, `ended` once X says the counts are
+  final, and `mine` when this account voted. X sends no counts on an open poll you have not voted in.
+- **An X Article**: `title`, the preview as `text`, the cover as media, and on the post's own page `article`: its
+  body as Markdown, made from the editor's blocks (headings, lists, quotes, code, links, bold and italic, pictures,
+  dividers, embedded posts as links). Without a body, a `card` to the article.
+- **A Community Note** (`note: { text, url }`), **an edited post** (`edited`, when this id is a later edit), **a
+  Community** (`place`), **who can reply** (`replies`, from `conversation_control.policy`: `Community` is people the
+  author follows, `ByInvitation` people it mentions, `Verified` verified accounts), **bookmarks**
+  (`counts.bookmarks`, `viewer.bookmarked`), and **a post X does not show** (`unavailable`, see `post`).
 
 ## Your likes
 
@@ -704,7 +828,8 @@ bundles; only using a signed-in page shows:
 - whether opening a conversation marks it read by any other route than `VisibleReadableItemsChanged` (the UI's
   `UiShown`, the component itself);
 - whether `DeleteMessageForAll` takes `deletableMessage.message` or the item, and `ReactionPickerItemClick` the item;
-- how the composer's `rightButton` behaves with attachments, and how media resolves (`localOrRemoteUri`, blobs);
+- how the composer's `rightButton` behaves with attachments; how a video, a voice message or a file in an encrypted
+  conversation is drawn (a picture's blob was read on x.com on 2026-11-30; the others are as the fake draws them);
 - the PIN modes, and whether a new browser always goes to `/i/chat/pin/…`;
 - the inbox's paging (`hasMoreItemsInfo`).
 - whether the inbox's `previewItems` carry the Requests row as read here, or only `messageRequestsButton` (then the
@@ -814,7 +939,10 @@ and path templates only, never a body or an id.
   status and capabilities (`status.test.ts`), pacing (`pace.test.ts`), the feed and profiles (`feed.test.ts`, with X's
   GraphQL built by `feed-fixtures.ts`), requests, About and the facts of what is made from here (`gaps.test.ts`).
 - `test/x-browser.test.ts`: the extractor in its real sandbox against the fake (`test/fake-x.ts`), skipped without
-  Xvfb, chromium and x11vnc.
+  Xvfb, chromium and x11vnc (`DITHER_BINS`, nix/README.md). The fake's server (`test/fake-x-feed.ts`) also follows,
+  blocks, bookmarks, looks people up by handle and runs polls (the cards API); its chat core
+  (`extractors/x/test/fake-page/dm-core.js`) has the attachment classes, call cards, notices, read marks and
+  read-only reasons by X's own names.
 - `bun scripts/verify-x.ts [--keep]`: the same end to end with a throwaway manager process (port 18575), as the page
   and dither-chat use it (the page's API signed in with that manager's CLI token).
 

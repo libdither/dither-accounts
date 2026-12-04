@@ -80,6 +80,8 @@ export interface MapContext {
   aciOfNumber?: (number: string) => string | undefined;
   /** Whether a group's conversation fact is already known. Unknown groups get a stub and a refresh. */
   knownGroup?: (groupId: string) => boolean;
+  /** Whether there is a 1:1 with this peer already. Defaults to yes. */
+  hasDirect?: (peer: string) => boolean;
   /** Sticker manifest lookup: emoji and content type. */
   sticker?: (packId: string, stickerId: number) => { emoji?: string | null; contentType?: string | null } | undefined;
   /** Display name for system messages ("Alice updated the group."). */
@@ -423,7 +425,7 @@ export function mapReceive(rcv: SigReceive, ctx: MapContext): MapResult {
   const b: Build = { ctx, out };
   const fromSelf = source === ctx.self;
   if (rcv.exception && !fromSelf && !envelopeContent(env) && undecryptable(rcv.exception.type)) {
-    undecrypted(b, env, source);
+    if (!groupOnly(rcv.exception.message)) undecrypted(b, env, source);
     return out;
   }
 
@@ -477,12 +479,23 @@ const envelopeContent = (env: SigEnvelope) => !!(env.dataMessage || env.editMess
 export const undecryptable = (type: string | null | undefined) => !/Duplicate|SelfSend/i.test(type ?? '');
 
 /**
- * Someone's message that signal-cli could not decrypt: a system line in your 1:1 with them, as Signal's own clients put
- * it, with nothing of its content (there is none). Once per envelope; nothing is asked of anyone, and signal-cli's own
- * retry request, when it makes one, stays its business. The line has an id of its own, so the message coming again
- * decrypted (a retry keeps its timestamp, maybe in a group) does not land on it.
+ * A failure only a group message has: its sender key ("missing sender key state for distribution ID …"). It was sent
+ * in a group, and signal-cli's error does not say which, so it gets no line: a line in the 1:1 would put it where it was
+ * not sent, and make a 1:1 nobody opened. The sender's client sends it again when asked (signal-cli asks), and then it
+ * lands in its group as itself.
+ */
+export const groupOnly = (message: string | null | undefined) => /sender ?key/i.test(message ?? '');
+
+/**
+ * Someone's message that signal-cli could not decrypt: a system line in your 1:1 with them, when you have one, as
+ * Signal's own clients put it, with nothing of its content (there is none). Once per envelope; nothing is asked of
+ * anyone, and signal-cli's own retry request, when it makes one, stays its business. The line has an id of its own, so
+ * the message coming again decrypted (a retry keeps its timestamp, maybe in a group) does not land on it.
  */
 function undecrypted(b: Build, env: SigEnvelope, source: string) {
+  // Only in a 1:1 you have: one that failed with a session error can still have been sent in a group (to each member
+  // on their own), and a line is no reason to make a 1:1 the sender never opened.
+  if (!(b.ctx.hasDirect?.(source) ?? true)) return;
   if (!(b.ctx.once?.(`undecrypted:${source}:${env.timestamp}`) ?? true)) return;
   const conversation = ensureDirect(b, source);
   const who = b.ctx.nameOf?.(source) || env.sourceName || env.sourceNumber || 'someone';

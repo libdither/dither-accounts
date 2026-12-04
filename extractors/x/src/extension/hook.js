@@ -217,6 +217,35 @@
   const boolOf = (v) => (typeof v === 'boolean' ? v : null);
   const numOf = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'bigint' ? Number(v) : null);
   const enumName = (v) => (v && typeof v === 'object' && typeof get(v, 'name') === 'string' ? get(v, 'name') : typeof v === 'string' ? v : null);
+  /**
+   * Which case of a Kotlin enum or sealed class a value is, by name. X writes some states as enums (their entry's
+   * `name`) and others as sealed classes of objects (the composer's `rightButton` is a `RightButtonState`:
+   * `SendActive`, `SendInactive`, `VoiceButton`), and has moved one to the other between builds: either way the name
+   * is the same word.
+   */
+  const stateName = (v) => enumName(v) || (v && typeof v === 'object' ? kname(v) : null);
+  /**
+   * A length of time in ms: a number or bigint (ms), a Kotlin Long (its valueOf), or a Kotlin Duration, whose only
+   * unminified face is its text ("15.085s", "1m 30s", "2h 3m", "500ms").
+   */
+  function durOf(v) {
+    if (v == null || typeof v === 'boolean') return null;
+    if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? Math.round(v) : null;
+    if (typeof v === 'bigint') return Number(v);
+    if (typeof v !== 'object') return null;
+    const w = get(v, 'inWholeMilliseconds');
+    if (w != null && Number.isFinite(Number(w))) return Math.round(Number(w));
+    let text = '';
+    try {
+      text = String(v);
+    } catch (e) {}
+    if (/^\d+(\.\d+)?$/.test(text)) return Math.round(Number(text));
+    if (!/^(\d+(\.\d+)?(d|h|m|s|ms|us|ns)\s?)+$/.test(text) || text.length > 60) return null;
+    const unit = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000, ms: 1, us: 0.001, ns: 0.000001 };
+    let ms = 0;
+    for (const m of text.matchAll(/(\d+(?:\.\d+)?)(ms|us|ns|d|h|m|s)/g)) ms += Number(m[1]) * unit[m[2]];
+    return Math.round(ms);
+  }
   const urlOf = (v) => {
     const s = typeof v === 'string' ? v : idOf(v);
     return s && /^(https?:|blob:|data:)/.test(s) ? s : null;
@@ -655,8 +684,23 @@
       lastTs: msOf(get(pv, 'timestamp')),
       lastReadSeq: seqOf(get(pv, 'lastReadSequenceNumber')),
       lastSeq: seqOf(first(latest, ['sequenceNumber'])) || seqOf(get(pv, 'sequenceNumber')),
+      mark: rowMark(pv, latest),
       users: usersIn(md, 20),
     };
+  }
+  /**
+   * What a row shows of the newest thing in its conversation, as one short mark (never the words). A reaction, an
+   * edit or an unsend changes the row without a new message's sequence number: `previewLatestSeqNum` and the time
+   * move for a reaction (`lastReaction` is then set), the preview's words for an edit or an unsend of the newest
+   * message. The extractor looks at the conversation again when the mark changes.
+   */
+  function rowMark(pv, latest) {
+    if (!latest) return null;
+    const lr = get(latest, 'lastReaction');
+    const parts = [seqOf(get(latest, 'previewLatestSeqNum')), seqOf(get(latest, 'sequenceNumber')), msOf(get(pv, 'timestamp')), strOf(get(latest, 'messageText')), lr == null ? '' : kname(lr) || 'reaction', boolOf(get(latest, 'reactedByMe'))];
+    let h = 0x811c9dc5;
+    for (const ch of parts.join('|')) h = Math.imul(h ^ ch.codePointAt(0), 0x01000193) >>> 0;
+    return h.toString(36);
   }
 
   // ----------------------------------------------------------- conversations
@@ -703,10 +747,14 @@
     const messages = [];
     const other = {};
     const shown = beforeMs && beforeMs !== Infinity ? items.filter((it) => (msOf(first(it, ['created', 'createdAt'])) || 0) < beforeMs) : items;
+    const notices = [];
     for (const it of shown.slice(-400)) {
       if (!isMessage(it)) {
         const n = kname(it) || 'plain';
         other[n] = (other[n] || 0) + 1;
+        // What the conversation says between messages: who joined or left, a new name, a call, a pin.
+        const notice = n === 'InformationalItem' ? noticeRaw(it, conv) : null;
+        if (notice) notices.push(notice);
         continue;
       }
       const m = itemRaw(it, conv);
@@ -717,10 +765,15 @@
       conv,
       legacy: boolOf(get(st, 'isLegacy')),
       participants: arr(get(st, 'currentParticipantIds')).map(idOf).filter(Boolean),
-      readOnly: !!get(st, 'readOnlyReason'),
+      readOnly: !!readOnlyOf(e.dm, st),
+      readOnlyReason: readOnlyOf(e.dm, st),
       older: !!first(ci, ['olderItemsInfo']) || !!first(st, ['olderItemsInfo']),
+      // The list is whole up to the conversation's newest message: nothing cut off by `beforeMs`, and not mid-load.
+      // (`mostRecentMessageId` on the state is no check of it: it keeps naming a message after that one is unsent.)
+      newest: shown === items && boolOf(get(ci, 'isLoading')) !== true && boolOf(get(ci, 'didPullFail')) !== true,
       quiet: quiet.has(conv),
       messages,
+      notices,
       other,
     };
     const key = JSON.stringify(raw);
@@ -731,6 +784,87 @@
     return raw;
   }
   const isMessage = (it) => !!it && typeof it === 'object' && get(it, 'sequenceNumber') != null && ('textContent' in it || 'attachments' in it);
+  /**
+   * Why nothing can be written in a conversation, by X's own name for it (`ReadOnlyReason`: InboxClosed, IsBlockingMe,
+   * NeedsPremium, RemovedFromGroup, …), from the conversation's state or its composer's; null when it can.
+   */
+  function readOnlyOf(dm, st) {
+    let comp = null;
+    try {
+      comp = valueOf(get(get(dm, 'composer'), 'state'));
+    } catch (e) {}
+    const r = get(st, 'readOnlyReason') || get(comp, 'readOnlyReason');
+    if (r) return stateName(r) || 'Unknown';
+    return get(comp, 'isReadOnly') === true || get(st, 'isReadOnly') === true ? 'Unknown' : null;
+  }
+  /** A person inside a notice: a user with a handle, or just an id. */
+  const whoOf = (v) => {
+    const u = userRaw(v) || usersIn(v, 1)[0] || null;
+    return { id: (u && u.id) || idOf(first(v, ['userId', 'senderId', 'id'])) || idOf(v), user: u };
+  };
+  /**
+   * An item that is no message (`InformationalItem(id, contents, created, sequenceNumber)`): its contents' class says
+   * what happened (AddedGroupMembers, ChangedGroupTitle, AVCallMissed, MessagePinned, DefaultTtlChanged, …) and holds
+   * who did it (`sender`), to whom (`affectedUserIds`, `affectedParticipants`) and the new value. Date lines
+   * (DateChanged, NewMessageDate) are X's layout, not events: left out.
+   */
+  function noticeRaw(it, conv) {
+    const c = get(it, 'contents');
+    const kind = kname(c);
+    if (!kind || kind === 'DateChanged' || kind === 'NewMessageDate') return null;
+    const id = idOf(get(it, 'id'));
+    const seq = seqOf(get(it, 'sequenceNumber'));
+    const ts = msOf(first(it, ['created', 'createdAt'])) || msOf(get(c, 'timestamp'));
+    if ((!id && !seq) || !ts) return null;
+    const sender = first(c, ['sender', 'senderInfo', 'disabledBy', 'owner']);
+    const who = sender ? whoOf(sender) : { id: null, user: null };
+    const people = usersIn(get(c, 'affectedParticipants'), 50);
+    const ids = arr(get(c, 'affectedUserIds')).map((x) => idOf(x)).filter(Boolean).slice(0, 50);
+    for (const u of people) if (!ids.includes(u.id)) ids.push(u.id);
+    const other = get(c, 'otherUser');
+    return {
+      id: id || `seq:${seq}`,
+      conv,
+      seq,
+      ts,
+      kind,
+      sender: who.id,
+      senderUser: who.user,
+      mine: boolOf(get(c, 'senderIsCurrentParticipant')),
+      users: ids,
+      people,
+      text: strOf(first(c, ['newTitle', 'newDescription', 'previewText'])),
+      removed: boolOf(get(c, 'removed')),
+      ttlMs: durOf(get(c, 'newTtl')),
+      audioOnly: boolOf(get(c, 'isAudioOnly')),
+      group: boolOf(get(c, 'isGroupCall')),
+      received: boolOf(get(c, 'isReceived')),
+      durationMs: durOf(get(c, 'duration')),
+      accountDeleted: boolOf(get(c, 'accountDeleted')),
+      pinned: stateName(get(c, 'attachmentKind')),
+      other: other ? whoOf(other).id : null,
+    };
+  }
+  /** The links and mentions X marked in a text: `[{ url, expanded }]` (a t.co link and where it goes) and mentioned ids. */
+  function entitiesRaw(list) {
+    const links = [];
+    const mentions = [];
+    for (const e of arr(list).slice(0, 100)) {
+      const url = strOf(get(e, 'url'));
+      const expanded = strOf(get(e, 'expandedUrl'));
+      if (url && expanded && url !== expanded && /^https?:/.test(expanded)) links.push({ url, expanded });
+      const uid = idOf(get(e, 'userId'));
+      if (uid && typeof get(e, 'screenName') === 'string') mentions.push({ id: uid, handle: get(e, 'screenName') });
+    }
+    return { links, mentions };
+  }
+  /** A call's card on a message (`AVCallCardStarted`, `AVCallCardEnded(duration)`, `AVCallCardMissed`), or null. */
+  function callRaw(card) {
+    const n = kname(card);
+    const m = n ? /^AVCallCard(Started|Ended|Missed)$/.exec(n) : null;
+    if (!m) return null;
+    return { state: m[1].toLowerCase(), audioOnly: boolOf(get(card, 'isAudioOnly')), group: boolOf(get(card, 'isGroupCall')), received: boolOf(get(card, 'isReceived')), durationMs: durOf(get(card, 'duration')) };
+  }
   function itemRaw(it, conv) {
     const id = idOf(get(it, 'id'));
     const seq = seqOf(get(it, 'sequenceNumber'));
@@ -740,7 +874,23 @@
     const reply = get(it, 'replyPreview');
     const info = get(it, 'messageInfo');
     const hidden = get(it, 'hiddenState');
+    const fwd = get(it, 'forwardedMessage');
+    const ents = entitiesRaw(get(it, 'textEntities'));
+    const fwdEnts = fwd ? entitiesRaw(get(fwd, 'textEntities')) : null;
+    const seen = get(info, 'seenBy');
+    const ttl = get(info, 'timeToLive');
     return {
+      links: ents.links.concat(fwdEnts ? fwdEnts.links : []),
+      mentions: ents.mentions,
+      call: callRaw(get(it, 'avCallCard')),
+      forwardText: fwd ? strOf(first(fwd, ['fullText', 'text'])) : null,
+      // Whether the other side read it (`ReadStatus`: Sent, Read), and in a group by whom X says (`SeenBy`: Everyone, or a count).
+      read: stateName(get(info, 'readStatus')),
+      seenBy: seen ? kname(seen) === 'Everyone' ? 'everyone' : numOf(get(seen, 'count')) : null,
+      // A disappearing message: how long it lives (`MessageInfoTTL(ttlStartedAt, timeToLive)`), and since when.
+      ttlMs: ttl ? durOf(get(get(ttl, 'timeToLive'), 'duration')) ?? durOf(get(ttl, 'timeToLive')) ?? durOf(ttl) : null,
+      ttlFrom: ttl ? msOf(get(ttl, 'ttlStartedAt')) : null,
+      replyGone: reply ? kname(reply) === 'Unavailable' : null,
       id: id || `seq:${seq}`,
       conv,
       kind: kname(it),
@@ -795,20 +945,56 @@
     list.slice(0, 20).forEach((a, i) => {
       if (!a || typeof a !== 'object') return drop('attachment');
       const dim = get(a, 'dimensions') || get(a, 'dimension');
+      // What it is beyond a file (`MessageItemAttachment`): a post (`Post(postId, url, displayUrl, postState)`), a
+      // link's card (`UrlCard.Resolved(source, bannerImage, faviconImage)`: the title, site and address are on it and
+      // on its `source`), a card X draws itself (UnifiedCard, Jetfuel: a url), a payment, something this client does not
+      // know (Unknown), or media held until the request is accepted (BlockedUntilAccepted).
+      const k = kname(a);
+      const src = get(a, 'source');
+      const postId = idOf(get(a, 'postId'));
+      const what = postId ? 'post' : src || get(a, 'urlToOpen') != null ? 'card' : k === 'UnifiedCard' || k === 'Jetfuel' ? 'embed' : get(a, 'receiptToken') != null ? 'payment' : k === 'Unknown' ? 'unknown' : k === 'BlockedUntilAccepted' ? 'blocked' : 'media';
+      const banner = first(a, ['bannerImage']) || get(src, 'bannerImage');
       out.push({
+        what,
+        post: what === 'post' ? sharedPostRaw(a, postId) : null,
+        card: what === 'card' ? { url: urlOf(get(a, 'urlToOpen')) || urlOf(first(src, ['urlToOpen', 'url'])), title: strOf(get(a, 'displayTitle')) ?? strOf(get(src, 'displayTitle')), site: strOf(get(a, 'displayHostname')) ?? strOf(get(src, 'displayHostname')), image: urlOf(first(banner, ['url', 'uri'])) || urlOf(banner), state: k } : what === 'embed' ? { url: urlOf(get(a, 'url')), title: null, site: null, image: null, state: k } : null,
+        payment: what === 'payment' ? { amountMicro: numOf(get(a, 'amountMicro')) ?? (Number.isFinite(Number(get(a, 'amountMicro'))) ? Number(get(a, 'amountMicro')) : null), currency: strOf(get(a, 'currency')) || stateName(get(a, 'currency')), memo: strOf(get(a, 'memo')), pending: boolOf(get(a, 'isPending')) } : null,
+        durationMs: durOf(first(a, ['duration', 'durationMillis'])),
         index: i,
         id: idOf(first(a, ['attachmentId', 'mediaId', 'id', 'mediaHashKey'])),
         kind: kname(a),
-        type: enumName(first(a, ['mediaType', 'type'])),
+        type: stateName(first(a, ['mediaType', 'type'])),
         mime: strOf(first(a, ['mimeType', 'contentType'])),
         name: strOf(first(a, ['originalFilename', 'filename'])),
-        size: numOf(first(a, ['fileSize', 'size'])),
+        size: numOf(first(a, ['fileSize', 'size'])) ?? numOf(get(get(a, 'fileSize'), 'bytes')),
         width: numOf(first(dim, ['width', 'w'])),
         height: numOf(first(dim, ['height', 'h'])),
-        url: urlOf(first(a, ['localOrRemoteUri', 'previewUrl', 'url', 'legacyMediaUrl', 'uri'])),
+        // A legacy DM's file has an address here. An encrypted conversation's (`Media.FromServer`) has none: its
+        // `uriToLoad` and `uriState` (`ResolvedMedia(uri, loadImageUriOrUrl)`) hold a key of the client's own, taken
+        // only should X put an address there, and cmdMedia reads the file from what the page drew.
+        url: urlOf(first(a, ['localOrRemoteUri', 'previewUrl', 'url', 'legacyMediaUrl', 'uri'])) || urlOf(first(get(a, 'uriState'), ['uri', 'loadImageUriOrUrl'])) || urlOf(get(a, 'uriToLoad')),
       });
     });
     return out;
+  }
+
+  /**
+   * A post sent in a message, as far as the client has it: its id and address always; once X resolved it
+   * (`ResolvedPost(post)`: a ContextualPost around a CanonicalPost) its words, time, author and first pictures.
+   * `state` otherwise says why not (NeedsResolution, FailedToLoad, PostNotVisibleOrDeleted).
+   */
+  function sharedPostRaw(a, postId) {
+    const ps = get(a, 'postState');
+    const state = kname(ps);
+    const ctxPost = get(ps, 'post');
+    const cp = get(ctxPost, 'canonicalPost') || ctxPost;
+    const author = cp ? userRaw(get(cp, 'author')) || usersIn(get(cp, 'author'), 1)[0] || null : null;
+    const media = [];
+    for (const m of arr(get(cp, 'media')).slice(0, 4)) {
+      const u = urlOf(first(m, ['previewUrl', 'mediaUrlHttps', 'url', 'thumbnailUrl'])) || urlOf(first(get(m, 'image') || get(m, 'preview'), ['url', 'mediaUrlHttps']));
+      if (u) media.push({ url: u, type: stateName(first(m, ['type', 'mediaType'])) });
+    }
+    return { id: postId, url: urlOf(get(a, 'url')), state, text: cp ? strOf(get(cp, 'text')) : null, ts: cp ? msOf(get(cp, 'timestamp')) : null, author, media };
   }
 
   /**
@@ -1252,10 +1438,13 @@
     await sleep(human(250, 700));
     const st = await waitFor(() => {
       const s = composerState(dm);
-      return s && enumName(get(s, 'rightButton')) === 'SendActive' ? s : null;
+      return s && stateName(get(s, 'rightButton')) === 'SendActive' ? s : null;
     }, 6000, 'the send button').catch(() => {
       const s = composerState(dm);
-      throw new Error(`the composer did not offer to send (${enumName(get(s, 'rightButton')) || 'no button'})`);
+      // X's own reason when the conversation takes no messages (a closed inbox, a block): the extractor words it.
+      const why = readOnlyOf(dm, valueOf(get(dm, 'state')));
+      if (why) throw new Error(`read-only: ${why}`);
+      throw new Error(`the composer did not offer to send (${stateName(get(s, 'rightButton')) || 'no button'})`);
     });
     onEvent(comp, new C.RightButtonClicked(get(st, 'rightButton')));
   }
@@ -1263,8 +1452,12 @@
     for (const it of itemsOf(dm)) {
       const id = idOf(get(it, 'id')) || `seq:${seqOf(get(it, 'sequenceNumber'))}`;
       if (before.has(id)) continue;
-      if (get(it, 'alignsToViewerSide') === false) continue;
-      if (text != null && strOf(get(it, 'textContent')) !== text && strOf(get(it, 'fullText')) !== text) continue;
+      if (!isMessage(it) || get(it, 'alignsToViewerSide') === false) continue;
+      const said = strOf(get(it, 'textContent')) ?? strOf(get(it, 'fullText'));
+      // A message that was only a link comes back without words when X turns the link into what it shows: a post
+      // or a card (an `AttachmentOnly` item).
+      const onlyLink = said == null && /^https?:\/\/\S+$/.test(text || '') && (get(it, 'attachment') != null || arr(get(it, 'attachments')).length > 0);
+      if (text != null && said !== text && strOf(get(it, 'fullText')) !== text && !onlyLink) continue;
       return id;
     }
     return null;
@@ -1286,7 +1479,7 @@
     const C = need('ChatComposerEvent');
     const st = await waitFor(() => {
       const s = composerState(dm);
-      return s && enumName(get(s, 'rightButton')) === 'SendActive' ? s : null;
+      return s && stateName(get(s, 'rightButton')) === 'SendActive' ? s : null;
     }, 60_000, 'the attachment to be ready');
     onEvent(composerOf(dm), new C.RightButtonClicked(get(st, 'rightButton')));
   }
@@ -1441,14 +1634,82 @@
       return { count: raw ? raw.messages.length : 0, more: !!(raw && raw.older), rounds, ...(times.length ? { oldest: Math.min(...times) } : {}) };
     });
   }
-  /** A media file the page shows: a blob it already has, or a twimg URL fetched with its cookies, as an <img> would. */
+  /** A DOM node's fiber, as React keeps it on the node. */
+  function fiberOf(el) {
+    try {
+      for (const k of Object.keys(el)) if (k.startsWith('__reactFiber$')) return el[k];
+    } catch (e) {}
+    return null;
+  }
+  /** What the last look for a drawn file saw (counts only): said when it finds none. */
+  let drawnSeen = '';
+  /**
+   * An encrypted conversation's file as the page drew it. The client holds such a file under a key of its own
+   * (`uriToLoad`, not an address anything else can fetch), decrypts it and draws it from a blob: the `<img>`,
+   * `<video>` or `<audio>` under the component that holds this attachment (the nearest above the element), or under
+   * the message's row when no component holds one attachment alone (then the `index`th of the row's).
+   */
+  function drawnMediaUrl(item, index) {
+    const list = arr(get(item, 'attachments'));
+    const a = list[index] || (index === 0 ? get(item, 'attachment') : null);
+    if (!a || typeof a !== 'object') return null;
+    const key = strOf(get(a, 'mediaHashKey'));
+    const isIt = (v) => v === a || (!!key && strOf(get(v, 'mediaHashKey')) === key);
+    const itemId = idOf(get(item, 'id'));
+    const isRow = (v) => v === item || (!!itemId && get(v, 'attachments') !== undefined && idOf(get(v, 'id')) === itemId);
+    const els = [];
+    const visit = (root, depth) => {
+      if (depth > 6) return;
+      let all;
+      try {
+        all = root.querySelectorAll('*');
+      } catch (e) {
+        return;
+      }
+      for (const el of all) {
+        if (el.shadowRoot) visit(el.shadowRoot, depth + 1);
+        if (/^(IMG|VIDEO|AUDIO|SOURCE)$/.test(el.tagName)) els.push(el);
+      }
+    };
+    visit(document, 0);
+    const inRow = [];
+    let blobs = 0;
+    for (const el of els) {
+      const src = String(el.currentSrc || el.src || '');
+      if (!/^(blob:|data:)/.test(src)) continue;
+      blobs++;
+      let f = fiberOf(el);
+      let row = false;
+      for (let i = 0; f && i < 60; i++, f = f.return) {
+        let own = false;
+        try {
+          for (const [, v] of held(f)) {
+            if (isIt(v)) own = true;
+            else if (isRow(v)) row = true;
+          }
+        } catch (e) {}
+        if (own) return src;
+        if (row) break;
+      }
+      if (row) inRow.push(src);
+    }
+    drawnSeen = `${els.length} drawn, ${blobs} from the client, ${inRow.length} in this message`;
+    // The row's files in the order drawn; with one file in the message, its only one.
+    return inRow[index] || (list.length <= 1 ? inRow[0] : null) || null;
+  }
+  /**
+   * A media file the page shows: a blob it already has, a twimg URL fetched with its cookies as an <img> would, or,
+   * for an encrypted conversation's file, the blob the page drew it from (drawnMediaUrl).
+   */
   async function cmdMedia(cmd) {
     return withConversation(cmd.conv, async (dm) => {
       const item = findItem(dm, cmd.conv, cmd.message);
       if (!item) throw new Error('the message is not loaded in this conversation');
-      let a = attachmentsRaw(item)[cmd.index || 0];
+      const index = cmd.index || 0;
+      const a = attachmentsRaw(item)[index];
       if (!a) throw new Error('no such attachment');
-      if (!a.url) {
+      let u = a.url;
+      if (!u) {
         const D = K.DmEvent;
         for (const name of ['ResolveMediaImmediately', 'ResolveMediaIfNeeded']) {
           if (D && fn(D[name])) {
@@ -1458,13 +1719,20 @@
             break;
           }
         }
-        a = await waitFor(() => {
+        drawnSeen = '';
+        let lookedAt = 0;
+        u = await waitFor(() => {
           const it = findItem(dm, cmd.conv, cmd.message);
-          const x = it && attachmentsRaw(it)[cmd.index || 0];
-          return x && x.url ? x : null;
-        }, 20_000, 'the media to load');
+          const x = it && attachmentsRaw(it)[index];
+          if (x && x.url) return x.url;
+          // The page's elements are many: looked through twice a second, not on every tick.
+          if (!it || Date.now() - lookedAt < 500) return null;
+          lookedAt = Date.now();
+          return drawnMediaUrl(it, index);
+        }, 20_000, 'the media to load').catch((e) => {
+          throw new Error(`${e.message}${drawnSeen ? ` (${drawnSeen})` : ''}`);
+        });
       }
-      const u = a.url;
       const local = /^(blob:|data:)/.test(u);
       let host = '';
       try {
@@ -1762,7 +2030,7 @@
       await waitFor(() => {
         scan();
         const st = valueOf(get(dm, 'state'));
-        const trust = enumName(get(get(st, 'messageRequest'), 'trustState'));
+        const trust = stateName(get(get(st, 'messageRequest'), 'trustState'));
         return !dms.has(cmd.conv) || (cmd.answer === 'accept' && trust && trust !== 'RequestReceived');
       }, 20_000, 'X to take the answer').catch(() => {
         throw new Error('X did not take the answer');
@@ -2173,6 +2441,75 @@
     }
     return out;
   }
+  /**
+   * A string's kind, never its text: a link's host when it is one of X's own, else that it is a link, an address of
+   * another scheme (the scheme alone), a key or path (its outline), digits or words.
+   */
+  function strTag(v) {
+    if (/^https?:\/\//.test(v)) {
+      try {
+        const h = new URL(v).hostname;
+        return /(^|\.)(twimg\.com|x\.com|twitter\.com|t\.co)$/.test(h) ? `url:${h}` : 'url';
+      } catch (e) {
+        return 'url';
+      }
+    }
+    if (/^(blob|data):/.test(v)) return v.slice(0, 4);
+    // An address of another kind (a file the client keeps, a scheme of its own): its scheme, or that it is a path.
+    const scheme = /^([a-z][a-z0-9+.-]{1,15}):\/\//i.exec(v);
+    if (scheme) return `scheme:${scheme[1].toLowerCase()}`;
+    // Something written like a key or a path (plain letters, digits and `. _ : / = -` only, with a `/`): its
+    // outline, each run of letters as `a` and of digits as `9`. Nothing of what it says is left.
+    if (/^[A-Za-z0-9._:/=-]{8,400}$/.test(v) && v.includes('/')) return `like:${v.replace(/[A-Za-z]+/g, 'a').replace(/\d+/g, '9').slice(0, 40)}`;
+    if (/^\d+$/.test(v)) return `digits(${v.length})`;
+    return v ? 'string' : 'string(0)';
+  }
+  /** As shapeOf, and into lists (their first element) and strings (strTag): what a kind this hook does not read holds. */
+  function deepShape(v, depth) {
+    if (typeof v === 'string') return strTag(v);
+    if (!v || typeof v !== 'object' || isFlow(v)) return typeTag(v);
+    const list = Array.isArray(v) ? v : fn(get(v, 'asJsReadonlyArrayView')) ? arr(v) : null;
+    if (list) return list.length && depth > 0 ? { list: list.length, of: deepShape(list[0], depth - 1) } : `list(${list.length})`;
+    if (typeof get(v, 'ordinal') === 'number') return typeTag(v);
+    const keys = keysOf(v).filter((k) => !fn(get(v, k)));
+    if (!keys.length || depth <= 0) return typeTag(v);
+    const out = { class: kname(v), keys: {} };
+    for (const k of keys.slice(0, 80)) out.keys[k] = deepShape(get(v, k), depth - 1);
+    return out;
+  }
+  /**
+   * One shape per Kotlin class among a conversation's items and what hangs off them (attachments, the reply and
+   * forward previews, a call card, text entities, the message's info, a notice's contents), so a kind this hook does
+   * not read yet still shows what it holds.
+   */
+  function itemShapes(items) {
+    const out = {};
+    const take = (group, v, depth) => {
+      if (!v || typeof v !== 'object') return;
+      const n = `${group}:${kname(v) || 'plain'}`;
+      if (out[n] || Object.keys(out).length >= 80) return;
+      out[n] = deepShape(v, depth);
+    };
+    for (const it of items) {
+      take('item', it, 1);
+      for (const a of arr(get(it, 'attachments')).slice(0, 8)) take('attachment', a, 4);
+      take('reply', get(it, 'replyPreview'), 3);
+      take('forward', get(it, 'forwardedMessage'), 3);
+      take('call', get(it, 'avCallCard'), 2);
+      take('info', get(it, 'messageInfo'), 3);
+      take('contents', get(it, 'contents'), 3);
+      take('sender', get(it, 'senderInfo'), 2);
+      take('grok', get(it, 'grokReply'), 2);
+      take('booking', get(it, 'bookingLink'), 2);
+      take('response', get(it, 'responseState'), 2);
+      take('status', get(it, 'status'), 2);
+      for (const e of arr(get(it, 'textEntities')).slice(0, 20)) take('entity', e, 2);
+      for (const e of arr(get(it, 'editHistory')).slice(0, 2)) take('edit', e, 2);
+      for (const e of arr(get(it, 'ctas')).slice(0, 4)) take('cta', e, 2);
+      for (const r of arr(get(it, 'reactions')).slice(0, 2)) take('reaction', r, 2);
+    }
+    return out;
+  }
   function diagnose() {
     scan();
     const listState = found.list ? valueOf(get(found.list, 'state')) : null;
@@ -2192,7 +2529,12 @@
         chatItems: shapeOf(ci, 0),
         itemKinds: kinds,
         message: firstMsg ? shapeOf(firstMsg, 1) : null,
+        shapes: itemShapes(items),
+        toolbar: deepShape(get(st, 'toolbarState'), 2),
+        request: deepShape(get(st, 'messageRequest'), 2),
+        readOnly: deepShape(get(st, 'readOnlyReason'), 2),
         composer: shapeOf(composerState(e.dm), 0),
+        rightButton: typeTag(get(composerState(e.dm), 'rightButton')),
       });
     }
     // The event classes' subclasses by name, and how many arguments the ones used here take (a changed signature shows).
@@ -2288,14 +2630,14 @@
   //
   // What comes back is forwarded as a whitelisted copy (FEED_KEYS: the fields feed.ts reads), the rest dropped.
   const CHUNKS = 'webpackChunk_twitter_responsive_web';
-  const FEED_HOOKS = ['webpack', 'store', 'endpoints', 'notifications', 'profiles', 'posts', 'actions', 'reactors', 'home', 'upload'];
+  const FEED_HOOKS = ['webpack', 'store', 'endpoints', 'notifications', 'profiles', 'posts', 'actions', 'reactors', 'home', 'upload', 'people', 'cards'];
   for (const n of FEED_HOOKS) hooks[n] = { ok: false, via: null };
   // Found at the first read (its chunk loads then), not before.
   hooks.notifications.via = 'pending';
   hooks.reactors.via = 'pending';
   hooks.home.via = 'pending';
   hooks.upload.via = 'pending';
-  const feed = { req: null, store: null, api: null, apiVia: null, notif: null, users: null, tweets: null, detail: null, actions: null, reactors: null, home: null, upload: null, lastNotifications: null, lastUser: null, lastTweets: null, lastDetail: null, lastAct: null, lastCreated: null, lastReactors: null, lastHome: null, lastLikes: null, lastDeleted: null, lastUpload: null, loaderChunk: null, notifChunks: null, reactorsChunk: null, reactorsChunks: null, homeChunk: null, homeChunks: null, uploadChunk: null, uploadLoaders: null, uploadChunks: null, uploadTried: null, uploadWords: null, media: null, mediaItems: null, lastMediaAdd: null, lastMediaUpload: null, uploadKey: null, uploadKeys: null };
+  const feed = { req: null, store: null, api: null, apiVia: null, notif: null, users: null, tweets: null, detail: null, actions: null, reactors: null, home: null, upload: null, people: null, lastRelation: null, cards: null, lastVote: null, lastNotifications: null, lastUser: null, lastTweets: null, lastDetail: null, lastAct: null, lastCreated: null, lastReactors: null, lastHome: null, lastLikes: null, lastDeleted: null, lastUpload: null, loaderChunk: null, notifChunks: null, reactorsChunk: null, reactorsChunks: null, homeChunk: null, homeChunks: null, uploadChunk: null, uploadLoaders: null, uploadChunks: null, uploadTried: null, uploadWords: null, media: null, mediaItems: null, lastMediaAdd: null, lastMediaUpload: null, uploadKey: null, uploadKeys: null };
   const srcOf = (f) => {
     try {
       return cloak.textOf(f) || '';
@@ -2373,7 +2715,7 @@
   }
 
   // Module sources are read once each (a set of the ids looked at), for the words below.
-  const MARKS = { users: 'fetchOneUser:(', tweets: 'fetchUserTweets:(', detail: 'fetchTweetDetail:(', actions: 'sendTweet:function(', reactors: 'fetchLikedBy:(', notifications: 'fetchNotifications:(', home: 'fetchHomeLatest(', upload: 'imageCategory', media: 'Media has no uploader', mediaKinds: 'TweetImage:"tweet_image"' };
+  const MARKS = { users: 'fetchOneUser:(', tweets: 'fetchUserTweets:(', detail: 'fetchTweetDetail:(', actions: 'sendTweet:function(', reactors: 'fetchLikedBy:(', notifications: 'fetchNotifications:(', home: 'fetchHomeLatest(', people: '"friendships/create"', cards: 'customActions:{vote:', upload: 'imageCategory', media: 'Media has no uploader', mediaKinds: 'TweetImage:"tweet_image"' };
   const marked = {};
   const looked = new Set();
   const loaders = [];
@@ -2501,7 +2843,7 @@
   let probedAt = 0;
   /** Looks for what the feed needs (not the notifications, found at the first read), at most once a minute until found. */
   function feedProbe() {
-    if (feed.req && feed.api && feed.users && feed.tweets && feed.detail && feed.actions && feed.reactors && feed.home && feed.upload) return;
+    if (feed.req && feed.api && feed.users && feed.tweets && feed.detail && feed.actions && feed.reactors && feed.home && feed.upload && feed.people && feed.cards) return;
     if (Date.now() - probedAt < 60_000) return;
     probedAt = Date.now();
     wpRequire();
@@ -2518,6 +2860,10 @@
     }
     if (!feed.actions) feed.actions = exportIn(marked.actions, MARKS.actions, 'unretweet(');
     mark('actions', !!feed.actions, 'module');
+    // Following and blocking (the factory that posts friendships/create), and the cards slice (polls): both in the main bundle.
+    if (!feed.people) feed.people = exportIn(marked.people, MARKS.people);
+    mark('people', !!feed.people, 'module');
+    mark('cards', !!cardsSlice(), 'module');
     // Loaded already (someone opened a post's likes): there. Else pending until the first `reactors` loads it.
     if (!feed.reactors && (feed.reactors = exportIn(marked.reactors, MARKS.reactors))) mark('reactors', true, 'module');
     // The same for Home (often loaded with the wide layout) and the composer's uploader.
@@ -2626,6 +2972,27 @@
     feed.lastTweets = t;
     return { user: copyFeed(u, 'user'), tweets: copyFeed(t, 'tweets') };
   }
+  /** One person as their profile's head asks for them, by id or by handle: nothing else is read, nobody is told. */
+  async function userRead(cmd) {
+    const api = feedApi();
+    if (!feed.users) throw new Error('X changed: the profile endpoints were not found');
+    const users = api.withEndpoint(feed.users);
+    let u;
+    try {
+      if (cmd.user !== undefined) {
+        if (!/^\d{1,25}$/.test(String(cmd.user))) throw new Error('not a user id');
+        u = await users.fetchOneUser({ user_id: String(cmd.user) });
+      } else {
+        if (!/^\w{1,50}$/.test(String(cmd.handle))) throw new Error('not a handle');
+        if (!fn(get(users, 'fetchOneUserByScreenName'))) throw new Error('X changed: looking someone up by handle was not found');
+        u = await users.fetchOneUserByScreenName({ screen_name: String(cmd.handle) });
+      }
+    } catch (e) {
+      throw new Error(xError(e).message);
+    }
+    feed.lastUser = u;
+    return { user: copyFeed(u, 'user') };
+  }
   /**
    * One page of the account's own Likes tab, as opening it asks for it: the Posts tab's factory's `fetchLikes` (Likes)
    * for this account's id, newest like first. Only the read: nothing is liked or marked.
@@ -2684,7 +3051,7 @@
   /** Like, unlike, repost or unrepost one post, as its buttons do. Answers how it stands after: `{ liked }` or `{ reposted }`. */
   async function postAct(cmd) {
     if (!POST_ID.test(String(cmd.post))) throw new Error('not a post id');
-    const call = { like: 'like', unlike: 'unlike', repost: 'retweet', unrepost: 'unretweet' }[cmd.act];
+    const call = { like: 'like', unlike: 'unlike', repost: 'retweet', unrepost: 'unretweet', bookmark: 'bookmark', unbookmark: 'unbookmark' }[cmd.act];
     if (!call) throw new Error('not a post action');
     const a = actionsApi();
     if (!fn(get(a, call))) throw new Error(`X changed: the post action ${call} was not found`);
@@ -2694,7 +3061,108 @@
       const x = xError(e);
       if (x.code === null || x.code !== ALREADY[cmd.act]) throw new Error(x.message);
     }
+    if (cmd.act === 'bookmark' || cmd.act === 'unbookmark') return { bookmarked: cmd.act === 'bookmark' };
     return cmd.act === 'like' || cmd.act === 'unlike' ? { liked: cmd.act === 'like' } : { reposted: cmd.act === 'repost' };
+  }
+  /**
+   * Follow or unfollow someone, block or unblock, mute or unmute them: the one call the profile's button makes, on the
+   * people actions' factory (the one whose source posts to `friendships/create`: `follow`, `unfollow`, `block`,
+   * `unblock`, `mute`, `unmute`, each taking `{ id_str }`). The answer is the user as X then has them.
+   */
+  async function relate(cmd) {
+    if (!/^\d{1,25}$/.test(String(cmd.user))) throw new Error('not a user id');
+    const call = { follow: 'follow', unfollow: 'unfollow', block: 'block', unblock: 'unblock', mute: 'mute', unmute: 'unmute' }[cmd.act];
+    if (!call) throw new Error('not something to do to a person');
+    const api = feedApi();
+    if (!feed.people) {
+      readModules();
+      feed.people = exportIn(marked.people, MARKS.people);
+    }
+    if (!feed.people) throw new Error('X changed: following and blocking (friendships/create) were not found');
+    const e = api.withEndpoint(feed.people);
+    if (!fn(get(e, call))) throw new Error(`X changed: ${call} was not found`);
+    let r;
+    try {
+      r = await e[call]({ id_str: String(cmd.user) });
+    } catch (err) {
+      throw new Error(xError(err).message);
+    }
+    feed.lastRelation = r;
+    return { user: copyFeed(r, 'user') };
+  }
+  /**
+   * The page's cards (a poll is a card): the export that has the poll's own actions, `vote` and `createPoll`, beside
+   * `fetchOne` and `select`. Each is a thunk for the page's store, as the poll's buttons dispatch them.
+   */
+  function cardsSlice() {
+    if (feed.cards) return feed.cards;
+    readModules();
+    for (const id of marked.cards || []) {
+      let ex;
+      try {
+        ex = feed.req(id);
+      } catch (e) {
+        continue;
+      }
+      const cands = [ex];
+      try {
+        for (const k of Object.keys(ex)) cands.push(get(ex, k));
+      } catch (e) {}
+      for (const c of cands) if (c && (typeof c === 'object' || fn(c)) && fn(get(c, 'vote')) && fn(get(c, 'createPoll')) && fn(get(c, 'fetchOne')) && fn(get(c, 'select'))) return (feed.cards = c);
+    }
+    return null;
+  }
+  /** A post's card as TweetResultByRestId gives it: `{ uri, name }`, or null. */
+  function cardOf(r) {
+    let t = get(r, 'result');
+    if (get(t, '__typename') === 'TweetWithVisibilityResults') t = get(t, 'tweet');
+    const card = get(t, 'card');
+    const legacy = get(card, 'legacy');
+    const uri = get(card, 'rest_id') || get(legacy, 'url');
+    const name = get(legacy, 'name');
+    return typeof uri === 'string' && /^card:\/\/\d{1,25}$/.test(uri) && typeof name === 'string' && /^[\w:]{1,80}$/.test(name) ? { uri, name } : null;
+  }
+  /**
+   * A vote in a post's poll, as pressing one of its choices: the post is read first (its card, which may have closed),
+   * the card is put where the page keeps cards (its own fetchOne, as the poll refreshes itself), then the page's own
+   * `vote(cardUri, { tweetId, selectedIndex })`. X takes one vote per poll and never takes it back. The answer is the
+   * post read again, with the counts X then shows.
+   */
+  async function pollVote(cmd) {
+    if (!POST_ID.test(String(cmd.post))) throw new Error('not a post id');
+    const choice = Number(cmd.choice);
+    if (!Number.isInteger(choice) || choice < 1 || choice > 4) throw new Error('not a choice of the poll');
+    feedApi();
+    const slice = cardsSlice();
+    if (!slice) throw new Error("X changed: its polls (the cards' vote) were not found");
+    let read;
+    try {
+      read = await oneTweet(cmd.post);
+    } catch (e) {
+      throw new Error(xError(e).message);
+    }
+    const card = cardOf(read);
+    if (!card || !/^poll\d/.test(card.name.replace(/^\d+:/, ''))) throw new Error('That post has no poll.');
+    await sleep(human(300, 900));
+    try {
+      let held = null;
+      try {
+        held = slice.select(feed.store.getState(), card.uri);
+      } catch (e) {}
+      if (!held) await feed.store.dispatch(slice.fetchOne([card.uri], { name: card.name }));
+      await sleep(human(200, 600));
+      feed.lastVote = await feed.store.dispatch(slice.vote(card.uri, { tweetId: String(cmd.post), selectedIndex: choice }));
+    } catch (e) {
+      throw new Error(xError(e).message);
+    }
+    let tweet = null;
+    try {
+      await sleep(human(400, 900));
+      tweet = copyFeed(await oneTweet(cmd.post), 'tweet');
+    } catch (e) {
+      log('warn', 'the post could not be read back after the vote');
+    }
+    return { voted: choice, tweet, card: copyFeed(feed.lastVote, 'card') };
   }
   /**
    * A post translated as its "Translate post" link does: the post actions' fetchTranslation({id, lang, userLanguage}),
@@ -2732,7 +3200,18 @@
   /** One post as TweetResultByRestId gives it (the post page's factory without replies): `{ result: Tweet }`. */
   async function oneTweet(id) {
     if (!feed.detail) throw new Error('X changed: the post endpoint (TweetDetail) was not found');
-    return feedApi().withEndpoint(feed.detail).fetchTweetDetail({ focalTweetId: String(id), withReplies: false });
+    const r = await feedApi().withEndpoint(feed.detail).fetchTweetDetail({ focalTweetId: String(id), withReplies: false });
+    // X's page now hands the one post back as a timeline of one entry (2026); before, as `{ result }`.
+    if (get(r, 'result')) return r;
+    const lists = get(r, 'instructions');
+    for (const ins of Array.isArray(lists) ? lists : []) {
+      const es = get(ins, 'entries');
+      for (const e of Array.isArray(es) ? es : []) {
+        const res = get(get(get(get(e, 'content'), 'itemContent'), 'tweet_results'), 'result');
+        if (res) return { result: res };
+      }
+    }
+    return r;
   }
   /** The handle of a post's author from TweetResultByRestId's answer, or null. */
   function authorHandle(r) {
@@ -2757,6 +3236,12 @@
     if (cmd.replies !== undefined && !REPLY_CONTROLS.includes(cmd.replies)) throw new Error('not a choice of who can reply');
     if (cmd.replies && cmd.replyTo) throw new Error('who can reply is chosen on a new post only');
     if (files.length > 4) throw new Error('at most 4 files on a post');
+    const poll = cmd.poll;
+    if (poll !== undefined) {
+      if (!poll || !Array.isArray(poll.options) || poll.options.length < 2 || poll.options.length > 4 || !poll.options.every((o) => typeof o === 'string' && o.trim() && o.length <= 25)) throw new Error('a poll has 2 to 4 choices of at most 25 characters');
+      if (!Number.isInteger(poll.minutes) || poll.minutes < 5 || poll.minutes > 10080) throw new Error('a poll runs from 5 minutes to 7 days');
+      if (files.length || cmd.quote) throw new Error('a poll goes with words only');
+    }
     const a = actionsApi();
     if (!fn(get(a, 'sendTweet'))) throw new Error('X changed: sendTweet was not found');
     const options = { status: text };
@@ -2783,6 +3268,21 @@
     // composer names them (its builder turns media_ids into media.media_entities).
     const media = files.length ? await uploadFiles(files) : [];
     if (media.length) options.media_ids = media.join(',');
+    // A poll: its card is made first by the composer's own createPoll, then named on the post (card_uri).
+    if (poll) {
+      const slice = cardsSlice();
+      if (!slice) throw new Error("X changed: its polls (the cards' createPoll) were not found");
+      let made;
+      try {
+        made = await feed.store.dispatch(slice.createPoll(null, { choices: poll.options.map((o) => o.trim()), durationMinutes: poll.minutes }));
+      } catch (e) {
+        throw new Error(xError(e).message);
+      }
+      const uri = get(made, 'card_uri');
+      if (get(made, 'status') !== 'OK' || typeof uri !== 'string' || !/^card:\/\/\d{1,25}$/.test(uri)) throw new Error('X did not make the poll');
+      options.card_uri = uri;
+      await sleep(human(300, 800));
+    }
     let res;
     try {
       res = await a.sendTweet(options);
@@ -3227,7 +3727,28 @@
       // A home timeline (HomeTimeline, HomeLatestTimeline): where it sits, and a post's social-context line.
       'home home_timeline_urt socialContext contextType landingUrl functionalType topic ' +
       // A video's length (the Likes tab's media, docs/x.md "Your likes").
-      'video_info duration_millis'
+      'video_info duration_millis ' +
+      // What a post can hold beyond words and pictures (docs/x.md "What a post holds"): a video's or GIF's files; a
+      // card (a link's preview, a poll, a Space, a broadcast) with its binding values; an article; a community note;
+      // that it was edited; the warnings on its media; why a post is not shown; the community it was posted in; who may
+      // reply; bookmarks; the people, tags and links its text names.
+      'variants bitrate content_type aspect_ratio sensitive_media_warning adult_content graphic_violence other ' +
+      'possibly_sensitive source_status_id_str source_user_id_str additional_media_info ext_media_availability status ' +
+      'card binding_values key string_value image_value boolean_value scribe_key alt ' +
+      'article article_results title preview_text cover_media media_info original_img_url original_img_width ' +
+      'original_img_height content_state blocks entityMap inlineStyleRanges entityRanges offset length style mutability ' +
+      'media_entities media_id mediaItems mediaId markdown caption summary_text lifecycle_state metadata first_published_at_secs ' +
+      'birdwatch_pivot subtitle shorttitle footer note destinationUrl ' +
+      'edit_control edit_control_initial edit_tweet_ids initial_tweet_id editable_until_msecs edits_remaining is_edit_eligible ' +
+      'tombstone tombstoneInfo richText unavailable_reason limitedActionResults limited_actions ' +
+      'community_results community author_community_relationship community_relationship ' +
+      'conversation_control policy bookmark_count bookmarked is_quote_status quoted_status_id_str ' +
+      'user_mentions hashtags symbols timestamps indices richtext richtext_tags richtext_types from_index to_index ' +
+      'inline_media index self_thread ' +
+      // A person beyond name and counts: the kind of check mark, a label X put on them, their banner and pinned post.
+      'verified_type affiliates_highlighted_label label badge userLabelType profile_banner_url pinned_tweet_ids_str ' +
+      'protected can_dm parody_commentary_fan_label professional professional_type category default_profile_image ' +
+      'blocking blocked_by muting want_retweets follow_request_sent'
     ).split(' '),
   );
   const FEED_MAX_NODES = 60_000;
@@ -3278,13 +3799,53 @@
   function jsonShape(v, depth) {
     if (v === null || v === undefined || typeof v !== 'object') return typeTag(v);
     if (depth <= 0) return Array.isArray(v) ? `array(${v.length})` : 'obj';
-    if (Array.isArray(v)) return { array: v.length, first: v.length ? jsonShape(v[0], depth - 1) : null };
+    if (Array.isArray(v)) return { array: v.length, first: v.length ? v.slice(0, 60).map((x) => jsonShape(x, depth - 1)).reduce(mergeShape) : null };
     const out = {};
     let n = 0;
     for (const k of Object.keys(v)) {
       if (++n > 60) break;
       out[/^\d+$/.test(k) ? '<id>' : k.slice(0, 60)] = jsonShape(get(v, k), depth - 1);
     }
+    return out;
+  }
+  /** Two shapes as one: every key either has, so a list's shape is that of all its elements (a post with a card, one without). */
+  function mergeShape(a, b) {
+    if (a === b || b == null) return a;
+    if (a == null) return b;
+    if (typeof a !== 'object' || typeof b !== 'object') return typeof a === 'object' ? a : typeof b === 'object' ? b : a === b ? a : String(a).split('|').includes(String(b)) ? a : `${a}|${b}`.slice(0, 80);
+    if ('array' in a && 'array' in b && 'first' in a && 'first' in b) return { array: Math.max(a.array, b.array), first: mergeShape(a.first, b.first) };
+    const out = { ...a };
+    for (const k of Object.keys(b)) out[k] = k in a ? mergeShape(a[k], b[k]) : b[k];
+    return out;
+  }
+  /**
+   * What kinds a timeline answer holds, counted: each node's `__typename`, a card's name, a media's type. A kind
+   * feed.ts does not read yet shows here before anyone misses it.
+   */
+  function kindCounts(v) {
+    const out = {};
+    let nodes = 0;
+    const walk = (x, depth) => {
+      if (!x || typeof x !== 'object' || depth > 40 || ++nodes > 300_000) return;
+      if (Array.isArray(x)) return x.forEach((y) => walk(y, depth + 1));
+      const add = (k) => (out[k] = (out[k] || 0) + 1);
+      const t = get(x, '__typename');
+      if (typeof t === 'string' && /^\w{1,60}$/.test(t)) add(t);
+      const card = get(x, 'card');
+      const cn = card && typeof card === 'object' ? get(get(card, 'legacy'), 'name') : null;
+      if (typeof cn === 'string') add(`card:${cn.replace(/^\d+:/, '').replace(/[^\w]/g, '').slice(0, 40)}`);
+      if (typeof get(x, 'media_url_https') === 'string' && typeof get(x, 'type') === 'string') add(`media:${String(get(x, 'type')).replace(/[^\w]/g, '').slice(0, 20)}`);
+      const pol = get(get(x, 'conversation_control'), 'policy');
+      if (typeof pol === 'string' && /^\w{1,40}$/.test(pol)) add(`policy:${pol}`);
+      const la = get(x, 'limited_actions');
+      if (Array.isArray(la)) for (const l of la.slice(0, 20)) if (typeof get(l, 'action') === 'string' && /^\w{1,40}$/.test(get(l, 'action'))) add(`limited:${get(l, 'action')}`);
+      if (typeof cn === 'string' && Array.isArray(get(get(card, 'legacy'), 'binding_values'))) for (const b of get(get(card, 'legacy'), 'binding_values').slice(0, 60)) if (typeof get(b, 'key') === 'string' && /^\w{1,50}$/.test(get(b, 'key')) && Object.keys(out).length < 400) add(`bind:${cn.replace(/^\d+:/, '').slice(0, 30)}:${get(b, 'key')}`);
+      for (const k of ['article', 'birdwatch_pivot', 'note_tweet', 'edit_control', 'tombstone', 'community_results', 'conversation_control', 'limitedActionResults']) if (get(x, k) && typeof get(x, k) === 'object') add(`has:${k}`);
+      for (const k of Object.keys(x)) walk(get(x, k), depth + 1);
+    };
+    try {
+      walk(v, 0);
+    } catch (e) {}
     return out;
   }
   function feedDiagnose() {
@@ -3305,7 +3866,10 @@
       // The uploader: the module's export names, the one used and how many arguments it takes, the chunk loaded; else
       // the lazy components' names seen and how many modules had the upload words.
       upload: feed.upload ? { keys: feed.uploadKeys, key: feed.uploadKey, arity: feed.upload.length, chunk: feed.uploadChunk } : feed.media ? { via: 'store', keys: feed.uploadKeys, drop: !!feed.media.drop, where: typeTag(feed.media.where), chunk: feed.uploadChunk, add: feed.lastMediaAdd, up: feed.lastMediaUpload } : { loaders: feed.uploadLoaders || null, chunks: feed.uploadChunks || null, tried: feed.uploadTried || null, words: feed.uploadWords || null, named: loaders.filter((l) => l.name).length, marked: (marked.upload || []).length },
-      responses: { notifications: jsonShape(feed.lastNotifications, 12), user: jsonShape(feed.lastUser, 6), tweets: jsonShape(feed.lastTweets, 12), detail: jsonShape(feed.lastDetail, 12), act: jsonShape(feed.lastAct, 8), created: jsonShape(feed.lastCreated, 6), reactors: jsonShape(feed.lastReactors, 12), home: jsonShape(feed.lastHome, 12), likes: jsonShape(feed.lastLikes, 12), deleted: jsonShape(feed.lastDeleted, 6), upload: jsonShape(feed.lastUpload, 3) },
+      kinds: { home: kindCounts(feed.lastHome), detail: kindCounts(feed.lastDetail), tweets: kindCounts(feed.lastTweets), likes: kindCounts(feed.lastLikes), notifications: kindCounts(feed.lastNotifications) },
+      people: feed.people ? { keys: (() => { try { return Object.keys(feed.api.withEndpoint(feed.people)).slice(0, 40).sort(); } catch (e) { return null; } })() } : { marked: (marked.people || []).length },
+      cards: (marked.cards || []).map((id) => { try { const ex = feed.req(id); return Object.fromEntries(Object.keys(ex).slice(0, 12).map((k) => [k, ex[k] && typeof ex[k] === 'object' ? Object.keys(ex[k]).slice(0, 60).sort() : typeof ex[k]])); } catch (e) { return null; } }),
+      responses: { relation: jsonShape(feed.lastRelation, 4), notifications: jsonShape(feed.lastNotifications, 12), user: jsonShape(feed.lastUser, 6), tweets: jsonShape(feed.lastTweets, 12), detail: jsonShape(feed.lastDetail, 12), act: jsonShape(feed.lastAct, 8), created: jsonShape(feed.lastCreated, 6), reactors: jsonShape(feed.lastReactors, 12), home: jsonShape(feed.lastHome, 12), likes: jsonShape(feed.lastLikes, 12), deleted: jsonShape(feed.lastDeleted, 6), upload: jsonShape(feed.lastUpload, 3) },
     };
   }
 
@@ -3316,7 +3880,8 @@
         scan();
         return selfTest();
       case 'diagnose':
-        return diagnose();
+        // With a conversation: opened first (quietly), so its items' shapes are in the answer.
+        return cmd.conv ? serial(() => withConversation(cmd.conv, async () => diagnose(), { quiet: true })) : diagnose();
       case 'inbox':
         scan();
         return emitInbox(true);
@@ -3344,6 +3909,12 @@
         return postRead(cmd);
       case 'postAct':
         return postAct(cmd);
+      case 'relate':
+        return relate(cmd);
+      case 'user':
+        return userRead(cmd);
+      case 'vote':
+        return pollVote(cmd);
       case 'translate':
         return translatePost(cmd);
       case 'publish':

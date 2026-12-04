@@ -80,6 +80,7 @@ let hostPortal: DBusConnection | null = null;
 const monitored: string[] = [];
 let ownNames = new Set<string>();
 let hostAddress = '';
+const savedEnv: Record<string, string | undefined> = {};
 
 beforeAll(async () => {
   if (!ok) return;
@@ -102,6 +103,8 @@ beforeAll(async () => {
   await until('the monitor listening', () => monitored.join('').includes('NameAcquired'), 10_000);
   // Every process started from here on gets this as "the machine's" session bus, and a runtime directory whose bus is
   // it too, so a client that falls back to $XDG_RUNTIME_DIR/bus is caught as well.
+  savedEnv.DBUS_SESSION_BUS_ADDRESS = process.env.DBUS_SESSION_BUS_ADDRESS;
+  savedEnv.XDG_RUNTIME_DIR = process.env.XDG_RUNTIME_DIR;
   process.env.DBUS_SESSION_BUS_ADDRESS = hostAddress;
   const run = tmp('run');
   symlinkSync(join(d, 'bus'), join(run, 'bus'));
@@ -109,6 +112,10 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   hostPortal?.close();
   for (const p of [monitor, hostBus]) p?.kill('SIGKILL');
   await Promise.all([monitor?.exited, hostBus?.exited]);

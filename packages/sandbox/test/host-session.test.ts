@@ -24,6 +24,7 @@ import type { DisplayBackend } from '@dither-accounts/spec/display';
 import { hasBackend, sandbox, why } from '../../../test/needs.ts';
 import { BINS, resolveBin, tryBin } from '../src/bins.ts';
 import { AppSandbox, type AudioDevices } from '../src/sandbox.ts';
+import { rfbBanner } from '../../browser/test/inet.ts';
 
 process.env.DITHER_DISPLAY_CLAIMS ??= mkdtempSync(join(tmpdir(), 'display-claims-sbx-session-'));
 
@@ -71,6 +72,8 @@ function trap(name: string, path: string) {
   );
 }
 
+const savedEnv: Record<string, string | undefined> = {};
+
 beforeAll(() => {
   if (!base) return;
   mkdirSync(host, { mode: 0o700 });
@@ -84,11 +87,16 @@ beforeAll(() => {
   trap('PIPEWIRE_REMOTE', join(host, 'pipewire-remote'));
   hostEntries = readdirSync(host).sort();
   // Every process started from here on gets these as the machine's session (the manager's own environment).
+  for (const k of Object.keys(HOST_ENV)) savedEnv[k] = process.env[k];
   Object.assign(process.env, HOST_ENV);
 });
 
 afterAll(() => {
   for (const t of traps) t.stop();
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
 });
 
 /**
@@ -198,8 +206,10 @@ describe.skipIf(!base)("a native-app sandbox and the machine's session", () => {
           expect(hostValues(appEnv)).toEqual([]);
           expect(lines).toContain('system=none');
 
-          // The screen's tools, run once each: a picture (import on X, grim on Wayland).
+          // The screen's tools, run once each: a picture (import on X, grim on Wayland), and open the live view once
+          // so a lazily spawned x11vnc is checked for host-session isolation too.
           expect((await sb.screen!.screenshot()).subarray(1, 4).toString()).toBe('PNG');
+          expect(await rfbBanner(sb.vncSocket)).toMatch(/^RFB 003\.00\d\n/);
 
           // Everything started outside bubblewrap: the sandbox's own runtime directory, none of the stand-in's addresses.
           const procs = (sb as unknown as { procs: { name: string; proc: Subprocess }[] }).procs.filter((p) => p.proc.exitCode === null);

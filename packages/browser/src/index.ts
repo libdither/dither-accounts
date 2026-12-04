@@ -16,3 +16,5 @@ export { privateDir, renderNode, swayConfig, waylandDir, waylandPlace, WaylandSc
 export { browserShare, busConf, portalsConf, SHARE_BINS, SHARE_DIR, SHARE_OUTPUT, ScreenShare, type ScreenShareOptions, wireplumberConf, wlrConfig } from './screenshare.ts';
 export { importedScripts, profileHolder, refreshWorker, WORKER_HASH, WORKER_STORAGE, workerHash, type WorkerRefresh } from './worker.ts';
 export { addSignInPage, SIGN_IN_PAGE, SignInAnswerer, SignInAsker, signInConfig } from './signin.ts';
+export { LazySocketProxy, type LazySocketProxyOptions } from './lazy-socket.ts';
+export { type CgroupMemory, cgroupFileWritable, cgroupOfPid, cgroupWritable, freezeCgroup, readCgroupMemory, reclaimCgroup, type ReclaimResult, thawCgroup } from './cgroup.ts';

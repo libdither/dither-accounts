@@ -390,6 +390,12 @@ let calClosing: Promise<void> | null = null;
 let calOpening: Promise<void> | null = null;
 /** When the Calendar tab was last opened again: a call waits for a hook that came up since. */
 let calOpenedAt = 0;
+/**
+ * When the current Calendar tab first hooked up (not refreshed on every 250 s MV3 port rotation):
+ * closeIdleCalendar measures idle time from this + calUsedAt rather than cal.hookAt, because port
+ * rotation refreshes cal.hookAt every 250 s (< the 600 s default calendarIdleSeconds).
+ */
+let calFirstHookAt = 0;
 /** Tabs closed that way: a list from the worker sent before one closed does not bring it back. */
 const closedTabs = new Set<number>();
 /** The address the Calendar page last said, kept while its tab is closed (Gmail's page may not have drawn its own). */
@@ -717,9 +723,11 @@ function noteTabs(all: TabInfo[]) {
     // Not while it is closed on purpose: then another tab (the Gmail one, one opened in the live view) is not Calendar's.
     if (!pick && p.role === 'calendar' && !calClosed) pick = list.find((t) => t.active && t.id !== other && t.role !== 'gmail') ?? list.find((t) => t.id !== other && t.role !== 'gmail');
     const was = p.url;
+    const prevTab = p.tabId;
     p.tabId = pick?.id ?? null;
     p.url = pick?.url ?? null;
     p.hooked = mine.filter((t) => t.hook).length;
+    if (p.role === 'calendar' && prevTab !== null && p.tabId !== prevTab) calFirstHookAt = 0;
     if (p.url !== was) log('info', `${p.role} tab on ${p.url ?? 'nothing'}`);
   }
   // A Calendar page came up while its tab was closed (opened in the live view): it is open again.
@@ -742,13 +750,17 @@ function onBridge(msg: Up) {
     case 'tabs':
       noteTabs(Array.isArray(msg.tabs) ? msg.tabs : []);
       break;
-    case 'hook':
+    case 'hook': {
       // A page coming up (or its pipe again): it says `synced` again right after, if it has.
-      pages[roleOf(msg)].synced = false;
-      pages[roleOf(msg)].hookAt = Date.now();
-      log('debug', `${roleOf(msg)} page hook up`, { page: msg.page });
-      settled(pages[roleOf(msg)]);
+      const role = roleOf(msg);
+      const now = Date.now();
+      pages[role].synced = false;
+      pages[role].hookAt = now;
+      if (role === 'calendar' && (calFirstHookAt === 0 || calFirstHookAt < calOpenedAt)) calFirstHookAt = now;
+      log('debug', `${role} page hook up`, { page: msg.page });
+      settled(pages[role]);
       break;
+    }
     case 'session': {
       const p = pages[roleOf(msg)];
       const was = p.session?.signedIn;
@@ -809,7 +821,7 @@ async function openGmailTab(attempt = 0) {
 async function closeIdleCalendar() {
   if (!calendarIdleMs || calClosed || calClosing || calOpening || cleaning || !bridge.connected) return;
   if (calUsers || cal.lane.busy || probing || cal.reloading || deciding.has('calendar') || cal.line.state !== 'up') return;
-  if (Date.now() - Math.max(calUsedAt, cal.hookAt, startedAt) < calendarIdleMs) return;
+  if (!calFirstHookAt || Date.now() - Math.max(calUsedAt, calFirstHookAt, calOpenedAt, startedAt) < calendarIdleMs) return;
   const s = current();
   if (!s?.signedIn || !verified || !onCalendar(cal.url) || cal.tabId === null) return;
   const g = gm.hooked ? gm.session : null;
@@ -821,6 +833,7 @@ async function closeIdleCalendar() {
     const r = await bridge.request<{ closed: boolean; why?: string }>({ kind: 'tab.close', page: 'calendar', tabId }, TAB_COMMAND_MS);
     if (r.closed) {
       calClosed = true;
+      calFirstHookAt = 0;
       closedTabs.add(tabId);
       calEmail = cal.session?.email ?? calEmail;
       cal.tabId = null;

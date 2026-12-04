@@ -499,6 +499,7 @@ export class Http {
     if (path === '/api/sessions' && req.method === 'DELETE') return json({ revoked: this.auth.revokeAll(url.searchParams.get('others') === '1' ? current : null) });
     if ((m = path.match(/^\/api\/sessions\/([\w-]+)$/)) && req.method === 'DELETE') return this.auth.revoke(m[1]) ? json({ revoked: 1 }) : bad('no such session', 404);
     if (path === '/api/state' && req.method === 'GET') return json(this.state());
+    if (path === '/api/reclaim' && req.method === 'POST') return json(this.sup.reclaimAll());
     if (path === '/api/interfaces' && req.method === 'GET') return json({ types: TYPES });
     if (path === '/api/display' && req.method === 'PUT') {
       const b = await body<{ default?: unknown }>(req);
@@ -624,7 +625,7 @@ export class Http {
       this.router.accountsChanged();
       return json(this.state());
     }
-    if ((m = path.match(/^\/api\/accounts\/([\w-]+)(?:\/(restart|wake|log|files|call|secret))?$/))) {
+    if ((m = path.match(/^\/api\/accounts\/([\w-]+)(?:\/(restart|wake|reclaim|log|files|call|secret))?$/))) {
       const a = s.account(m[1]);
       if (!a) return bad('no such account', 404);
       // The manager's own notices (notices.ts) are not a process: nothing to restart, disable, sign in or remove.
@@ -662,6 +663,12 @@ export class Http {
       if (m[2] === 'wake' && req.method === 'POST') {
         if (!this.sup.wake(a.id, 'the page')) return bad(`${a.label} is not asleep`, 409);
         return json(this.state());
+      }
+      // Push this account's current RAM pages to swap/zram via cgroup v2 memory.reclaim.
+      if (m[2] === 'reclaim' && req.method === 'POST') {
+        const res = this.sup.reclaim(a.id);
+        if (!res.ok) return bad(res.reason, 409);
+        return json(res);
       }
       if (!m[2] && req.method === 'GET') return json(this.detail(a));
       if (m[2] === 'log' && req.method === 'GET') return json({ path: join(a.dir, LOG), ...logTail(a.dir, url.searchParams.get('lines')) });

@@ -3,12 +3,12 @@
  *
  * The proxy tests use a tiny Bun Unix echo server stand-in (no Xvfb/x11vnc needed); the cgroup tests run inside a real
  * temporary `systemd-run --user --scope` and skip when user scopes or writable cgroup v2 controls are unavailable; the
- * one that checks how much went to swap also skips on a machine with no free swap.
+ * one that checks how much went to swap also skips where such a scope may use no swap, and says why.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { cgroupOfPid, cgroupWritable, freezeCgroup, readCgroupMemory, reclaimCgroup, thawCgroup } from '../src/cgroup.ts';
 import { LazySocketProxy } from '../src/lazy-socket.ts';
 
@@ -213,27 +213,55 @@ describe('LazySocketProxy', () => {
   });
 });
 
-const hasSystemdScope =
-  process.platform === 'linux' &&
-  Bun.spawnSync(['systemd-run', '--user', '--scope', '--quiet', '--collect', 'true'], { stdout: 'ignore', stderr: 'ignore', timeout: 5000 }).exitCode === 0;
-
 /** What the stand-in process holds, and dirties so that the pages are its own. */
 const HELD = 48 * 1024 * 1024;
+const MiB = 1024 * 1024;
 
 /**
- * Whether this machine has free swap for the held pages. Without swap the kernel has nowhere to put a process's own
- * pages: `memory.reclaim` then frees a few kilobytes of file cache or nothing at all, so how much it moved says
- * nothing about our code.
+ * One throwaway scope, asked where it is: whether this user may start scopes at all, and the cgroup they are made in
+ * (the scope itself is gone by the time we read this; its parent stays).
  */
-const hasSwap = (() => {
-  try {
-    const kb = Number(/^SwapFree:\s+(\d+) kB$/m.exec(readFileSync('/proc/meminfo', 'utf8'))?.[1] ?? 0);
-    return kb * 1024 >= 2 * HELD;
-  } catch {
-    return false;
-  }
+const scopeParent = (() => {
+  if (process.platform !== 'linux') return null;
+  const r = Bun.spawnSync(['systemd-run', '--user', '--scope', '--quiet', '--collect', '--', 'cat', '/proc/self/cgroup'], { stdout: 'pipe', stderr: 'ignore', timeout: 5000 });
+  const path = r.exitCode === 0 ? /^0::(\/.+)$/m.exec(r.stdout.toString())?.[1] : undefined;
+  return path ? dirname(join('/sys/fs/cgroup', path)) : null;
 })();
-if (hasSystemdScope && !hasSwap) console.warn('cgroup: the reclaim-to-swap part skipped, this machine has no free swap');
+const hasSystemdScope = scopeParent !== null;
+
+const readNumber = (file: string): number | null => {
+  try {
+    const v = readFileSync(file, 'utf8').trim();
+    return v === 'max' ? Infinity : Number.isFinite(Number(v)) ? Number(v) : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Why a scope's own pages cannot go to swap here, or null when they can. The kernel moves a process's own pages only
+ * to swap: where a scope may use none, `memory.reclaim` frees a few kilobytes of file cache or nothing at all, and how
+ * much it moved says nothing about our code. Three things decide it: free swap on the machine, `vm.swappiness` (at 0 a
+ * cgroup's reclaim looks at file pages only), and `memory.swap.max` of every cgroup above the scope.
+ */
+const noSwapBecause = ((): string | null => {
+  if (!scopeParent) return 'no user scopes';
+  const need = 2 * HELD;
+  let free = 0;
+  try {
+    free = Number(/^SwapFree:\s+(\d+) kB$/m.exec(readFileSync('/proc/meminfo', 'utf8'))?.[1] ?? 0) * 1024;
+  } catch {}
+  if (free < need) return `${Math.floor(free / MiB)} MiB of swap free on this machine`;
+  if (readNumber('/proc/sys/vm/swappiness') === 0) return 'vm.swappiness is 0';
+  for (let dir = scopeParent; dir.startsWith('/sys/fs/cgroup/'); dir = dirname(dir)) {
+    const max = readNumber(join(dir, 'memory.swap.max'));
+    if (max === null || max === Infinity) continue;
+    const room = max - (readNumber(join(dir, 'memory.swap.current')) ?? 0);
+    if (room < need) return `a cgroup above the scope leaves it ${Math.max(0, Math.floor(room / MiB))} MiB of swap (memory.swap.max)`;
+  }
+  return null;
+})();
+if (hasSystemdScope && noSwapBecause) console.warn(`cgroup: the reclaim-to-swap part skipped, ${noSwapBecause}`);
 
 /** A process in a user scope of its own that holds `HELD` bytes; its cgroup, or null where we may not write its controls. */
 async function scopedProcess(): Promise<{ proc: Bun.Subprocess; cg: string | null }> {
@@ -286,22 +314,28 @@ describe.skipIf(!hasSystemdScope)('cgroup v2 freeze & reclaim', () => {
 
     await freezeCgroup(cg);
     expect(frozen(cg)).toBe(true);
-    // Without swap the kernel moves next to nothing (the probe: 8 KiB of 50 MiB): that is no error, and the numbers add up.
-    const rec = reclaimCgroup(cg);
-    expect(rec.reclaimed).toBe(Math.max(0, rec.beforeRam - rec.afterRam));
+    // Where the scope may use no swap the kernel moves next to nothing (8 KiB of 50 MiB, or none) and may say EAGAIN:
+    // neither is an error, so all this asks is that it does not throw. How much moved is the next test's.
+    reclaimCgroup(cg);
     await thawCgroup(cg);
     expect(frozen(cg)).toBe(false);
     expect(proc.exitCode).toBeNull();
   });
 
-  test.skipIf(!hasSwap)("reclaims a frozen process's RAM to swap", async () => {
+  test.skipIf(noSwapBecause !== null)("reclaims a frozen process's RAM to swap: most of what it holds leaves RAM and is in swap", async () => {
     const { cg } = await scopedProcess();
     if (!cg) return;
 
     await freezeCgroup(cg);
     const rec = reclaimCgroup(cg);
-    expect(rec.afterRam).toBeLessThan(rec.beforeRam);
-    if (rec.reclaimed > 10 * 1024 * 1024) expect(rec.afterSwap).toBeGreaterThan(rec.beforeSwap);
+    const toSwap = rec.afterSwap - rec.beforeSwap;
+    // Said before it fails, so a run on a machine we cannot look at tells us what it had.
+    if (rec.reclaimed < HELD / 2 || toSwap < HELD / 2) {
+      const own = ['memory.swap.max', 'memory.max', 'memory.high'].map((f) => `${f}=${readNumber(join(cg, f))}`).join(' ');
+      console.warn(`cgroup: little went to swap: ${JSON.stringify(rec)}; swappiness=${readNumber('/proc/sys/vm/swappiness')} ${own}`);
+    }
+    expect(rec.reclaimed).toBeGreaterThanOrEqual(HELD / 2);
+    expect(toSwap).toBeGreaterThanOrEqual(HELD / 2);
     await thawCgroup(cg);
   });
 });

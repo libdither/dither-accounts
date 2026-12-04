@@ -15,7 +15,7 @@
  *
  * Timers run a thousand times faster than asked.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { markerName, stampMarkers } from '@dither-accounts/browser/markers';
@@ -199,6 +199,12 @@ function client(opts: { inVoice?: string | null; refuse?: string; neverOpens?: b
   return { /** Something of the client's own drawn over everything (a dialog), or null. */ over: null as object | null, calls, acked, unread, loc, modules, gateway, frames, mine, selected: () => selected, voiceChannel: () => voiceChannel, moveFrame: (r: typeof frameAt) => ((frameAt = r), frames.forEach((f) => (f.rect = r))), addFrame: (src: string, rect: typeof frameAt) => frames.push({ src, rect }) };
 }
 
+/** Each page made in a test, to stop its hook's timers when the test is over. */
+const pages: (() => void)[] = [];
+afterEach(() => {
+  for (const stop of pages.splice(0)) stop();
+});
+
 function page(c: ReturnType<typeof client>) {
   const posted: any[] = [];
   const events = new EventTarget();
@@ -240,7 +246,24 @@ function page(c: ReturnType<typeof client>) {
     body: { innerText: '' },
   };
   const session = { getItem: () => null, setItem() {} };
-  const fast = (fn: () => void, ms?: number) => setTimeout(fn, Math.max(0, (ms ?? 0) / 1000));
+  // The hook's timers, a thousand times faster, and none once the test is over: a hook left running would go on
+  // polling at that speed for the rest of the run, and slow every test after it.
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let over = false;
+  const fast = (fn: () => void, ms?: number) => {
+    if (over) return 0;
+    const t = setTimeout(() => {
+      timers.delete(t);
+      if (!over) fn();
+    }, Math.max(0, (ms ?? 0) / 1000));
+    timers.add(t);
+    return t;
+  };
+  pages.push(() => {
+    over = true;
+    for (const t of timers) clearTimeout(t);
+    timers.clear();
+  });
   new Function('window', 'document', 'location', 'navigator', 'sessionStorage', 'setTimeout', 'setInterval', 'clearInterval', 'clearTimeout', HOOK)(win, doc, c.loc, { webdriver: false }, session, fast, () => 0, () => {}, clearTimeout);
   const cache: Record<string, { exports: any }> = {};
   const T: any = (id: string) => cache[id]!.exports;

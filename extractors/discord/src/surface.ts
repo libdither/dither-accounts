@@ -81,9 +81,18 @@ export function surfaceDispatch(event: string, data: unknown): P.AdapterEvent[] 
   return [];
 }
 
+/**
+ * The hook's answer to `reveal` as the command's reply: its question when it asked one (nothing was opened), else a
+ * note when the channel's acks could not be held (the owner agreed to that, and is told again).
+ */
+export function revealResult(r: { held?: boolean; confirm?: unknown } | null | undefined): P.RevealResult {
+  if (typeof r?.confirm === 'string' && r.confirm) return { confirm: r.confirm.slice(0, 300) };
+  return r?.held ? {} : { note: 'Discord may mark this channel read while it is open there.' };
+}
+
 /** reveal, activity, activitySync: what the hook runs for these (extension/hook.js). */
 export type SurfaceHookCommand =
-  | { kind: 'reveal'; channelId: string; messageId?: string }
+  | { kind: 'reveal'; channelId: string; messageId?: string; /** The owner agreed to what the hook's `confirm` said. */ confirm?: true }
   | { kind: 'activity'; op: 'join'; channelId: string; applicationId: string }
   | { kind: 'activity'; op: 'leave' }
   /** Every channel's apps and the client's own, said again from nothing. */
@@ -92,7 +101,7 @@ export type SurfaceHookCommand =
 export function revealHookCommand(cmd: Extract<P.AdapterCommand, { t: 'reveal' }>): SurfaceHookCommand {
   if (!isId(cmd.conversation)) throw new Error('reveal needs a conversation');
   if (cmd.message !== undefined && !isId(cmd.message)) throw new Error('reveal: not a message id');
-  return { kind: 'reveal', channelId: cmd.conversation, ...(cmd.message ? { messageId: cmd.message } : {}) };
+  return { kind: 'reveal', channelId: cmd.conversation, ...(cmd.message ? { messageId: cmd.message } : {}), ...(cmd.confirm === true ? { confirm: true as const } : {}) };
 }
 
 export function activityHookCommand(cmd: Extract<P.AdapterCommand, { t: 'activity' }>): SurfaceHookCommand {

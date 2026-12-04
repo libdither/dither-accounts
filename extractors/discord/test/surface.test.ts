@@ -1,6 +1,6 @@
 /** surface.ts: the hook's ACTIVITIES and ACTIVITY_SURFACE as facts, the capabilities, and the hook commands. */
 import { describe, expect, test } from 'bun:test';
-import { activityHookCommand, revealHookCommand, surfaceCapabilities, surfaceDispatch } from '../src/surface.ts';
+import { activityHookCommand, revealHookCommand, revealResult, surfaceCapabilities, surfaceDispatch } from '../src/surface.ts';
 
 const CHAN = '300000000000000200';
 const CHESS = '800000000000000001';
@@ -120,8 +120,20 @@ describe('the hook commands', () => {
   test('reveal: a channel, or a message in it', () => {
     expect(revealHookCommand({ t: 'reveal', id: 'c1', conversation: CHAN })).toEqual({ kind: 'reveal', channelId: CHAN });
     expect(revealHookCommand({ t: 'reveal', id: 'c1', conversation: CHAN, message: '900000000000000123' })).toEqual({ kind: 'reveal', channelId: CHAN, messageId: '900000000000000123' });
+    // Only the owner's own yes goes on: anything else is no agreement.
+    expect(revealHookCommand({ t: 'reveal', id: 'c1', conversation: CHAN, confirm: true })).toEqual({ kind: 'reveal', channelId: CHAN, confirm: true });
+    expect(revealHookCommand({ t: 'reveal', id: 'c1', conversation: CHAN, confirm: 'yes' as any })).toEqual({ kind: 'reveal', channelId: CHAN });
     expect(() => revealHookCommand({ t: 'reveal', id: 'c1', conversation: '@me/../x' })).toThrow();
     expect(() => revealHookCommand({ t: 'reveal', id: 'c1', conversation: CHAN, message: 'x' })).toThrow();
+  });
+
+  test("reveal's reply: the hook's question when it asked one, else a note when acks were not held", () => {
+    expect(revealResult({ confirm: 'This is a voice channel.' })).toEqual({ confirm: 'This is a voice channel.' });
+    expect(revealResult({ held: true })).toEqual({});
+    expect(revealResult({ held: false })).toEqual({ note: expect.stringContaining('mark this channel read') });
+    expect(revealResult(null)).toEqual({ note: expect.stringContaining('mark this channel read') });
+    // A question is words: anything else is not one.
+    expect(revealResult({ held: true, confirm: { toString: () => 'x' } })).toEqual({});
   });
 
   test('activity: join names the channel and the app, leave nothing', () => {

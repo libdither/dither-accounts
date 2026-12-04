@@ -3430,12 +3430,38 @@
   }
 
   // ------------------------------------------------------------- shown in the client (reveal)
+  /** The call's view is what asks the voice server for people's video, and the window shows one channel. */
+  function awayFromCall(channelId) {
+    if (call.channelId && String(call.channelId) !== channelId) throw new Error('a call is on in this client: its window stays on the call until it ends');
+  }
+  /** The window is someone's to look at now: whatever reading had open is no longer its to leave. */
+  function windowInUse() {
+    clearTimeout(browsing.leaveTimer);
+    browsing.leaveTimer = null;
+    browsing.channelId = null;
+    browsing.home = null;
+    lastInputAt = Date.now();
+  }
+  const voiceChannelNow = () => {
+    try {
+      const id = mod.SelectedChannelStore && mod.SelectedChannelStore.getVoiceChannelId();
+      return id == null ? null : String(id);
+    } catch (e) {
+      return null;
+    }
+  };
   /**
    * A channel, or one message in it, opened in the client's own window for whoever is looking at the live view: the
    * client's own navigation (a path with a message id is its jump to that message), and nothing else. The channel's
    * automatic acks are held back as for reading (holdAcks), so showing it marks nothing read; they are the client's own
    * again once someone clicks or types there (tookOver). Reading like a person stays out of the way meanwhile: this
    * counts as the live view in use.
+   *
+   * What it cannot do without the client doing more, it asks first ({ confirm }, and nothing is opened until the
+   * command comes again with confirm: true): a client build whose acks cannot be held would mark the channel read, and
+   * a voice or stage channel the account is not in is one the client may connect to when it opens it (reading like a
+   * person never opens one for that reason). While a call is on elsewhere it is refused: the call's view is what asks
+   * the voice server for people's video, and the window can show one channel.
    */
   async function reveal(cmd) {
     const channelId = String(cmd.channelId || '');
@@ -3445,13 +3471,15 @@
     if (!transition || !mod.SelectedChannelStore) throw new Error('the hook cannot open channels in this client build');
     const c = mod.ChannelStore.getChannel(channelId);
     if (!c) throw new Error('the client has not loaded this channel');
-    // Whatever reading had open is no longer its to leave.
-    clearTimeout(browsing.leaveTimer);
-    browsing.leaveTimer = null;
-    browsing.channelId = null;
-    browsing.home = null;
-    lastInputAt = Date.now();
+    awayFromCall(channelId);
     const held = !!mod.ReadStateStore && watchAcks();
+    if (cmd.confirm !== true) {
+      const ask = [];
+      if (BROWSE_NO_OPEN.has(c.type) && voiceChannelNow() !== channelId) ask.push('This is a voice channel, and Discord may connect you to it when it opens it.');
+      if (!held) ask.push('Discord will mark this channel read when it opens it: this build of it gives no way to hold that back.');
+      if (ask.length) return { confirm: ask.join(' ') };
+    }
+    windowInUse();
     if (held) holdAcks(channelId);
     const guildId = c.guild_id ?? c.guildId ?? (c.getGuildId && c.getGuildId()) ?? null;
     const path = `/channels/${guildId || '@me'}/${channelId}${messageId ? '/' + messageId : ''}`;
@@ -3467,7 +3495,8 @@
   // build of 2026-11-29: it checks permissions, posts the channel's activity launch, and the client then opens the
   // frame); leaving is its own close. The hook never talks to the app in the frame: it only says where on the screen
   // the client drew it, so the device can show that part of the live view.
-  const ACTIVITY_VOICE = 2;
+  /** Channel types a call can be in: a direct message, a server's voice channel, a group, a stage. */
+  const ACTIVITY_CALL_PLACES = new Set([1, 2, 3, 13]);
   const isActivityLaunch = (f) => {
     const s = fnSource(f);
     return s.includes('EMBEDDED_ACTIVITY_LAUNCH_START') && s.includes('isStart');
@@ -3702,21 +3731,17 @@
       running = store.getEmbeddedActivitiesForChannel(channelId) || [];
     } catch (e) {}
     if (!running.some((a) => a && String(a.applicationId) === applicationId)) throw new Error('that activity is not running there any more');
-    // In a voice channel the client's own join connects to voice first when it is not there (and asks in a dialog when
-    // it is in another call). A call is the owner's to join, from their device: never as a side effect of this.
-    let inVoice = null;
-    try {
-      inVoice = mod.SelectedChannelStore && mod.SelectedChannelStore.getVoiceChannelId();
-    } catch (e) {}
-    if (ch.type === ACTIVITY_VOICE && inVoice !== channelId) throw new Error('join the call there first');
+    // Where a call can be (a voice or stage channel, a direct message, a group), the client's own join connects to
+    // the call first when it is not in it (and asks in a dialog when it is in another one). A call is the owner's to
+    // join, from their device: never as a side effect of this.
+    if (ACTIVITY_CALL_PLACES.has(ch.type) && voiceChannelNow() !== channelId) throw new Error('join the call there first');
+    awayFromCall(channelId);
     const mine = selfActivity();
     const already = !!mine && mine.applicationId === applicationId && mine.channelId === channelId;
-    // The channel open in the window, so the client draws the app in its panel and not as the small floating one.
-    clearTimeout(browsing.leaveTimer);
-    browsing.leaveTimer = null;
-    browsing.channelId = null;
-    browsing.home = null;
-    lastInputAt = Date.now();
+    // The channel open in the window, so the client draws the app in its panel and not as the small floating one. Its
+    // acks are held as for showing it (reveal): being in an app there marks nothing read.
+    windowInUse();
+    if (mod.ReadStateStore && watchAcks()) holdAcks(channelId);
     openCallView(ch);
     if (!already) {
       let why = null;

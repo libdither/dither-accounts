@@ -40,7 +40,7 @@ const WINDOW = 'DISCORD_MAIN';
 
 type Instance = { applicationId: string; location: { id: string; kind: string; channel_id: string; guild_id?: string }; userIds: Set<string> };
 
-function client(opts: { inVoice?: string | null; refuse?: string; neverOpens?: boolean } = {}) {
+function client(opts: { inVoice?: string | null; refuse?: string; neverOpens?: boolean; /** A build whose dispatcher takes no interceptors: acks cannot be held. */ noAckHold?: boolean } = {}) {
   const calls: any[] = [];
   const subs = new Map<string, Set<(a: any) => void>>();
   const interceptors: ((a: any) => boolean)[] = [];
@@ -73,7 +73,7 @@ function client(opts: { inVoice?: string | null; refuse?: string; neverOpens?: b
   };
   const dispatcher: any = {
     _interceptors: interceptors,
-    addInterceptor: (f: (a: any) => boolean) => void interceptors.push(f),
+    ...(opts.noAckHold ? {} : { addInterceptor: (f: (a: any) => boolean) => void interceptors.push(f) }),
     subscribe: (ev: string, fn: (a: any) => void) => void (subs.get(ev) ?? subs.set(ev, new Set()).get(ev)!).add(fn),
     unsubscribe: (ev: string, fn: (a: any) => void) => void subs.get(ev)?.delete(fn),
     isDispatching: () => false,
@@ -133,8 +133,8 @@ function client(opts: { inVoice?: string | null; refuse?: string; neverOpens?: b
       const { channelId, applicationId, isStart } = e;
       calls.push(['launch', { channelId, applicationId, isStart }]);
       dispatcher.dispatch({ type: 'EMBEDDED_ACTIVITY_LAUNCH_START', applicationId, channelId });
-      if (channels[channelId]?.type === 2 && voiceChannel !== channelId) {
-        // handleVoiceConnect: the real client joins the voice channel by itself here.
+      if ([1, 2, 3, 13].includes(channels[channelId]?.type) && voiceChannel !== channelId) {
+        // handleVoiceConnect: the real client joins the call by itself here.
         calls.push(['voiceConnect', channelId]);
         voiceChannel = channelId;
       }
@@ -159,7 +159,7 @@ function client(opts: { inVoice?: string | null; refuse?: string; neverOpens?: b
       dispatcher.dispatch({ type: 'EMBEDDED_ACTIVITY_SET_PANEL_MODE', activityPanelMode: mode });
     },
   };
-  const store = (name: string, extra: Record<string, unknown>) => ({ getName: () => name, emitChange() {}, ...extra });
+  const store = (name: string, extra: Record<string, unknown>) => ({ getName: () => name, emitChange() {}, addChangeListener() {}, removeChangeListener() {}, ...extra });
   const modules = (_m: any, e: any) => {
     e.A = dispatcher;
     e.B = store('UserStore', { getCurrentUser: () => ({ id: ME, username: 'me' }), getUser: (id: string) => ({ id, username: `u${id.slice(-1)}` }) });
@@ -183,6 +183,18 @@ function client(opts: { inVoice?: string | null; refuse?: string; neverOpens?: b
     });
     e.M = store('ApplicationStore', { getApplication: (id: string) => apps[id] });
     e.N = activityActions;
+    e.O = store('AuthenticationStore', { getSessionId: () => 'session-1' });
+    // The client's own voice button: it connects, and the gateway then says which voice server.
+    e.P = {
+      selectVoiceChannel(id: string | null) {
+        calls.push(['selectVoiceChannel', id]);
+        voiceChannel = id;
+        if (id) setTimeout(() => dispatcher.dispatch({ type: 'VOICE_SERVER_UPDATE', guildId: GUILD, endpoint: 'voice.example:443', token: 't' }), 1);
+      },
+      disconnect() {
+        voiceChannel = null;
+      },
+    };
   };
   return { /** Something of the client's own drawn over everything (a dialog), or null. */ over: null as object | null, calls, acked, unread, loc, modules, gateway, frames, mine, selected: () => selected, voiceChannel: () => voiceChannel, moveFrame: (r: typeof frameAt) => ((frameAt = r), frames.forEach((f) => (f.rect = r))), addFrame: (src: string, rect: typeof frameAt) => frames.push({ src, rect }) };
 }
@@ -265,6 +277,15 @@ function page(c: ReturnType<typeof client>) {
   };
   const input = (type = 'pointerdown') => (listeners[type] ?? []).forEach((fn) => fn({ isTrusted: true, type }));
   return { posted, cmd, said, next, input, win };
+}
+
+/** The channel's message list has mounted and asked for automatic acks (said before any interceptor sees it). */
+async function mounted(c: ReturnType<typeof client>, channel: string) {
+  for (let i = 0; i < 400; i++) {
+    if (c.calls.some((x) => x[0] === 'dispatch' && x[1] === 'ENABLE_AUTOMATIC_ACK' && x[2] === channel)) return;
+    await Bun.sleep(5);
+  }
+  throw new Error(`the message list of ${channel} never asked for automatic acks`);
 }
 
 async function ready(p: ReturnType<typeof page>) {
@@ -459,6 +480,51 @@ describe("hook.js joins and leaves an app with the client's own functions", () =
     await p.cmd({ kind: 'activity', op: 'leave' });
   });
 
+  test('joining an app in an unread channel marks nothing read', async () => {
+    const c = client();
+    const p = page(c);
+    await ready(p);
+    c.gateway(TEXT, CHESS, [ALICE]);
+    await p.next('ACTIVITIES', channelSaid(TEXT, [CHESS]));
+    expect((await p.cmd({ kind: 'activity', op: 'join', channelId: TEXT, applicationId: CHESS })).ok).toBe(true);
+    await mounted(c, TEXT);
+    expect(c.calls.some((x) => x[0] === 'ack')).toBe(false);
+    expect(c.unread.has(TEXT)).toBe(true);
+    expect(c.acked[TEXT]).toBe('1');
+    await p.cmd({ kind: 'activity', op: 'leave' });
+  });
+
+  test('in a direct message whose call the account is not in, the join is refused as in a voice channel', async () => {
+    const c = client();
+    const p = page(c);
+    await ready(p);
+    c.gateway(DM, CHESS, [ALICE]);
+    await p.next('ACTIVITIES', channelSaid(DM, [CHESS]));
+    const r = await p.cmd({ kind: 'activity', op: 'join', channelId: DM, applicationId: CHESS });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('join the call there first');
+    expect(c.calls.some((x) => x[0] === 'launch' || x[0] === 'voiceConnect' || x[0] === 'transitionTo')).toBe(false);
+  });
+
+  test('while a call is on elsewhere, an app in another channel is not joined: the window stays on the call', async () => {
+    const c = client();
+    const p = page(c);
+    await ready(p);
+    expect((await p.cmd({ kind: 'call', op: 'join', mode: 'direct', call: 'k1', channelId: VOICE })).ok).toBe(true);
+    c.gateway(TEXT, CHESS, [ALICE]);
+    await p.next('ACTIVITIES', channelSaid(TEXT, [CHESS]));
+    const r = await p.cmd({ kind: 'activity', op: 'join', channelId: TEXT, applicationId: CHESS });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('a call is on');
+    expect(c.calls.some((x) => x[0] === 'launch' || x[0] === 'transitionTo')).toBe(false);
+    // An app in the call's own channel is joined as before.
+    c.gateway(VOICE, POKER, [ALICE]);
+    await p.next('ACTIVITIES', channelSaid(VOICE, [POKER]));
+    expect((await p.cmd({ kind: 'activity', op: 'join', channelId: VOICE, applicationId: POKER })).ok).toBe(true);
+    await p.cmd({ kind: 'activity', op: 'leave' });
+    await p.cmd({ kind: 'call', op: 'leave', call: 'k1' });
+  });
+
   test("in a voice channel the account is not in, the join is refused: the client's own would join the call by itself", async () => {
     const c = client({ inVoice: OTHER_VOICE });
     const p = page(c);
@@ -575,21 +641,63 @@ describe("hook.js shows a channel or a message in the client", () => {
     const p = page(c);
     await ready(p);
     await p.cmd({ kind: 'reveal', channelId: TEXT });
-    // Long enough for the message list to have mounted and asked to ack.
-    await Bun.sleep(30);
+    // Its message list has mounted and asked for automatic acks: that is when the client would have acked it.
+    await mounted(c, TEXT);
     expect(c.calls.some((x) => x[0] === 'ack')).toBe(false);
     expect(c.unread.has(TEXT)).toBe(true);
     expect(c.acked[TEXT]).toBe('1');
     await p.cmd({ kind: 'reveal', channelId: DM });
-    await Bun.sleep(30);
+    await mounted(c, DM);
+    expect(c.calls.some((x) => x[0] === 'ack')).toBe(false);
     expect(c.unread.has(DM)).toBe(true);
   });
 
-  test('a voice channel can be shown too', async () => {
+  test('a build whose acks cannot be held: it asks first and opens nothing; agreed, it opens and says they were not held', async () => {
+    const c = client({ noAckHold: true });
+    const p = page(c);
+    await ready(p);
+    const asked = await p.cmd({ kind: 'reveal', channelId: TEXT });
+    expect(asked.ok).toBe(true);
+    expect(asked.result.confirm).toContain('mark this channel read');
+    expect(asked.result.path).toBeUndefined();
+    expect(c.calls.some((x) => x[0] === 'transitionTo')).toBe(false);
+    expect(c.unread.has(TEXT)).toBe(true);
+    const shown = await p.cmd({ kind: 'reveal', channelId: TEXT, confirm: true });
+    expect(shown).toMatchObject({ ok: true, result: { path: `/channels/${GUILD}/${TEXT}`, held: false } });
+    expect(shown.result.confirm).toBeUndefined();
+  });
+
+  test('a voice channel the account is not in: it asks first and opens nothing; agreed, it opens; in that call, no question', async () => {
     const c = client();
     const p = page(c);
     await ready(p);
+    const asked = await p.cmd({ kind: 'reveal', channelId: VOICE });
+    expect(asked.ok).toBe(true);
+    expect(asked.result.confirm).toContain('voice channel');
+    expect(c.calls.some((x) => x[0] === 'transitionTo')).toBe(false);
+    expect(await p.cmd({ kind: 'reveal', channelId: VOICE, confirm: true })).toMatchObject({ ok: true, result: { path: `/channels/${GUILD}/${VOICE}`, held: true } });
+
+    const there = client({ inVoice: VOICE });
+    const q = page(there);
+    await ready(q);
+    const r = await q.cmd({ kind: 'reveal', channelId: VOICE });
+    expect(r).toMatchObject({ ok: true, result: { path: `/channels/${GUILD}/${VOICE}` } });
+    expect(r.result.confirm).toBeUndefined();
+  });
+
+  test('while a call is on elsewhere nothing else is shown: the window stays on the call; its own channel is', async () => {
+    const c = client();
+    const p = page(c);
+    await ready(p);
+    expect((await p.cmd({ kind: 'call', op: 'join', mode: 'direct', call: 'k1', channelId: VOICE })).ok).toBe(true);
+    const r = await p.cmd({ kind: 'reveal', channelId: TEXT });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('a call is on');
+    expect(c.calls.some((x) => x[0] === 'transitionTo')).toBe(false);
     expect(await p.cmd({ kind: 'reveal', channelId: VOICE })).toMatchObject({ ok: true, result: { path: `/channels/${GUILD}/${VOICE}` } });
+    // The call over, it is shown as ever.
+    await p.cmd({ kind: 'call', op: 'leave', call: 'k1' });
+    expect(await p.cmd({ kind: 'reveal', channelId: TEXT })).toMatchObject({ ok: true, result: { path: `/channels/${GUILD}/${TEXT}` } });
   });
 
   test('reading like a person stays away while something is shown', async () => {

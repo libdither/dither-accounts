@@ -1,11 +1,12 @@
 /**
  * LazySocketProxy (src/lazy-socket.ts) and cgroup v2 freeze/reclaim helpers (src/cgroup.ts).
  *
- * The proxy tests use a tiny Bun Unix echo server stand-in (no Xvfb/x11vnc needed); the cgroup test runs inside a real
- * temporary `systemd-run --user --scope` and skips when user scopes or writable cgroup v2 controls are unavailable.
+ * The proxy tests use a tiny Bun Unix echo server stand-in (no Xvfb/x11vnc needed); the cgroup tests run inside a real
+ * temporary `systemd-run --user --scope` and skip when user scopes or writable cgroup v2 controls are unavailable; the
+ * one that checks how much went to swap also skips on a machine with no free swap.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cgroupOfPid, cgroupWritable, freezeCgroup, readCgroupMemory, reclaimCgroup, thawCgroup } from '../src/cgroup.ts';
@@ -216,51 +217,90 @@ const hasSystemdScope =
   process.platform === 'linux' &&
   Bun.spawnSync(['systemd-run', '--user', '--scope', '--quiet', '--collect', 'true'], { stdout: 'ignore', stderr: 'ignore', timeout: 5000 }).exitCode === 0;
 
-describe.skipIf(!hasSystemdScope)('cgroup v2 freeze & reclaim', () => {
-  test('freezes a scoped process, reclaims its RAM to swap, and thaws cleanly', async () => {
-    const unit = `dacc-cg-test-${process.pid}-${Date.now().toString(36)}.scope`;
-    const proc = Bun.spawn(
-      [
-        'systemd-run',
-        '--user',
-        '--scope',
-        '--quiet',
-        '--collect',
-        `--unit=${unit}`,
-        '--',
-        process.execPath,
-        '-e',
-        'const buf = Buffer.alloc(48 * 1024 * 1024, 1); setInterval(() => { buf[0] = (buf[0] + 1) & 0xff; }, 1000);',
-      ],
-      { stdout: 'ignore', stderr: 'ignore' },
-    );
-    cleanups.push(async () => {
-      const cg = cgroupOfPid(proc.pid);
-      if (cg && cgroupWritable(cg)) await thawCgroup(cg).catch(() => {});
-      try {
-        proc.kill('SIGTERM');
-      } catch {}
-      await proc.exited.catch(() => {});
-    });
+/** What the stand-in process holds, and dirties so that the pages are its own. */
+const HELD = 48 * 1024 * 1024;
 
-    // Wait until the process is inside its scope and has dirtied its 48 MiB buffer.
-    let cg: string | null = null;
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      const cur = cgroupOfPid(proc.pid);
-      if (cur && cur.includes(unit) && readCgroupMemory(cur).ram > 40 * 1024 * 1024) {
-        cg = cur;
-        break;
-      }
-      await Bun.sleep(25);
+/**
+ * Whether this machine has free swap for the held pages. Without swap the kernel has nowhere to put a process's own
+ * pages: `memory.reclaim` then frees a few kilobytes of file cache or nothing at all, so how much it moved says
+ * nothing about our code.
+ */
+const hasSwap = (() => {
+  try {
+    const kb = Number(/^SwapFree:\s+(\d+) kB$/m.exec(readFileSync('/proc/meminfo', 'utf8'))?.[1] ?? 0);
+    return kb * 1024 >= 2 * HELD;
+  } catch {
+    return false;
+  }
+})();
+if (hasSystemdScope && !hasSwap) console.warn('cgroup: the reclaim-to-swap part skipped, this machine has no free swap');
+
+/** A process in a user scope of its own that holds `HELD` bytes; its cgroup, or null where we may not write its controls. */
+async function scopedProcess(): Promise<{ proc: Bun.Subprocess; cg: string | null }> {
+  const unit = `dacc-cg-test-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.scope`;
+  const proc = Bun.spawn(
+    [
+      'systemd-run',
+      '--user',
+      '--scope',
+      '--quiet',
+      '--collect',
+      `--unit=${unit}`,
+      '--',
+      process.execPath,
+      '-e',
+      `const buf = Buffer.alloc(${HELD}, 1); setInterval(() => { buf[0] = (buf[0] + 1) & 0xff; }, 1000);`,
+    ],
+    { stdout: 'ignore', stderr: 'ignore' },
+  );
+  cleanups.push(async () => {
+    const cg = cgroupOfPid(proc.pid);
+    if (cg && cgroupWritable(cg)) await thawCgroup(cg).catch(() => {});
+    try {
+      proc.kill('SIGTERM');
+    } catch {}
+    await proc.exited.catch(() => {});
+  });
+
+  // Wait until the process is inside its scope and has dirtied its buffer.
+  let cg: string | null = null;
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const cur = cgroupOfPid(proc.pid);
+    if (cur && cur.includes(unit) && readCgroupMemory(cur).ram > 40 * 1024 * 1024) {
+      cg = cur;
+      break;
     }
-    expect(cg).not.toBeNull();
-    if (!cg || !cgroupWritable(cg)) return;
+    await Bun.sleep(25);
+  }
+  expect(cg).not.toBeNull();
+  return { proc, cg: cg && cgroupWritable(cg) ? cg : null };
+}
+
+const frozen = (cg: string) => /^frozen 1$/m.test(readFileSync(join(cg, 'cgroup.events'), 'utf8'));
+
+describe.skipIf(!hasSystemdScope)('cgroup v2 freeze & reclaim', () => {
+  test('freezes a scoped process and thaws it cleanly; a reclaim is no error, with swap or without', async () => {
+    const { proc, cg } = await scopedProcess();
+    if (!cg) return;
+
+    await freezeCgroup(cg);
+    expect(frozen(cg)).toBe(true);
+    // Without swap the kernel moves next to nothing (the probe: 8 KiB of 50 MiB): that is no error, and the numbers add up.
+    const rec = reclaimCgroup(cg);
+    expect(rec.reclaimed).toBe(Math.max(0, rec.beforeRam - rec.afterRam));
+    await thawCgroup(cg);
+    expect(frozen(cg)).toBe(false);
+    expect(proc.exitCode).toBeNull();
+  });
+
+  test.skipIf(!hasSwap)("reclaims a frozen process's RAM to swap", async () => {
+    const { cg } = await scopedProcess();
+    if (!cg) return;
 
     await freezeCgroup(cg);
     const rec = reclaimCgroup(cg);
     expect(rec.afterRam).toBeLessThan(rec.beforeRam);
-    // On hosts with swap (zram/disk), reclaimed pages move into swap.
     if (rec.reclaimed > 10 * 1024 * 1024) expect(rec.afterSwap).toBeGreaterThan(rec.beforeSwap);
     await thawCgroup(cg);
   });

@@ -98,7 +98,9 @@ test('connecting: PKCE consent, a google-api account with its token 0600, its ex
   expect(statSync(secretPath).mode & 0o777).toBe(0o600);
   expect(JSON.parse(readFileSync(secretPath, 'utf8'))).toMatchObject({ refreshToken: expect.stringMatching(/^rt-/), email: 'zya@example.com', sub: 'sub-zya@example.com', clientId: CLIENT.clientId });
   expect(acc.config).not.toContain('rt-');
-  await until(() => m.sup.state(account).online, 10_000, 'the google extractor online');
+  // Its socket is up before its first status arrives: wait for the status the page shows, which is what is checked.
+  await until(() => m.router.lastStatus(account)?.status === 'online', 10_000, 'the google extractor saying it is online');
+  expect(m.sup.state(account).online).toBe(true);
   const state = (await (await api('/api/state')).json()) as any;
   expect(state.accounts.find((a: any) => a.id === account).status).toEqual({ status: 'online' });
   expect(JSON.stringify(state)).not.toContain('rt-');

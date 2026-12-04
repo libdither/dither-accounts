@@ -28,6 +28,12 @@ async function held(x: Harness, n: number) {
     await Bun.sleep(5);
   }
 }
+/**
+ * Waits until the hook has said at least `n` messages of a conversation. How many a command had read by its reply
+ * depends on when the page's own load came in (the hook's waits run faster here than the fake answers under load), so
+ * a test waits for the messages themselves and not for a count in a reply.
+ */
+const said = (x: Harness, conv: string, n: number) => until(() => x.all('messages').some((p) => p.conv === conv && p.messages.length >= n), 10_000, `${n} messages of ${conv}`);
 const closed = (x: Harness, conv: string) => until(() => x.all('closed').some((c) => c.conv === conv), 10_000, `${conv} to close`);
 
 describe('hook.js shows a conversation in the client', () => {
@@ -55,7 +61,8 @@ describe('hook.js shows a conversation in the client', () => {
     const x = await started();
     await x.cmd({ kind: 'reveal', conv: GROUP });
     await held(x, 1);
-    expect((await x.cmd({ kind: 'history', conv: GROUP, limit: 3 })).count).toBe(3);
+    await x.cmd({ kind: 'history', conv: GROUP, limit: 3 });
+    await said(x, GROUP, 3);
     await x.cmd({ kind: 'markRead', conv: GROUP });
     await until(() => x.reads().length, 10_000, 'the read');
     expect(x.reads()).toEqual([{ conv: GROUP, seq: 3 }]);
@@ -71,9 +78,9 @@ describe('hook.js shows a conversation in the client', () => {
     const x = await started();
     await x.cmd({ kind: 'reveal', conv: GROUP });
     // A conversation opened for reading while one is shown: the UI has one, so the shown one is closed for it.
-    expect((await x.cmd({ kind: 'history', conv: LEGACY, limit: 5 })).count).toBe(20);
+    await x.cmd({ kind: 'history', conv: LEGACY, limit: 5 });
+    await said(x, LEGACY, 5);
     expect(x.all('closed')[0]).toEqual({ t: 'closed', conv: GROUP });
-    expect(x.all('messages').some((p) => p.conv === LEGACY)).toBe(true);
     // That one is closed again a little later, as ever: its close was set, and it comes.
     expect(x.asked(KEEP_MS)).toBe(1);
     await closed(x, LEGACY);
@@ -92,7 +99,8 @@ describe('hook.js shows a conversation in the client', () => {
     // Sent one after the other, as the extractor's queue would: the second runs as soon as the first is done.
     const read = x.cmd({ kind: 'sync', conv: GROUP });
     const shown = x.cmd({ kind: 'reveal', conv: GROUP });
-    expect((await read).count).toBe(3);
+    await read;
+    await said(x, GROUP, 3);
     expect(await shown).toEqual({ path: '/i/chat/g9001', ours: true, held: true });
     // The close the reading set is taken back, and none is set in its place.
     expect(x.asked(KEEP_MS)).toBe(1);

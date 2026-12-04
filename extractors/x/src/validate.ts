@@ -3,7 +3,7 @@
  * did: a new client build that hands over something else is dropped and counted (by kind and reason), never mapped
  * half-right. The counts show in the account's details (`dropped`), names only.
  */
-import type { RawAbout, RawAttachment, RawConversation, RawInbox, RawMessage, RawMessages, RawReaction, RawRequests, RawUser, SelfTest } from './raw.ts';
+import type { RawCall, RawCard, RawNotice, RawSharedPost, RawAbout, RawAttachment, RawConversation, RawInbox, RawMessage, RawMessages, RawReaction, RawRequests, RawUser, SelfTest } from './raw.ts';
 import { FEED_HOOK_NAMES, HOOK_NAMES } from './raw.ts';
 
 export class Drops {
@@ -86,6 +86,7 @@ export function conversation(v: unknown, drops: Drops, testOrigin?: string | nul
     lastTs: ts(v.lastTs),
     lastReadSeq: seq(v.lastReadSeq),
     lastSeq: seq(v.lastSeq),
+    mark: optStr(v.mark, 40),
     users,
   };
 }
@@ -98,12 +99,93 @@ function reaction(v: unknown, drops: Drops): RawReaction | null {
   return { emoji, users, mine: v.mine === true, attachmentId: id(v.attachmentId) };
 }
 
+const WHATS = ['media', 'post', 'card', 'embed', 'payment', 'unknown', 'blocked'] as const;
+/** A link we may hand on: http(s) only. */
+const webUrl = (v: unknown): string | null => {
+  if (typeof v !== 'string' || v.length > 2000) return null;
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' || u.protocol === 'http:' ? v : null;
+  } catch {
+    return null;
+  }
+};
+const ms = (v: unknown, max: number): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? Math.round(v) : null);
+const DAY = 86_400_000;
+
+function sharedPost(v: unknown, drops: Drops, testOrigin?: string | null): RawSharedPost | null {
+  if (!isObj(v)) return drops.add('shared-post', 'not-object'), null;
+  if (typeof v.id !== 'string' || !/^\d{1,25}$/.test(v.id)) return drops.add('shared-post', 'bad-id'), null;
+  const media: RawSharedPost['media'] = [];
+  for (const m of Array.isArray(v.media) ? v.media.slice(0, 4) : []) {
+    const u = isObj(m) ? mediaUrl(m.url, testOrigin) : null;
+    if (u && /^https?:/.test(u)) media.push({ url: u, type: optStr((m as Record<string, unknown>).type, 40) });
+  }
+  const url = webUrl(v.url);
+  return { id: v.id, url: url && /^https:\/\/(x|twitter)\.com\//.test(url) ? url : null, state: optStr(v.state, 60), text: typeof v.text === 'string' ? v.text.slice(0, 40_000) : null, ts: ts(v.ts), author: v.author == null ? null : user(v.author, drops, testOrigin), media };
+}
+function card(v: unknown): RawCard | null {
+  if (!isObj(v)) return null;
+  const img = typeof v.image === 'string' && v.image.length <= 4096 && /^https:\/\//.test(v.image) ? v.image : null;
+  return { url: webUrl(v.url), title: optStr(v.title, 300), site: optStr(v.site, 100), image: img, state: optStr(v.state, 60) };
+}
+function call(v: unknown): RawCall | null {
+  if (!isObj(v) || (v.state !== 'started' && v.state !== 'ended' && v.state !== 'missed')) return null;
+  return { state: v.state, audioOnly: optBool(v.audioOnly), group: optBool(v.group), received: optBool(v.received), durationMs: ms(v.durationMs, 7 * DAY) };
+}
+
+/** A notice of the conversation (raw.ts RawNotice): its kind is one word, its time is real, its people are users. */
+export function notice(v: unknown, conv: string, drops: Drops, testOrigin?: string | null): RawNotice | null {
+  if (!isObj(v)) return drops.add('notice', 'not-object'), null;
+  const nid = id(v.id);
+  if (!nid) return drops.add('notice', 'bad-id'), null;
+  if (v.conv !== conv) return drops.add('notice', 'other-conversation'), null;
+  const time = ts(v.ts);
+  if (time === null) return drops.add('notice', 'no-time'), null;
+  if (typeof v.kind !== 'string' || !/^\w{1,60}$/.test(v.kind)) return drops.add('notice', 'bad-kind'), null;
+  const people: RawUser[] = [];
+  for (const p of Array.isArray(v.people) ? v.people.slice(0, 50) : []) {
+    const ok = user(p, drops, testOrigin);
+    if (ok) people.push(ok);
+  }
+  return {
+    id: nid,
+    conv,
+    seq: seq(v.seq),
+    ts: time,
+    kind: v.kind,
+    sender: id(v.sender),
+    senderUser: v.senderUser == null ? null : user(v.senderUser, drops, testOrigin),
+    mine: optBool(v.mine),
+    users: (Array.isArray(v.users) ? v.users : []).map(id).filter((x): x is string => !!x).slice(0, 50),
+    people,
+    text: typeof v.text === 'string' ? v.text.slice(0, 4000) : null,
+    removed: optBool(v.removed),
+    ttlMs: ms(v.ttlMs, 400 * DAY),
+    audioOnly: optBool(v.audioOnly),
+    group: optBool(v.group),
+    received: optBool(v.received),
+    durationMs: ms(v.durationMs, 7 * DAY),
+    accountDeleted: optBool(v.accountDeleted),
+    pinned: optStr(v.pinned, 40),
+  };
+}
+
 function attachment(v: unknown, drops: Drops, testOrigin?: string | null): RawAttachment | null {
   if (!isObj(v)) return drops.add('attachment', 'not-object'), null;
   const index = optNum(v.index);
   if (index === null || index < 0 || index > 50) return drops.add('attachment', 'bad-index'), null;
   const size = optNum(v.size);
+  // An older page hook says no `what`: a file, as it always was.
+  const what = WHATS.find((w) => w === v.what) ?? 'media';
+  const post = what === 'post' ? sharedPost(v.post, drops, testOrigin) : null;
+  const pay = what === 'payment' && isObj(v.payment) ? v.payment : null;
   return {
+    what: what === 'post' && !post ? 'unknown' : what,
+    post,
+    card: what === 'card' || what === 'embed' ? card(v.card) : null,
+    payment: pay ? { amountMicro: optNum(pay.amountMicro), currency: typeof pay.currency === 'string' && /^[A-Za-z]{2,6}$/.test(pay.currency) ? pay.currency.toUpperCase() : null, memo: optStr(pay.memo, 500), pending: optBool(pay.pending) } : null,
+    durationMs: ms(v.durationMs, 7 * DAY),
     index: Math.floor(index),
     id: optStr(v.id, 200),
     kind: optStr(v.kind, 80),
@@ -157,6 +239,14 @@ export function message(v: unknown, conv: string, drops: Drops, testOrigin?: str
     replyTo: reply && (reply.seq || reply.id) ? reply : null,
     reactions,
     attachments,
+    links: (Array.isArray(v.links) ? v.links.slice(0, 100) : []).flatMap((l) => (isObj(l) && typeof l.url === 'string' && l.url.length <= 200 && webUrl(l.expanded) ? [{ url: l.url, expanded: l.expanded as string }] : [])),
+    mentions: (Array.isArray(v.mentions) ? v.mentions.slice(0, 100) : []).flatMap((m) => (isObj(m) && id(m.id) && typeof m.handle === 'string' && /^\w{1,50}$/.test(m.handle) ? [{ id: m.id as string, handle: m.handle }] : [])),
+    call: call(v.call),
+    forwardText: typeof v.forwardText === 'string' ? v.forwardText.slice(0, 40_000) : null,
+    read: optStr(v.read, 40),
+    seenBy: v.seenBy === 'everyone' ? 'everyone' : typeof v.seenBy === 'number' && Number.isInteger(v.seenBy) && v.seenBy >= 0 && v.seenBy < 100_000 ? v.seenBy : null,
+    ttlMs: ms(v.ttlMs, 400 * DAY),
+    ttlFrom: ts(v.ttlFrom),
   };
 }
 
@@ -191,6 +281,11 @@ export function messages(v: unknown, drops: Drops, testOrigin?: string | null): 
     const ok = message(m, conv, drops, testOrigin);
     if (ok) out.push(ok);
   }
+  const notices: RawNotice[] = [];
+  for (const n of Array.isArray(v.notices) ? v.notices.slice(0, 400) : []) {
+    const ok = notice(n, conv, drops, testOrigin);
+    if (ok) notices.push(ok);
+  }
   const other: Record<string, number> = {};
   if (isObj(v.other)) for (const [k, n] of Object.entries(v.other)) if (typeof n === 'number' && k.length <= 80) other[k] = n;
   return {
@@ -198,9 +293,12 @@ export function messages(v: unknown, drops: Drops, testOrigin?: string | null): 
     legacy: optBool(v.legacy),
     participants: (Array.isArray(v.participants) ? v.participants : []).map(id).filter((x): x is string => !!x).slice(0, 500),
     readOnly: v.readOnly === true,
+    readOnlyReason: typeof v.readOnlyReason === 'string' && /^\w{1,60}$/.test(v.readOnlyReason) ? v.readOnlyReason : null,
     older: v.older === true,
+    newest: v.newest === true,
     quiet: v.quiet === true,
     messages: out,
+    notices,
     other,
   };
 }

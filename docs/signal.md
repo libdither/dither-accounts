@@ -90,7 +90,7 @@ Mapped into `MessageFact.extra` under the keys dither-chat's protocol names (`ex
 | `attachments[].isVoiceNote`, `.caption` | `extra.attachmentNotes`, by position among the files kept | |
 | an attachment with no `id`, or whose file is not there | `extra.missingAttachments` (`name, mime, size`) | signal-cli downloads a message's files before it hands the message over, so a file not there failed or was skipped |
 | `sourceDevice`, `serverReceivedTimestamp`, `serverDeliveredTimestamp` | `extra.sourceDevice`, `serverReceivedTs`, `serverDeliveredTs` | not for edits |
-| a `receive` with an `exception` and nothing readable, from someone else | a system message in your 1:1 with them, "A message from Sam could not be decrypted.", id `<author>:<ts>:undecrypted` | once per message; none for `…Duplicate…` or `SelfSend…` exceptions. The warning is logged as before. Reading up to it (`markRead`) acknowledges what came before it and sends no receipt for the line itself |
+| a `receive` with an `exception` and nothing readable, from someone else | a system message in your 1:1 with them, "A message from Sam could not be decrypted.", id `<author>:<ts>:undecrypted` | once per message, and only in a 1:1 you already have (none is made for it); none for `…Duplicate…` or `SelfSend…` exceptions, and none for a missing sender key, which only a group message has (signal-cli does not say which group, and asks the sender to send it again). The warning is logged as before. Reading up to it (`markRead`) acknowledges what came before it and sends no receipt for the line itself |
 | your `send`'s `results[]` that are not `SUCCESS` (some of a group) | `extra.failed` on the echo (`who, number, reason`) | when nobody gets it signal-cli fails the call, as before. `UNREGISTERED_FAILURE` (they left Signal) is left out, as Signal's apps leave it out: it would come back on every message to that group |
 
 What you send:
@@ -318,6 +318,14 @@ sandbox, one JSON object per line.
 | group rings | a group call ringing this account (`ringId`, not yet joined) is a `callState` fact `ring:<ringId>`; signal-cli does not see these. 1:1 rings stay signal-cli's (above) |
 
 In the sandbox the hook allows Signal's own microphone and camera settings, since there they always mean the device's.
+
+**Frozen on standby (`desktopFreezeIdleSeconds`, default 120).** Because Signal Desktop is only needed during calls
+(and uses ~350–600 MiB while idle), its Electron app runs in its own delegated systemd user scope (`appScope`). Once
+signed in with no active call and no live view open for `desktopFreezeIdleSeconds` (set to `0` or
+`DITHER_SIGNAL_FREEZE=0` to keep it unfrozen; off for `callsOnly` lab accounts), the extractor freezes that scope
+(`cgroup.freeze = 1`) and reclaims its RAM to swap/zram (`memory.reclaim`), leaving `signal-cli` awake. Capabilities
+stay advertised; thawing takes <1 ms and happens automatically on any outgoing call/decline, on opening live view, and
+immediately when `signal-cli` receives an incoming 1:1 call offer so Desktop is already awake before you answer.
 
 **When Desktop's window fails.** A crashed renderer is loaded again by `main.cjs`. A window that hangs first has its main
 thread paused once through Electron's debugger, and where it stood (function names, files and lines; never a value) is

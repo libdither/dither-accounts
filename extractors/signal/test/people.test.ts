@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import type { About, AdapterEvent, PersonAbout } from '@dither-chat/protocol';
 import { type AdapterHost, CAPABILITIES, SignalAdapter } from '../src/adapter.ts';
 import { challengeOf, cleanCaptcha, cleanSafetyNumber, cleanUsername, contactChange, devicesDetail, keyChanges, safetyOf, splitName } from '../src/people.ts';
+import { fakeLog } from './fake-log.ts';
 
 const FAKE = join(import.meta.dir, 'fake-signal-cli.ts');
 const SELF = '5f2c7a8e-1111-4aaa-8bbb-000000000001';
@@ -39,10 +40,7 @@ const until = async <T>(what: string, fn: () => T | undefined | null | false, ms
 };
 const of = <K extends AdapterEvent['t']>(t: K, from = 0) => events.slice(from).filter((e): e is Extract<AdapterEvent, { t: K }> => e.t === t);
 const lastStatus = () => of('status').at(-1)!;
-const records = () =>
-  existsSync(join(signalDir, 'fake-rpc.jsonl'))
-    ? readFileSync(join(signalDir, 'fake-rpc.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
-    : [];
+const records = () => fakeLog(join(signalDir, 'fake-rpc.jsonl'));
 const calls = (method: string) => records().filter((r) => r.t === 'rpc' && r.method === method);
 const cmd = (c: any) => adapter.command({ id: String(Math.random()), ...c });
 const profile = (who: string) => cmd({ t: 'profile', who }) as Promise<PersonAbout>;

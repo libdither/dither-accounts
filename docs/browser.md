@@ -301,6 +301,12 @@ would describe the machine). What holds across every round:
   milliseconds where wayvnc takes 0.2–1.6 s. KasmVNC goes further (53 KB for that page, and it lowers its JPEG
   quality as the link fills): at 5 Mbit/s it draws the animation at 27 frames a second where TigerVNC draws 7. x11vnc is as frugal but waits a round trip for each frame, so a far link
   costs it frames; wayvnc and the Xvnc servers are not held back by distance.
+- **Lazy x11vnc and PulseAudio.** On the `x11` backend, `x11vnc` starts lazily via a Unix socket proxy
+  (`LazySocketProxy`, ~60 ms warm start) when the first live view client connects and stops 30 s after the last viewer
+  disconnects (`DITHER_LAZY_VNC=0` restores always-on `KeptServer`), avoiding idle RAM and SysV SHM segments across
+  unviewed sandboxes. Likewise, browser sandboxes serve `<dir>/pulse/native` lazily (~13 ms warm start, stops after
+  60 s idle, `DITHER_LAZY_AUDIO=0` for always-on) with a null `ALSA_CONFIG_PATH` fallback so silent browsers never
+  spawn `pulseaudio` or touch `/dev/snd`.
 - **Shared memory segments.** x11vnc reads Xvfb's screen through System V shared memory, about 40 segments for each
   x11 sandbox while it runs, from a machine-wide limit (`kernel.shmmni`, 4096 by default) that processes killed
   without cleaning up also use. Every other backend holds none, so only x11 can run a machine out of them.

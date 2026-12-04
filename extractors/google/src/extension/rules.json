@@ -1,0 +1,19 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "initiatorDomains": ["mail.google.com", "calendar.google.com"],
+      "requestDomains": [
+        "chat.google.com",
+        "hangouts.google.com",
+        "tasks.google.com",
+        "keep.google.com",
+        "ogs.google.com",
+        "companion.google.com"
+      ],
+      "resourceTypes": ["sub_frame"]
+    }
+  }
+]

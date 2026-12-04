@@ -17,7 +17,16 @@
  *     DeleteTweet, on the posts it knows (yours, the garden thread's, the ones made here), kept in each post
  *     (`legacy.favorited`, `retweeted`, counts), with X's errors: already liked (139), already reposted (327), no such
  *     post (144), a duplicate post (187), media ids it did not finish (324), someone else's post to delete (made up).
- *     CreateTweet keeps `conversation_control` and `media.media_entities` (each must be an upload finished here).
+ *     CreateTweet keeps `conversation_control` and `media.media_entities` (each must be an upload finished here), and
+ *     with a `card_uri` the poll made for it. CreateBookmark and DeleteBookmark keep `legacy.bookmarked` and its count.
+ *   - UserByScreenName (a handle, whatever its case). `POST /i/api/1.1/{friendships,blocks,mutes/users}/{create,destroy}.json`:
+ *     follow, block and mute and back, kept on the person and answered as REST's user (`following`, `blocking`; a
+ *     protected account answers `follow_request_sent` and is not followed). Recorded as `{ op: 'rest', name }`.
+ *   - The cards API (`POST /i/api/capi/…`, x.com's is on caps.x.com): `cards/create` makes a poll's card from the
+ *     composer's `card_data`, `cards/show` gives one, `passthrough/1` votes (once per poll, never in a closed one) and
+ *     answers the card; the posts holding it show the vote when read again. Recorded as `{ op: 'capi', name }`. Two
+ *     polls are there from the start (`pollPosts`): Dev's open one and Finn's closed one.
+ *   - TweetResultByRestId is turned by the page's own factory into a timeline of one entry (rw-main.js), as x.com's is.
  *   - Media uploads (`/i/media/upload.json`, x.com's are on upload.x.com): INIT, APPEND (multipart), FINALIZE and STATUS;
  *     a video is processed over two STATUS calls, and one whose bytes start with `BROKEN` fails in processing.
  *   - `POST /i/api/2/notifications/all/last_seen_cursor.json`: marking notifications seen, recorded so a test can say
@@ -27,9 +36,9 @@
  * `{ op: 'notifications.seen' }`).
  */
 import { join } from 'node:path';
-import { ANN, CARA, createRetweetResponse, deleteTweetResponse, homeResponse, homeWorld, likesResponse, likesWorld, createTweetResponse, cursorEntry, deleteRetweetResponse, DEV, EMI, favoriteResponse, favoritersResponse, FINN, gardenThread, ME, notificationEntry, reactorsTimeline, retweetersResponse, tweetResultResponse, unfavoriteResponse, xErrorResponse, notificationsResponse, notificationsTimeline, type Person, tweet, tweetDetailResponse, tweetEntry, userByRestIdResponse, userNew, userOld, userTweetsResponse, userTweetsTimeline, withVisibility } from '../extractors/x/test/feed-fixtures.ts';
+import { ANN, CARA, createRetweetResponse, deleteTweetResponse, homeResponse, homeWorld, likesResponse, likesWorld, createTweetResponse, cursorEntry, deleteRetweetResponse, DEV, EMI, favoriteResponse, favoritersResponse, FINN, gardenThread, ME, notificationEntry, reactorsTimeline, retweetersResponse, tweetResultResponse, unfavoriteResponse, xErrorResponse, notificationsResponse, notificationsTimeline, type Person, tweet, tweetDetailResponse, tweetEntry, userByRestIdResponse, userNew, userOld, userTweetsResponse, userTweetsTimeline, withVisibility, bookmarkResponse, unbookmarkResponse, cardRest, pollCard, userFlat, HAL, IDA } from '../extractors/x/test/feed-fixtures.ts';
 
-export { ANN, CARA, DEV, EMI, FINN };
+export { ANN, CARA, DEV, EMI, FINN, HAL, IDA };
 const PAGE = join(import.meta.dir, '../extractors/x/test/fake-page');
 export const RW = '/responsive-web/client-web';
 export const RW_SCRIPTS = [`${RW}/runtime.f4ke0000c0ffee00a.js`, `${RW}/main.f4ke0792c0ffee01a.js`];
@@ -54,6 +63,12 @@ export interface Upload {
   /** STATUS calls left until a video is processed. */
   pending: number;
 }
+export interface Poll {
+  id: string;
+  choices: [string, number][];
+  endsAt: number;
+  selected?: number;
+}
 export interface FeedFake {
   /** Your posts the notifications are about. */
   posts: { first: any; long: any };
@@ -65,6 +80,12 @@ export interface FeedFake {
   home: ReturnType<typeof homeWorld>;
   /** The Likes tab's pages and posts (feed-fixtures.ts likesWorld). */
   likes: ReturnType<typeof likesWorld>;
+  /** The polls, by card uri: their choices and votes, when each ends, and what this account chose. */
+  polls: Map<string, Poll>;
+  /** Dev's open poll (nobody voted yet) and Finn's closed one. */
+  pollPosts: { open: any; closed: any };
+  /** Everyone a lookup or a follow may name, by id: follows and blocks change them here. */
+  people: Map<string, Person>;
   /** The uploads, by media id: what INIT said and the bytes APPENDed, and whether FINALIZE came. */
   uploads: Map<string, Upload>;
   notes: Note[];
@@ -108,7 +129,8 @@ export async function startFeedFake(self: Person = ME): Promise<FeedFake> {
   add(now - 9 * DAY, notificationEntry({ id: 'AAAAAgF7', icon: 'heart_icon', ts: now - 9 * DAY, text: `${EMI.name} liked your post`, from: [userNew(EMI)], targets: [long] }));
 
   // Profiles: Cara's has a pinned post, a picture, a repost and a quote; everyone else one post.
-  const people = new Map([CARA, DEV, EMI, FINN].map((p) => [p.id, p]));
+  // Hal and Ida are copies: a follow or a block changes them here, never the fixtures other tests read.
+  const people = new Map([CARA, DEV, EMI, FINN, { ...HAL }, { ...IDA }].map((p) => [p.id, p]));
   const caraPinned = tweet({ id: '1856000000000000500', by: CARA, text: 'Pinned: my garden diary https://t.co/d1ary', ts: now - 100 * DAY, urls: [{ url: 'https://t.co/d1ary', expanded: 'https://cara.example/diary', display: 'cara.example/diary' }] });
   const profilePosts = (p: Person) =>
     p.id === CARA.id
@@ -131,6 +153,23 @@ export async function startFeedFake(self: Person = ME): Promise<FeedFake> {
   for (const t of [first, long, thread.root, thread.answer, thread.focal, thread.self1, thread.self2, thread.emi1, thread.emi2, thread.emi3, thread.emi4, thread.dev1, thread.finn1, thread.dev2]) know(t);
   const made = new Map<string, any>();
   let madeN = 0;
+  // Polls: a card each, kept here so a vote shows on the post read again.
+  const polls = new Map<string, Poll>();
+  let pollN = 0;
+  const cardOfPoll = (p: Poll) => pollCard({ id: p.id, choices: p.choices, endsAt: p.endsAt, final: p.endsAt <= Date.now(), ...(p.selected ? { selected: p.selected } : {}) });
+  const openPoll: Poll = { id: '1856000000000007001', choices: [['Tomatoes', 2], ['Beans', 1], ['Peas', 0]], endsAt: now + DAY };
+  const closedPoll: Poll = { id: '1856000000000007002', choices: [['Dig', 4], ['No dig', 9]], endsAt: now - DAY };
+  for (const p of [openPoll, closedPoll]) polls.set(`card://${p.id}`, p);
+  const pollPosts = {
+    open: tweet({ id: '1856000000000007701', by: DEV, layout: 'old', text: 'Which goes in first?', ts: now - 2 * H, card: cardOfPoll(openPoll) }),
+    closed: tweet({ id: '1856000000000007702', by: FINN, layout: 'old', text: 'Dig or no dig?', ts: now - 3 * DAY, card: cardOfPoll(closedPoll) }),
+  };
+  know(pollPosts.open);
+  know(pollPosts.closed);
+  /** The posts a poll's card is on show it as it now is. */
+  const redraw = (p: Poll) => {
+    for (const t of known.values()) if (t.card?.rest_id === `card://${p.id}`) t.card = cardOfPoll(p);
+  };
   const personOf = (t: any): Person => {
     const u = t.core.user_results.result;
     return { id: u.rest_id, handle: u.core?.screen_name ?? u.legacy?.screen_name, name: u.core?.name ?? u.legacy?.name };
@@ -248,6 +287,9 @@ export async function startFeedFake(self: Person = ME): Promise<FeedFake> {
     home,
     likes,
     uploads,
+    polls,
+    pollPosts,
+    people,
     notes,
     like(who) {
       const ts = Date.now();
@@ -273,9 +315,65 @@ export async function startFeedFake(self: Person = ME): Promise<FeedFake> {
         return json({ id_str: tr[1], translation: t.translation, entities: { urls: t.urls ?? [] }, sourceLanguage: t.from, localizedSourceLanguage: t.from, destinationLanguage: 'en', translationSource: 'Grok' });
       }
       if (p === '/i/media/upload.json') return upload(req, url, calls);
+      const signedIn = /(?:^|;\s*)auth_token=fake-session/.test(req.headers.get('cookie') ?? '');
+      // Follow, block and mute, as a profile's buttons send them: REST, the user as X then has them.
+      const rel = /^\/i\/api\/1\.1\/(friendships|blocks|mutes\/users)\/(create|destroy)\.json$/.exec(p);
+      if (rel && req.method === 'POST') {
+        const form = new URLSearchParams(await req.text());
+        const id = form.get('user_id') ?? '';
+        calls.push({ op: 'rest', name: `${rel[1]}/${rel[2]}`, variables: { user_id: id }, method: 'POST' });
+        if (!signedIn) return json({ errors: [{ message: 'Could not authenticate you', code: 32 }] }, 401);
+        const who = people.get(id);
+        if (!who) return json({ errors: [{ code: 108, message: 'Cannot find specified user.' }] }, 403);
+        const on = rel[2] === 'create';
+        if (rel[1] === 'friendships') {
+          if (on && who.blockedByMe) return json({ errors: [{ code: 162, message: 'You have been blocked from following this account at the request of the user.' }] }, 403);
+          // A protected account is asked: X answers the user with `follow_request_sent`, not `following`.
+          if (on && who.protected) return json({ ...userFlat(who).entities.users[id], following: false, follow_request_sent: true });
+          if (who.followedByMe !== on) who.followers = (who.followers ?? 0) + (on ? 1 : -1);
+          who.followedByMe = on;
+        } else if (rel[1] === 'blocks') {
+          who.blockedByMe = on;
+          if (on) who.followedByMe = false;
+        }
+        return json(userFlat(who).entities.users[id]);
+      }
+      // The cards API: a poll is made as a card, read as one, and voted in through its own endpoint.
+      const capi = /^\/i\/api\/capi\/(cards\/create|cards\/show|passthrough\/1)$/.exec(p);
+      if (capi && req.method === 'POST') {
+        const form = Object.fromEntries(new URLSearchParams(await req.text()));
+        calls.push({ op: 'capi', name: capi[1], variables: form, method: 'POST' });
+        if (!signedIn) return json({ errors: [{ message: 'Could not authenticate you', code: 32 }] }, 401);
+        if (capi[1] === 'cards/create') {
+          let data: Record<string, any> = {};
+          try {
+            data = JSON.parse(form.card_data ?? '{}');
+          } catch {}
+          const n = Number(/^poll(\d)choice_text_only$/.exec(String(data['twitter:card']))?.[1] ?? 0);
+          const labels = Array.from({ length: n }, (_, i) => data[`twitter:string:choice${i + 1}_label`]);
+          const minutes = Number(data['twitter:long:duration_minutes']);
+          if (n < 2 || n > 4 || labels.some((l) => typeof l !== 'string' || !l || l.length > 25) || !(minutes >= 5 && minutes <= 10080)) return json({ errors: [{ code: 214, message: 'Bad request: invalid card data.' }] }, 400);
+          const poll: Poll = { id: `18560000000000071${String(++pollN).padStart(2, '0')}`, choices: labels.map((l) => [l, 0]), endsAt: Date.now() + minutes * MIN };
+          polls.set(`card://${poll.id}`, poll);
+          return json({ card_uri: `card://${poll.id}`, status: 'OK' });
+        }
+        const uri = capi[1] === 'cards/show' ? form.card_uri : form['twitter:string:card_uri'];
+        const poll = polls.get(String(uri));
+        if (!poll) return json({ errors: [{ code: 34, message: 'Sorry, that page does not exist.' }] }, 404);
+        if (capi[1] === 'passthrough/1') {
+          const choice = Number(form['twitter:string:selected_choice']);
+          if (poll.endsAt <= Date.now()) return json({ errors: [{ code: 403, message: 'This poll has ended.' }] }, 403);
+          if (poll.selected) return json({ errors: [{ code: 403, message: 'You have already voted in this poll.' }] }, 403);
+          if (!(choice >= 1 && choice <= poll.choices.length) || !known.has(String(form['twitter:long:original_tweet_id']))) return json({ errors: [{ code: 214, message: 'Bad request.' }] }, 400);
+          poll.choices[choice - 1]![1]++;
+          poll.selected = choice;
+          redraw(poll);
+        }
+        return json(cardRest(cardOfPoll(poll)));
+      }
       const m = /^\/i\/api\/graphql\/([\w-]+)\/(\w+)$/.exec(p);
       if (!m) return null;
-      if (!/(?:^|;\s*)auth_token=fake-session/.test(req.headers.get('cookie') ?? '')) return json({ errors: [{ message: 'Could not authenticate you', code: 32 }] }, 401);
+      if (!signedIn) return json({ errors: [{ message: 'Could not authenticate you', code: 32 }] }, 401);
       let variables: Record<string, any> = {};
       try {
         // A mutation is POSTed as JSON ({ variables, features, queryId }), a query a GET with its variables in the URL.
@@ -289,6 +387,20 @@ export async function startFeedFake(self: Person = ME): Promise<FeedFake> {
         case 'UserByRestId': {
           const who = people.get(String(variables.userId));
           return json(who ? userByRestIdResponse(who.id === DEV.id ? userOld(who) : userNew(who)) : { data: { user: {} } });
+        }
+        case 'UserByScreenName': {
+          const name = String(variables.screen_name).toLowerCase();
+          const who = [...people.values()].find((x) => x.handle.toLowerCase() === name);
+          return json(who ? userByRestIdResponse(who.id === DEV.id ? userOld(who) : userNew(who)) : { data: { user: {} } });
+        }
+        case 'CreateBookmark':
+        case 'DeleteBookmark': {
+          const t = known.get(String(variables.tweet_id));
+          if (!t) return json(xErrorResponse('NotFound: No status found with that ID.', 144));
+          const on = m[2] === 'CreateBookmark';
+          if (!!t.legacy.bookmarked !== on) t.legacy.bookmark_count = Math.max(0, (t.legacy.bookmark_count ?? 0) + (on ? 1 : -1));
+          t.legacy.bookmarked = on;
+          return json(on ? bookmarkResponse() : unbookmarkResponse());
         }
         case 'UserTweets': {
           const who = people.get(String(variables.userId));
@@ -367,7 +479,10 @@ export async function startFeedFake(self: Person = ME): Promise<FeedFake> {
           if (ups.some((u) => !u || !u.finalized || u.pending > 0)) return json(xErrorResponse('BadRequest: Your media IDs are invalid.', 324));
           const id = `18560000000000009${String(++madeN).padStart(2, '0')}`;
           const media = ups.map((u, i) => ({ url: `https://t.co/m${id.slice(-4)}${i}`, type: (u!.category === 'amplify_video' ? 'video' : u!.category === 'tweet_gif' ? 'animated_gif' : 'photo') as 'photo' | 'video' | 'animated_gif', img: `https://pbs.twimg.com/media/Fk7Made${mediaIds[i]!.slice(-4)}.jpg`, w: 800, h: 600 }));
-          const t = tweet({ id, by: self, text, ts: Date.now(), ...(replyTo ? { replyTo: { id: replyTo.rest_id, by: personOf(replyTo) }, root: replyTo.legacy.conversation_id_str } : {}), ...(quote ? { quote } : {}), ...(media.length ? { media } : {}) });
+          // A poll: its card, made just before (cards/create), named on the post.
+          const poll = variables.card_uri ? polls.get(String(variables.card_uri)) : undefined;
+          if (variables.card_uri && !poll) return json(xErrorResponse('BadRequest: The card could not be found.', 214));
+          const t = tweet({ id, by: self, text, ts: Date.now(), ...(poll ? { card: cardOfPoll(poll) } : {}), ...(replyTo ? { replyTo: { id: replyTo.rest_id, by: personOf(replyTo) }, root: replyTo.legacy.conversation_id_str } : {}), ...(quote ? { quote } : {}), ...(media.length ? { media } : {}) });
           if (variables.conversation_control) t.legacy.conversation_control = { policy: variables.conversation_control.mode };
           made.set(id, t);
           know(t);

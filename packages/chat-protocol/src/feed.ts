@@ -6,6 +6,7 @@
  */
 
 import type { MediaUrl } from './adapter.ts';
+import type { PollFact } from './poll.ts';
 
 /** What happened, one actor at a time. `other`: anything else X notifies about, in X's own words (`text`). */
 export type FeedItemType = 'like' | 'repost' | 'reply' | 'mention' | 'quote' | 'follow' | 'other';
@@ -20,6 +21,39 @@ export interface PostMedia {
   alt?: string;
   /** A video's or GIF's length in ms, where the network says (X: video_info.duration_millis). */
   durationMs?: number;
+  /**
+   * The file a video or GIF plays from, where the network gives one a <video> can play by itself (X: the largest MP4 of
+   * video_info.variants; an X GIF is a silent MP4 that loops). Absent: only the poster is shown, and the post opens on
+   * the network to play it.
+   */
+  play?: { url: MediaUrl; mime: string; width?: number; height?: number };
+  /** The network's warning on this picture or video ("Adult content", "Graphic violence"): it stays covered until opened. */
+  warning?: string;
+}
+
+/**
+ * A link's preview under a post, as the network drew it (X's cards: a summary with a small or a large picture, a
+ * player, a Space or a broadcast, an app). The page shows the title, the site and the picture, and opens `url`.
+ */
+export interface PostCard {
+  /** Where it goes: http(s) only. */
+  url: string;
+  title?: string;
+  description?: string;
+  /** The site's name as the network shows it ("example.com"). */
+  site?: string;
+  image?: MediaUrl;
+  /** `large`: the picture over the words; `small`: a thumbnail beside them. */
+  size?: 'large' | 'small';
+  /** What it links to when not a page: something that plays (YouTube), sound (a Space), a live broadcast, an app. */
+  kind?: 'player' | 'audio' | 'live' | 'app';
+}
+
+/** A note other people added under a post (X's Community Notes), in the network's words. */
+export interface PostNote {
+  text: string;
+  /** Where the note and its sources are read. */
+  url?: string;
 }
 
 /**
@@ -40,7 +74,7 @@ export interface PostFact {
   replyTo?: { id: string; author?: string };
   repostOf?: PostFact;
   quoteOf?: PostFact;
-  counts?: { replies?: number; reposts?: number; likes?: number; quotes?: number; views?: number };
+  counts?: { replies?: number; reposts?: number; likes?: number; quotes?: number; views?: number; bookmarks?: number };
   media?: PostMedia[];
   /** Pinned at the top of its author's profile. */
   pinned?: boolean;
@@ -68,6 +102,52 @@ export interface PostFact {
   replies?: ReplyGate;
   /** An event (Luma, Partiful; docs/events.md): when, where, who hosts, who is going as the site shows it. */
   event?: EventFact;
+  /** The preview of a link in it (X's card). Never beside `poll`: on X a poll is the card. */
+  card?: PostCard;
+  /**
+   * A poll in it (poll.ts, as a message's): `question` is '' where the post's words are the question (X). Votes are
+   * counted by the network; `mine` is what the reading account chose. Voting is the `postVote` command.
+   */
+  poll?: PollFact;
+  /** A note readers added under it (X's Community Notes). */
+  note?: PostNote;
+  /** Its author changed it after posting (X: this id is a later edit of the post). */
+  edited?: boolean;
+  /**
+   * The post itself is not shown, and these are the network's words for why ("This Post is from an account that no
+   * longer exists.", "You're unable to view this Post because this account owner limits who can view their Posts.").
+   * `text` is '' then, `ts` is the post's time where its id tells it, else 0, and the page draws the line in its place.
+   */
+  unavailable?: string;
+  /**
+   * Only some of its readers may see it, and the reading account is not one of them (Patreon: a post for a tier you
+   * are not in). `text` is what the network shows anyone (a teaser, or ''), and the card draws the lock and the words.
+   */
+  locked?: PostLock;
+  /** Files attached to it that are not pictures or video (Patreon: audio, PDFs, zips). */
+  files?: PostFile[];
+}
+
+/** Why a post is locked to the reader (PostFact.locked). */
+export interface PostLock {
+  /** The network's words for who may see it ("Join Gold to unlock", "For paid members"). */
+  reason: string;
+  /** The least a month that unlocks it, in the currency's smallest unit, where the network says. */
+  minAmount?: number;
+  /** ISO 4217 code for `minAmount` ('USD'). */
+  currency?: string;
+  /** Where to unlock it on the network. */
+  url?: string;
+}
+
+/** A file on a post (PostFact.files): audio, a document, an archive. */
+export interface PostFile {
+  name: string;
+  url: MediaUrl;
+  mime?: string;
+  bytes?: number;
+  /** Audio's length in ms, where the network says. */
+  durationMs?: number;
 }
 
 /** What a viewer who has not RSVP'd is shown about who is coming. */
@@ -165,11 +245,16 @@ export const REPLY_GATES: readonly ReplyGate[] = ['everyone', 'following', 'ment
 export interface PostViewer {
   liked?: boolean;
   reposted?: boolean;
+  /** Saved to the account's own bookmarks: private, the author is not told. */
+  bookmarked?: boolean;
 }
 
-/** Done to a post (capability 'postActions', the `postAct` command). */
-export type PostAct = 'like' | 'unlike' | 'repost' | 'unrepost';
-export const POST_ACTS: readonly PostAct[] = ['like', 'unlike', 'repost', 'unrepost'];
+/**
+ * Done to a post (capability 'postActions', the `postAct` command). `bookmark` and `unbookmark` only where the adapter
+ * also says 'postBookmarks'.
+ */
+export type PostAct = 'like' | 'unlike' | 'repost' | 'unrepost' | 'bookmark' | 'unbookmark';
+export const POST_ACTS: readonly PostAct[] = ['like', 'unlike', 'repost', 'unrepost', 'bookmark', 'unbookmark'];
 
 /**
  * Who liked or reposted a post, a page (capability 'postReactors', the `postReactors` command): native identity ids, in the

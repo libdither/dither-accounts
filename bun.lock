@@ -269,6 +269,17 @@
         "@dither-accounts/client": "workspace:*",
       },
     },
+    "extractors/patreon": {
+      "name": "@dither-accounts/extractor-patreon",
+      "dependencies": {
+        "@dither-accounts/browser": "workspace:*",
+        "@dither-accounts/manager": "workspace:*",
+        "@dither-chat/protocol": "workspace:*",
+      },
+      "devDependencies": {
+        "@dither-accounts/client": "workspace:*",
+      },
+    },
     "extractors/privacy": {
       "name": "@dither-accounts/extractor-privacy",
       "dependencies": {
@@ -583,6 +594,8 @@
     "@dither-accounts/extractor-njalla": ["@dither-accounts/extractor-njalla@workspace:extractors/njalla"],
 
     "@dither-accounts/extractor-partiful": ["@dither-accounts/extractor-partiful@workspace:extractors/partiful"],
+
+    "@dither-accounts/extractor-patreon": ["@dither-accounts/extractor-patreon@workspace:extractors/patreon"],
 
     "@dither-accounts/extractor-privacy": ["@dither-accounts/extractor-privacy@workspace:extractors/privacy"],
 

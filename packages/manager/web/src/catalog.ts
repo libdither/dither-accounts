@@ -64,6 +64,7 @@ const KIND_MARK: Record<string, Mark> = {
   zulip: { brand: 'zulip' },
   lesswrong: { glyph: 'book' },
   partiful: { glyph: 'ticket' },
+  patreon: { glyph: 'book' },
   luma: { glyph: 'ticket' },
   site: { glyph: 'browser' },
   bugwatch: { glyph: 'bell' },
@@ -229,6 +230,7 @@ const SERVICES: Service[] = [
     ],
   },
   { id: 'partiful', name: 'Partiful', mark: { glyph: 'ticket' }, category: 'chat', line: 'Parties near you, your invites, who is going, comments and chats, signed in in a sandboxed browser', ways: [BROWSER('partiful', "Partiful's web app")] },
+  { id: 'patreon', name: 'Patreon', mark: { glyph: 'book' }, category: 'chat', line: "Your creators' posts and comments, notifications, and messages with creators and their chats, as a patron, signed in in a sandboxed browser", ways: [BROWSER('patreon', "Patreon's web app")] },
   {
     id: 'gmessages',
     name: 'Google Messages',

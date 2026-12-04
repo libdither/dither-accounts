@@ -78,6 +78,8 @@ export interface MailBulk {
   precedence: string | null;
   /** Auto-Submitted: `auto-generated`, `auto-replied`, … (`no` means a person sent it). */
   autoSubmitted: string | null;
+  /** List-Unsubscribe-Post (RFC 8058), `List-Unsubscribe=One-Click`: the https address unsubscribes with one POST. Only when present. */
+  unsubscribePost?: string;
 }
 
 /** One address an account sends as: `status.self.addresses`. */

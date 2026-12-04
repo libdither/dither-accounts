@@ -19,7 +19,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { Subprocess } from 'bun';
-import { cleanEnv, type FreeDisplay, isWaylandBackend, makeScreen, noHostSession, pickFreeXDisplay, type Screen, vncSocketPath } from '@dither-accounts/browser';
+import { cgroupOfPid, cleanEnv, type FreeDisplay, isWaylandBackend, makeScreen, noHostSession, pickFreeXDisplay, type Screen, thawCgroup, vncSocketPath } from '@dither-accounts/browser';
 import { BINS, type Log, resolveBin, type SandboxBins, sandboxBins, tryBin } from './bins.ts';
 import { DBusConnection } from './dbus.ts';
 import { DesktopServices, type FileRequest, fileUri, type Notification } from './services.ts';
@@ -101,6 +101,13 @@ export interface AppSandboxOptions {
   onEvent: (ev: SandboxEvent) => void;
   /** The screen's live view's server went down or came back (Screen.health; it is started again). */
   onScreenHealth?: () => void;
+  /** Live view viewer presence changed (when lazy x11vnc is enabled on x11). */
+  onViewerChange?: (active: boolean) => void;
+  /**
+   * Run the app inside its own delegated systemd user scope (`systemd-run --user --scope`), giving it a cgroup v2 of
+   * its own separate from the extractor (so the app can be frozen and reclaimed to swap without freezing the extractor).
+   */
+  appScope?: boolean;
 }
 
 /** A null sink (what an app plays into it goes nowhere but its monitor) and sources made from sinks' monitors. */
@@ -222,6 +229,7 @@ export class AppSandbox {
       spawn: (name, cmd, o) => this.spawn(name, cmd, o.match, undefined, o.env),
       log: this.o.log,
       onHealth: () => this.o.onScreenHealth?.(),
+      onViewerChange: this.o.onViewerChange,
     });
     this.screen_ = screen;
     await screen.start();
@@ -285,18 +293,53 @@ export class AppSandbox {
     await this.waitFor(this.pulseSocket, pa, 8000, 'pulseaudio');
   }
 
+  private appScopePrefix(): string[] {
+    if (!this.o.appScope) return [];
+    const probe = Bun.spawnSync(['systemd-run', '--user', '--scope', '--quiet', '--collect', 'true'], { stdout: 'ignore', stderr: 'ignore', timeout: 5000 });
+    if (probe.exitCode !== 0) return [];
+    const unit = `dither-sandbox-${shortId(resolve(this.o.dir)).slice(0, 10)}-${Date.now().toString(36)}.scope`;
+    // Pass the sandbox's noHostSession env via -E so systemd-run itself can talk to the host's systemd user bus
+    // (through spawn's extraEnv), then immediately replaces XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS before execing
+    // pasta/bwrap. Neither pasta, bwrap, nor the app ever sees the host session.
+    const setenvs: string[] = [];
+    for (const [k, v] of Object.entries(noHostSession(this.run))) {
+      if (v !== undefined) setenvs.push('-E', `${k}=${v}`);
+    }
+    return ['systemd-run', '--user', '--scope', '--quiet', '--collect', `--unit=${unit}`, '--description=dither-accounts sandbox app', ...setenvs, '--'];
+  }
+
+  /** Cgroup v2 directory of the running app process when started in its own `appScope`, else null. */
+  appCgroup(): string | null {
+    if (!this.o.appScope || !this.app || this.app.proc.exitCode !== null) return null;
+    const cg = cgroupOfPid(this.app.proc.pid);
+    return cg && cg.includes('dither-sandbox-') ? cg : null;
+  }
+
   /** Start (or start again) the app; its exits arrive as `app` events and it is not restarted here. */
   startApp() {
     if (this.stopped || (this.app && this.app.proc.exitCode === null)) return;
-    const cmd = [...this.wrap(), ...this.bwrapArgs(), '--', ...this.appCommand()];
+    const scope = this.appScopePrefix();
+    const cmd = [...scope, ...this.wrap(), ...this.bwrapArgs(), '--', ...this.appCommand()];
+    const scopeEnv: Record<string, string | undefined> | undefined = scope.length
+      ? {
+          XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+          DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+        }
+      : undefined;
     this.appState = 'starting';
     this.appStartedAt = Date.now();
-    const proc = this.spawn('app', cmd, join(this.o.dir, 'home'), (code, signal) => {
-      this.appState = 'exited';
-      this.appExits++;
-      this.lastExit = { code, signal };
-      this.emit({ t: 'app', state: 'exited', code, signal, at: Date.now() });
-    });
+    const proc = this.spawn(
+      'app',
+      cmd,
+      join(this.o.dir, 'home'),
+      (code, signal) => {
+        this.appState = 'exited';
+        this.appExits++;
+        this.lastExit = { code, signal };
+        this.emit({ t: 'app', state: 'exited', code, signal, at: Date.now() });
+      },
+      scopeEnv,
+    );
     this.app = this.procs.find((p) => p.proc === proc) ?? null;
     // Running once it has lasted a moment (a broken sandbox exits at once).
     setTimeout(() => {
@@ -339,6 +382,8 @@ exec "$@"
   async stopApp() {
     const a = this.app;
     if (!a || a.proc.exitCode !== null) return;
+    const cg = this.appCgroup();
+    if (cg) await thawCgroup(cg).catch(() => {});
     a.proc.kill('SIGTERM');
     const t = setTimeout(() => a.proc.kill('SIGKILL'), 5000);
     await a.proc.exited.catch(() => {});
@@ -366,6 +411,8 @@ exec "$@"
     // The screen first hears it is stopping, so it starts nothing again as its processes end (KeptServer). Whatever
     // goes wrong there, the processes below are still ended.
     await this.screen_?.stop().catch((e) => this.o.log('warn', `stopping the screen: ${(e as Error).message}`));
+    const cg = this.appCgroup();
+    if (cg) await thawCgroup(cg).catch(() => {});
     for (const name of ['app', 'dbus-daemon', 'pulseaudio', ...(this.screen_?.procNames ?? [])]) {
       for (const p of this.procs.filter((x) => x.name === name)) {
         try {

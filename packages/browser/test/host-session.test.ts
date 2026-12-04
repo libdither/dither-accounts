@@ -58,6 +58,8 @@ function trap(name: string, path: string) {
   );
 }
 
+const savedEnv: Record<string, string | undefined> = {};
+
 beforeAll(() => {
   if (!base) return;
   mkdirSync(host, { mode: 0o700 });
@@ -70,17 +72,23 @@ beforeAll(() => {
   trap('PULSE_SERVER', join(host, 'pulse-server'));
   trap('PIPEWIRE_REMOTE', join(host, 'pipewire-remote'));
   // Every process started from here on gets these as the machine's session.
-  Object.assign(process.env, {
+  const hostEnv = {
     XDG_RUNTIME_DIR: host,
     DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(host, 'bus')}`,
     DBUS_SYSTEM_BUS_ADDRESS: `unix:path=${join(host, 'system_bus_socket')}`,
     PULSE_SERVER: `unix:${join(host, 'pulse-server')}`,
     PIPEWIRE_REMOTE: join(host, 'pipewire-remote'),
-  });
+  };
+  for (const k of Object.keys(hostEnv)) savedEnv[k] = process.env[k];
+  Object.assign(process.env, hostEnv);
 });
 
 afterAll(() => {
   for (const t of traps) t.stop();
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
 });
 
 // ------------------------------------------------------------- a page that plays a tone and opens the microphone

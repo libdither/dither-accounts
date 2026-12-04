@@ -50,7 +50,7 @@ const CATCH_UP = 20;
  * Threading and bulk headers ride along in the same FETCH: BODY.PEEK[HEADER.FIELDS (…)], a few lines per message, and
  * never \Seen. In-Reply-To is in ENVELOPE already.
  */
-const HEADER_FIELDS = ['REFERENCES', 'LIST-ID', 'LIST-UNSUBSCRIBE', 'PRECEDENCE', 'AUTO-SUBMITTED'];
+const HEADER_FIELDS = ['REFERENCES', 'LIST-ID', 'LIST-UNSUBSCRIBE', 'LIST-UNSUBSCRIBE-POST', 'PRECEDENCE', 'AUTO-SUBMITTED'];
 const SUMMARY: FetchQueryObject = { uid: true, flags: true, envelope: true, bodyStructure: true, internalDate: true, size: true, threadId: true, emailId: true, labels: true, headers: HEADER_FIELDS };
 const ROLES: Record<string, MailboxRole> = {
   '\\Inbox': 'inbox',
@@ -1015,6 +1015,8 @@ const headerValue = (v: string | null | undefined) => (v ? v.replace(/[\u0000-\u
 
 export function bulkOf(get: (name: string) => string | null): MailBulk | null {
   const b: MailBulk = { listId: headerValue(get('list-id')), unsubscribe: headerValue(get('list-unsubscribe')), precedence: headerValue(get('precedence')), autoSubmitted: headerValue(get('auto-submitted')) };
+  const post = headerValue(get('list-unsubscribe-post'));
+  if (post) b.unsubscribePost = post;
   return b.listId || b.unsubscribe || b.precedence || b.autoSubmitted ? b : null;
 }
 

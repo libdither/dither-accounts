@@ -121,6 +121,15 @@ function Inbox({ host, core }) {
   );
 }
 
+// A message as drawn: its words, and each file it holds once the client has it (a blob, as x.com draws a decrypted one).
+function MediaView({ attachment }) {
+  const src = attachment.q1k();
+  return src ? h('img', { src, alt: '', width: 40, height: 40 }) : h('span', null, '…');
+}
+function MessageRow({ item }) {
+  const files = item.attachments.asJsReadonlyArrayView().filter((a) => typeof a.q1k === 'function');
+  return h('div', null, item.textContent || '', files.map((a, i) => h(MediaView, { key: i, attachment: a })));
+}
 function DmPane({ host, core }) {
   const container = React.useContext(ContainerContext);
   const { component } = React.useMemo(() => {
@@ -143,7 +152,7 @@ function DmPane({ host, core }) {
   return h(
     'div',
     { 'data-testid': 'dm-conversation-panel', style: { marginLeft: 330 } },
-    h('div', { 'data-testid': 'dm-message-list' }, items.map((it, i) => ('textContent' in it ? h('div', { key: it.id }, it.textContent || '') : h('hr', { key: `sep${i}` })))),
+    h('div', { 'data-testid': 'dm-message-list' }, items.map((it, i) => ('textContent' in it ? h(MessageRow, { key: it.id, item: it }) : h('hr', { key: `sep${i}` })))),
     h(
       'form',
       { 'data-testid': 'dm-composer-form', onSubmit: (e) => e.preventDefault() },

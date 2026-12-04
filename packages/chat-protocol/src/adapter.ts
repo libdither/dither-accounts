@@ -113,6 +113,12 @@ export type Capability =
   | 'unpublish'
   /** Puts pictures, a GIF or a video on a post it writes (`publish`'s `media`, the network's own limits). */
   | 'postMedia'
+  /** Saves a post to the account's own bookmarks and takes it back (`postAct` with bookmark, unbookmark). */
+  | 'postBookmarks'
+  /** Votes in a post's poll (the `postVote` command). */
+  | 'postVote'
+  /** Puts a poll on a post it writes (`publish`'s `poll`). */
+  | 'postPoll'
   /** Translates a post of its network, as the network's own "Translate post" does (the `translate` command). */
   | 'translate'
   /** Changes the account's own profile: its bio/About (the `setProfile` command). */
@@ -837,10 +843,17 @@ export type AdapterCommand =
    */
   | { t: 'post'; id: string; post: string; cursor?: string }
   /**
-   * Like, repost, or take either back (capability 'postActions'): what the network's own buttons do, nothing else.
-   * Sent only when you press one. reply.result: PostViewer, how the post stands after.
+   * Like, repost, or take either back (capability 'postActions'); bookmark or take that back (capability
+   * 'postBookmarks'): what the network's own buttons do, nothing else. Sent only when you press one.
+   * reply.result: PostViewer, how the post stands after.
    */
   | { t: 'postAct'; id: string; post: string; act: PostAct }
+  /**
+   * Vote in a post's poll (capability 'postVote'): `options` are the poll's option ids (PostFact.poll), one unless the
+   * poll is `multi`. Sent only when you press a choice; a network that takes one vote for good (X) refuses a second.
+   * Identity facts first, then reply.result: PostFact, the post as it then stands (its poll with your vote counted).
+   */
+  | { t: 'postVote'; id: string; post: string; options: string[] }
   /**
    * Write a post (capability 'publish'): `replyTo` a post's id for a reply, `quote` a post's id to quote it (X: the
    * post's link as its attachment), neither for a new post. `text` has been checked against POST_RULES on the hub.
@@ -868,6 +881,11 @@ export type AdapterCommand =
       place?: string;
       /** A content warning over it (Mastodon's spoiler text: POST_RULES `warning`), on a new post or a reply. */
       warning?: string;
+      /**
+       * A poll on it (capability 'postPoll'): 2 to 4 choices and how long it runs, in minutes (X: choices of at most
+       * 25 characters, 5 minutes to 7 days). Never with `media` or `quote`.
+       */
+      poll?: { options: string[]; minutes: number };
     }
   /**
    * Delete a post of the account's own (capability 'unpublish'): `post` is the network's id for it. A post the network

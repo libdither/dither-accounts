@@ -188,6 +188,11 @@ after a deploy of dither-accounts for those restarts, within its time; a crash o
 deploy back, while restarts still under way when its time is up are only said in the notice (later crashes reach you
 through the manager's own notices). It also keeps every old release a running process still uses.
 
+**Manual memory reclaim.** On Linux hosts where extractors run in delegated systemd user scopes (`launch=scope`),
+`POST /api/accounts/<id>/reclaim` (or `POST /api/reclaim` for all running scopes, or
+`bun packages/manager/src/cli.ts reclaim <account>|--all`) writes to cgroup v2 `memory.reclaim` to push current RAM
+pages into swap/zram without stopping the extractor.
+
 ## Sleeping: browser accounts only needed now and then
 
 A browser account holds 350–700 MB of memory and swap (Xvfb, Chromium, x11vnc) whether anything uses it or not. A
@@ -204,8 +209,8 @@ needs it.
 | `claude` | 15 min | none | only the cliproxy provider's link jobs use it (docs/claude.md) |
 
 Never a kind apps expect live events from: the chat kinds (Discord, Signal, Telegram, WhatsApp, X…), Proton's and
-Gmail's watch. Reddit, Substack and Partiful poll their sites every few minutes for dither-chat's feed, so they stay
-awake too.
+Gmail's watch. Reddit, Substack, Partiful and Patreon poll their sites every few minutes for dither-chat's feed, so they
+stay awake too.
 
 **When it falls asleep.** The supervisor looks every 30 s. An account falls asleep after its kind's idle minutes during
 which all of this held:

@@ -285,12 +285,14 @@ export class SignalAdapter {
     if (!existsSync(globalCfg)) writeFileSync(globalCfg, '{}\n', { mode: 0o600 });
     this.env = signalCliEnv({ ...process.env, SIGNAL_CLI_CONFIG: globalCfg });
     if (host.config.calls === true || this.callsOnly) {
+      const freezeS = this.callsOnly ? 0 : host.config.desktopFreezeIdleSeconds;
       const make = opts.desktop ?? ((o: DesktopOptions) => new SignalDesktop(o));
       this.desktop = make({
         accountDir: host.accountDir,
         log: host.log,
         onEvent: (ev) => this.calls?.onHook(ev),
         onChange: () => this.desktopChanged(),
+        ...(typeof freezeS === 'number' && Number.isFinite(freezeS) ? { freezeIdleMs: Math.max(0, freezeS * 1000) } : {}),
       });
       this.calls = new DesktopCalls({
         host: this.desktop,
@@ -893,6 +895,7 @@ export class SignalAdapter {
       originalOf: (id) => this.state.originalOf(id),
       aciOfNumber: (n) => this.byNumber.get(n),
       knownGroup: (g) => this.knownGroups.has(g),
+      hasDirect: (peer) => this.state.dms.has(peer),
       sticker: (packId, stickerId) => this.stickerInfo(packId, stickerId),
       exists: (path) => existsSync(path),
       nameOf: (aci) => this.names.get(aci),
@@ -1017,6 +1020,10 @@ export class SignalAdapter {
       return;
     }
     this.apply(r);
+    // Pre-thaw Signal Desktop the instant an incoming 1:1 call ring arrives from signal-cli so answering is instant.
+    if (this.desktop && r.events.some((ev) => ev.t === 'callState' && ev.call.state === 'ringing')) {
+      void this.desktop.wake?.('incoming call');
+    }
     // Signal pushes no profile changes, but a new profile key means theirs may have changed: read them again.
     const pk = rcv.envelope?.dataMessage?.isProfileKeyUpdate ? lc(rcv.envelope.sourceUuid) : null;
     if (pk && pk !== this.account.aci) void this.rereadPerson(pk);

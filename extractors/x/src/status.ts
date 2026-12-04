@@ -9,11 +9,13 @@
  *   - send: missing → read-only: it keeps reading, the hub is told it cannot send, and the sending layer says why.
  *   - the rest (history, read, reply, edit, unsend, reactions, attach; requests, answer, openDirect, createGroup,
  *     addMembers, groupInfo, typing, forward) each only take their own feature away.
+ *   - quietReads decides nothing here: without it `reveal` asks before it opens a chat (reveal.ts).
  */
 import type * as P from '@dither-chat/protocol';
 import { displayName, displayState, type FreeDisplay, type ScreenHealth } from '@dither-accounts/browser';
 import type { FeedHookName, HookName, PageState, SelfTest } from './raw.ts';
 import { FEED_HOOK_NAMES, HOOK_NAMES } from './raw.ts';
+import { canReveal } from './reveal.ts';
 
 export const CORE: HookName[] = ['react', 'graph', 'inbox'];
 /** The hooks are given this long on the chat page before a missing one counts as broken rather than not yet found. */
@@ -101,6 +103,8 @@ export function capabilitiesOf(st: SelfTest | null): P.Capability[] {
   if (ok('groupInfo')) caps.push('configure');
   if (ok('addMembers')) caps.push('addMembers');
   if (ok('createGroup')) caps.push('createGroup');
+  // Showing a conversation in the client (reveal.ts): the chat page's own objects, which a DM is opened through.
+  if (canReveal(st)) caps.push('reveal');
   if (feedOk(st, 'store') && feedOk(st, 'endpoints') && feedOk(st, 'profiles')) caps.push('profile');
   if (feedOk(st, 'store') && feedOk(st, 'endpoints') && feedOk(st, 'posts')) caps.push('posts');
   // Answering on X: the post actions factory (like, repost, sendTweet); who liked or reposted, whose chunk is loaded at

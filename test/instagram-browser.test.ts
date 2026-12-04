@@ -103,6 +103,9 @@ it(
     expect(hello.capabilities).toEqual(expect.arrayContaining(['send', 'react', 'edit', 'markRead', 'typing', 'history', 'media']));
     expect(hello.capabilities).not.toContain('redact');
     expect(hello.capabilities).not.toContain('e2ee');
+    // This page draws no chat list of links, which is what showing a chat in the client clicks: not offered, and said.
+    expect(hello.capabilities).not.toContain('reveal');
+    await expect(call('reveal', { conversation: IG.direct, confirm: true })).rejects.toThrow(/reveal is not available here/);
   },
   120_000,
 );

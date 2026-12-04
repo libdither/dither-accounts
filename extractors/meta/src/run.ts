@@ -21,6 +21,7 @@ import { linkHub } from '@dither-chat/protocol/client';
 import { type Ev, Mapper, parseMediaUrl } from './map.ts';
 import { PaceQueue, typingTime } from './pace.ts';
 import type { SelfIds } from './raw.ts';
+import { canReveal, reveal } from './reveal.ts';
 import { SITES, type SiteId } from './sites.ts';
 
 const WIDTH = 1280;
@@ -289,6 +290,8 @@ export async function run(siteId: SiteId) {
     if (has(`${p}.markRead`)) c.push('markRead');
     if (p === 'slide' && has('slide.typingOut')) c.push('typing');
     if (p === 'ls') c.push('e2ee');
+    // Showing a chat in the client (reveal.ts): the chat list's links, which the hook clicks.
+    if (canReveal(backend, hooks)) c.push('reveal');
     return c;
   }
   function hello(force = false) {
@@ -500,6 +503,12 @@ export async function run(siteId: SiteId) {
         ready();
         needs('redact');
         return tracked('unsend', () => pace.run('unsend', () => request({ kind: 'unsend', thread: cmd.conversation, message: cmd.message }, 30_000)));
+      }
+      case 'reveal': {
+        // On the owner's click. Opening a chat in these clients marks it read and nothing here holds that back, so the
+        // first call only says so (reveal.ts): the page is asked nothing until the owner has agreed.
+        ready();
+        return reveal(site.name, cmd, { can: canReveal(backend, hooks), open: (c) => tracked('reveal', () => pace.run('reveal', () => request(c, 30_000))) });
       }
       case 'fetchMedia':
         return media(cmd.url);

@@ -99,6 +99,7 @@ capability is left out of `hello`, the command answers "not available").
 | `ls.reply`, `ls.react`, `ls.edit`, `ls.unsend` | those writes, plain chats | the client's own task for each, once seen | optional |
 | `ls.markRead` | marking read | the client's own task, once seen → opening the chat in the page | optional |
 | `ls.history` | older messages | the client's fetch task, once seen → what the database already holds | optional |
+| `ls.reveal` | showing a chat in the client | the page has chat links (`a[href*="/t/"]`) to click | optional |
 | `maw.bridge` | the encryption worker's bridge | `MAWBridge` (traced only) | optional |
 | `slide.env` | Instagram's Relay environment | `PolarisRelayEnvironment` → any environment the client uses next (`RelayModernEnvironment` prototype) → shape (`getStore` + `commitUpdate` + `execute`) | core |
 | `slide.read` | reading records | the store's `RecordSource` | core |
@@ -111,6 +112,7 @@ capability is left out of `hello`, the command answers "not available").
 | `slide.typingOut` | typing | `IGDMAPISendTypingIndicator` (1:1 chats only, as the client) | optional |
 | `slide.markRead` | mark read | `useIGDMarkThreadAsReadMutation.graphql` via `CometRelay`/`relay-runtime` `commitMutation` | optional |
 | `slide.history` | older messages | `IGDMessageListOffMsysQuery.graphql` via `fetchQuery` | optional |
+| `slide.reveal` | showing a chat in the client | the page has chat links (`a[href*="/direct/t/"]`) to click | optional |
 
 Layers, outermost first: **display → browser → extension → signed in → client modules → mailbox → live updates →
 first snapshot → sending**.
@@ -153,6 +155,31 @@ are from mautrix-meta's messagix: 46 send, 29 react, 21 mark read, 33 unsend, 74
   not in the public resources. They are refused plainly; the trace records the routes the client uses when you act by
   hand, which is what wiring them needs.
 - Sending files is not hooked.
+
+## Shown in the client
+
+`reveal { conversation, message?, confirm? }` → `{ confirm?, note? }` (capability `reveal`; [chat.md](chat.md), "Shown
+in the client, and apps inside it"): the chat opened in the site's own client, for you to look at in the live view.
+Only on your click. `src/reveal.ts` decides it; the hook's section "shown in the client" opens the chat.
+
+- **It always asks first.** Opening a chat in either client marks it read and tells the others you have seen their
+  messages: on Messenger opening the chat is the hook's own fallback for `markRead`, and Instagram's thread view
+  commits the mark-read mutation. Nothing in the hook holds that back. So the first call asks the page nothing and
+  answers `{ confirm: "Messenger marks the chat read, and tells them you have seen their messages, once it is open in
+  its app, and goes on doing so for each new message while it stays open there." }` (on Instagram the same sentence
+  with its name). Sent again with `confirm: true`, the chat is opened.
+- **Opening** is one click on the chat's link in the page's chat list, the way the composer opens a chat on Messenger:
+  `/t/<thread>/` (`/e2ee/t/<thread>/` for an encrypted chat), and on Instagram `/direct/t/<id>/`, where the link is
+  looked for by the thread's messaging id and by its Instagram id. A chat that is already open is left as it is. The
+  hook sends nothing of its own. The chat stays open: nothing closes it, and the next chat the hook has to open (a
+  send through the composer, a mark read by opening) replaces it. Until then the client marks read what arrives in
+  it, as it does for any chat left open (assumed from how both clients treat an open chat, not checked on a live
+  account): that is why the question says so.
+- **A message:** neither client is taken to one message from here. The chat is shown and the reply's `note` says "The
+  chat is shown; Messenger cannot be taken to one message in it."
+- **Refused:** a chat the page does not hold ("unknown chat"), one that is not in the page's chat list ("open it once
+  in the live view"), an id that is not a number, and, where the hook point is missing, "reveal is not available
+  here (the links of its chat list were not found in the page; …)".
 
 ## For the round against the real pages
 
@@ -197,6 +224,10 @@ delta types; `IGDTypingIndicatorTransformer`; `IGDMAPISendTextMessage`, `IGDMAPI
   queues exactly as its own (the fake does; the first real `send` via task answers it);
 - the composer: that `[role="main"] [contenteditable="true"][role="textbox"]` is Messenger's composer, that the chat
   list has `a[href*="/t/<id>/"]` links (`/e2ee/t/` for encrypted chats), that `insertText` and Enter send;
+- `reveal`: that Instagram's inbox rows are `a[href*="/direct/t/<id>"]` links, which of the thread's two ids they
+  carry, and that a click on one opens the chat in place (`hook.slide.reveal` says whether such links were found; the
+  hook's `chatLinks` and `linkKeys`); and that each client marks a chat read on opening it as assumed, which is why
+  the question is asked;
 - the encryption worker's routes (traced), replies and reactions in encrypted chats;
 - that Instagram's inbox is on Slide for this account (`backend` in details), that `PolarisRelayEnvironment` holds the
   mailbox, that `SlideUser.id` and `XDTUserDict.interop_messaging_user_fbid` are the ids messages use
@@ -246,6 +277,11 @@ and path templates only, never a body or an id.
   delta router or typing transformer, no send module), the snapshot and changes (whitelisted, dropped and counted),
   learning the client's task shapes and sending in exactly them, encrypted chats never sent a task, every Instagram
   command through its modules, sign-in pages running nothing.
+- `extractors/meta/test/reveal.test.ts`, `hook-reveal.test.ts`: `reveal` as the extractor decides it (the question
+  first and nothing asked of the page before the yes, the sentence, the note for a message, the refusals, the
+  capability), and the hook's part on both fakes with a stand-in chat list (`harness.ts` `links`): the link clicked
+  once, the chat left open, the hook's later opening going on, either Instagram id, what is refused, the hook point
+  missing without links.
 - `extractors/meta/test/map.test.ts`: the mapping (both backends), the checks, media links, mentions, pacing.
 - `test/messenger-browser.test.ts`, `test/instagram-browser.test.ts`: a real manager runs each kind in its real
   sandbox (Xvfb, Chromium, x11vnc) against the fakes: online with every layer ok, facts, live changes, sending through
@@ -277,7 +313,9 @@ Messenger:
    those needs.
 8. Have someone message you, react, and type: they arrive live; a reaction replaced by another arrives as one remove
    and one add.
-9. Leave it a day; restart it (Stop, Start): online without a new sign-in.
+9. Show a chat from dither-chat: it asks first ("Messenger marks the chat read, …"); after your yes the live view has
+   the chat open, and it stays open. `hook.ls.reveal` in details says how it was found, not `missing`.
+10. Leave it a day; restart it (Stop, Start): online without a new sign-in.
 
 Instagram:
 
@@ -288,5 +326,7 @@ Instagram:
    reply and older messages arriving).
 4. By hand in the live view: unsend one of your messages; the log's `client ran mutation …` names it (the unsend hook's
    real name).
-5. Survey: `presence.users` (how many users have an fbid, how many only an Instagram id) and `presence.contentTypes`.
-6. Have someone message you, react, type: they arrive live.
+5. `hook.slide.reveal` in details is not `missing` while the inbox is showing. Show a chat from dither-chat: it asks
+   first, and after your yes the live view has that chat open.
+6. Survey: `presence.users` (how many users have an fbid, how many only an Instagram id) and `presence.contentTypes`.
+7. Have someone message you, react, type: they arrive live.

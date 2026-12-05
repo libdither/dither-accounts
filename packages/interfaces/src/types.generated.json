@@ -1555,6 +1555,14 @@
      "type": "",
      "content": ""
     }
+   },
+   "dns.nameservers": {
+    "input": "{ zone: string; nameservers: string[] }",
+    "output": "{ zone: string; nameservers: string[] }",
+    "example": {
+     "zone": "",
+     "nameservers": []
+    }
    }
   },
   "events": {

@@ -15,6 +15,7 @@ import { createManager, type Manager } from '@dither-accounts/manager';
 import { kindOf } from '@dither-accounts/manager/kinds';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
 import manifest from '../extractors/njalla/manifest.ts';
+import { rpc } from '../extractors/njalla/src/api.ts';
 import { relName } from '../extractors/njalla/src/names.ts';
 import { type FakeNjalla, startFakeNjalla } from '../extractors/njalla/test/fake-njalla.ts';
 
@@ -25,6 +26,7 @@ let fake: FakeNjalla;
 let m: Manager;
 let dir: string;
 let app: AccountsClient;
+let manageApp: AccountsClient;
 let account: string;
 const saved: Record<string, string | undefined> = {};
 type Ev = { account: string; t: string; [k: string]: any };
@@ -46,6 +48,7 @@ const add = async (token: string | undefined, config: Record<string, string> = {
   return { status: r.status, body: (await r.json()) as any };
 };
 const call = (op: keyof (typeof dns)['ops'] & string, input: any, id = account) => app.call(dns, id, op as any, input) as Promise<any>;
+const callManage = (op: keyof (typeof dns)['ops'] & string, input: any, id = account) => manageApp.call(dns, id, op as any, input) as Promise<any>;
 const fails = async (p: Promise<unknown>) => {
   try {
     await p;
@@ -74,10 +77,14 @@ beforeAll(async () => {
   const reg = await register(m.url, { name: 'dns-tool', requests: [{ interface: 'dns', level: 'write' }] });
   expect((await api(`/api/requests/${reg.requests[0].id}/approve`, { method: 'POST', body: '{}' })).status).toBe(200);
   app = new AccountsClient({ url: m.url, app: reg.app, token: reg.token, onEvents: (a, evs) => events.push(...evs.map((e) => ({ ...e, account: a }) as Ev)) });
-  await until(() => app.connected, 4000, 'the app connected');
+  const mreg = await register(m.url, { name: 'dns-manager', requests: [{ interface: 'dns', level: 'manage' }] });
+  expect((await api(`/api/requests/${mreg.requests[0].id}/approve`, { method: 'POST', body: '{}' })).status).toBe(200);
+  manageApp = new AccountsClient({ url: m.url, app: mreg.app, token: mreg.token });
+  await until(() => app.connected && manageApp.connected, 4000, 'the apps connected');
 });
 afterAll(async () => {
   app?.close();
+  manageApp?.close();
   await m?.stop();
   fake?.stop();
   rmSync(dir, { recursive: true, force: true });
@@ -201,11 +208,14 @@ test('the zones setting: other domains are neither listed nor touched', async ()
   await online(id);
   expect((await status(id)).details.onlyZones).toEqual(['example.org']);
   expect((await call('dns.zones', {}, id)).zones.map((z: any) => z.name)).toEqual(['example.org']);
-  const n = fake.calls.length;
+  const n = fake.calls.filter((c) => c.method !== 'list-domains').length;
   const no = await fails(call('dns.set', { zone: 'example.com', name: 'x', type: 'A', content: '203.0.113.9' }, id));
   expect(no.status).toBe(403);
   expect(no.message).toContain('not one of this account');
-  expect(fake.calls.length).toBe(n);
+  const noNs = await fails(callManage('dns.nameservers', { zone: 'example.com', nameservers: ['ns1.example.net', 'ns2.example.net'] }, id));
+  expect(noNs.status).toBe(403);
+  expect(noNs.message).toContain('not one of this account');
+  expect(fake.calls.filter((c) => c.method !== 'list-domains').length).toBe(n);
   expect((await call('dns.records', { zone: 'example.org' }, id)).records.length).toBeGreaterThan(0);
   await api(`/api/accounts/${id}`, { method: 'DELETE' });
 });
@@ -249,7 +259,7 @@ test('HTTP failures: 5xx and 429 fail the call with a status an app can act on',
 });
 
 test('scripts/dns.ts: registers itself, waits for its grant, then sets and lists records', async () => {
-  const credFile = join(dir, 'dns-cli.json');
+  const credFile = join(dir, `dns-cli-${Math.random().toString(36).slice(2)}.json`);
   // Not spawnSync: the manager runs in this process and has to answer the tool meanwhile.
   const run = async (...args: string[]) => {
     const p = Bun.spawn(['bun', join(ROOT, 'scripts/dns.ts'), ...args, '--url', m.url], { env: { ...process.env, DITHER_DNS_CLI_FILE: credFile }, cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
@@ -273,9 +283,76 @@ test('scripts/dns.ts: registers itself, waits for its grant, then sets and lists
   const bad = await run('records', 'example.net');
   expect(bad.code).toBe(1);
   expect(bad.err).toContain('Domain not found');
+
+  // With write-only grant, nameservers is refused with a clear hint to raise to manage.
+  const deniedNs = await run('nameservers', 'example.com', 'ns1.example.net', 'ns2.example.net');
+  expect(deniedNs.code).toBe(1);
+  expect(deniedNs.err).toContain('denied');
+  expect(deniedNs.err).toContain('manage');
+
+  // Raise dns-cli's grant to manage: nameservers and --reset now work.
+  const creds = JSON.parse(readFileSync(credFile, 'utf8')) as { app: string };
+  const grantRes = await api('/api/grants', { method: 'POST', body: JSON.stringify({ app: creds.app, interface: 'dns', level: 'manage', accounts: '*' }) });
+  expect(grantRes.status).toBe(200);
+  const setNs = await run('nameservers', 'example.com', 'NS1.EXAMPLE.NET.', 'ns2.example.net');
+  expect(setNs.code).toBe(0);
+  expect(setNs.out).toContain('nameservers for example.com: ns1.example.net, ns2.example.net');
+  expect(fake.nameservers('example.com')).toEqual(['ns1.example.net', 'ns2.example.net']);
+  const resetNs = await run('nameservers', 'example.com', '--reset');
+  expect(resetNs.code).toBe(0);
+  expect(resetNs.out).toContain('reset to defaults');
+  expect(fake.nameservers('example.com')).toEqual([]);
 });
 
-test('only the five record methods ever went out', () => {
-  const sent = new Set(fake.calls.map((c) => c.method));
-  for (const mth of sent) expect(['list-domains', 'list-records', 'add-record', 'edit-record', 'remove-record']).toContain(mth);
+test('dns.nameservers: requires manage grant, validates hostnames/count, normalizes, and emits dns.changed', async () => {
+  // api.ts defense-in-depth: refuses forbidden methods and extra params on edit-domain.
+  await expect(rpc(TOKEN, 'add-token' as any, {}, fake.url)).rejects.toThrow(/not a method/);
+  await expect(rpc(TOKEN, 'edit-domain', { domain: 'example.com', nameservers: [], lock: false }, fake.url)).rejects.toThrow(/only accepts \{ domain, nameservers \}/);
+
+  // A write-only app is refused by the manager (denied, never hits Njalla).
+  const editCalls = () => fake.calls.filter((c) => c.method === 'edit-domain').length;
+  const beforeEdits = editCalls();
+  const denied = await fails(call('dns.nameservers', { zone: 'example.com', nameservers: ['ns1.example.net', 'ns2.example.net'] }));
+  expect(denied.code).toBe('denied');
+  expect(editCalls()).toBe(beforeEdits);
+
+  // Validation errors (all 400, no RPC sent)
+  for (const invalid of [
+    ['ns1.example.net'], // 1 entry
+    ['ns1.example.net', 'ns2.example.net', 'ns3.example.net', 'ns4.example.net', 'ns5.example.net', 'ns6.example.net', 'ns7.example.net', 'ns8.example.net', 'ns9.example.net'], // 9 entries
+    ['ns1.example.net', 'not a host'],
+    ['ns1.example.net', 'localhost'],
+    ['ns1.example.net', '-bad.example.net'],
+    ['ns1.example.net', 'NS1.EXAMPLE.NET.'], // duplicate after normalization
+  ]) {
+    const err = await fails(callManage('dns.nameservers', { zone: 'example.com', nameservers: invalid }));
+    expect(err.status).toBe(400);
+  }
+  expect(editCalls()).toBe(beforeEdits);
+
+  // Valid update with normalization + dns.changed event
+  const beforeEvents = events.filter((e) => e.t === 'dns.changed' && e.zone === 'example.com').length;
+  const updated = await callManage('dns.nameservers', { zone: 'Example.COM.', nameservers: ['NS1.Example.NET.', 'ns2.example.net'] });
+  expect(updated).toEqual({ zone: 'example.com', nameservers: ['ns1.example.net', 'ns2.example.net'] });
+  expect(fake.nameservers('example.com')).toEqual(['ns1.example.net', 'ns2.example.net']);
+  expect(fake.calls.filter((c) => c.method === 'edit-domain').at(-1)!.params).toEqual({
+    domain: 'example.com',
+    nameservers: ['ns1.example.net', 'ns2.example.net'],
+  });
+  await until(() => events.filter((e) => e.t === 'dns.changed' && e.zone === 'example.com').length >= beforeEvents + 1, 3000, 'dns.changed for nameservers');
+
+  // Empty array resets to defaults
+  const reset = await callManage('dns.nameservers', { zone: 'example.com', nameservers: [] });
+  expect(reset).toEqual({ zone: 'example.com', nameservers: [] });
+  expect(fake.nameservers('example.com')).toEqual([]);
+});
+
+test('only the five record methods and edit-domain ({ domain, nameservers }) ever went out', () => {
+  const allowed = ['list-domains', 'list-records', 'add-record', 'edit-record', 'remove-record', 'edit-domain'];
+  for (const c of fake.calls) {
+    expect(allowed).toContain(c.method);
+    if (c.method === 'edit-domain') {
+      expect(Object.keys(c.params).sort()).toEqual(['domain', 'nameservers']);
+    }
+  }
 });

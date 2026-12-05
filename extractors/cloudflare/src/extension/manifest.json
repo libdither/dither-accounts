@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Cloudflare",
+  "version": "0.1.0",
+  "description": "Runs Cloudflare Dashboard in a sandboxed browser for a local extractor: tabs, page reads and real input for its browser interface. Personal use.",
+  "minimum_chrome_version": "111",
+  "background": { "service_worker": "sw.js" },
+  "permissions": ["tabs", "scripting", "webNavigation", "alarms"],
+  "host_permissions": [
+    "https://dash.cloudflare.com/*",
+    "https://one.dash.cloudflare.com/*",
+    "https://*.cloudflare.com/*",
+    "https://github.com/*"
+  ]
+}

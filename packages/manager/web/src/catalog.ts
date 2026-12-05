@@ -70,6 +70,7 @@ const KIND_MARK: Record<string, Mark> = {
   bugwatch: { glyph: 'bell' },
   t3: { glyph: 'terminal' },
   njalla: { glyph: 'server' },
+  cloudflare: { glyph: 'server' },
   fake: { glyph: 'flask' },
   'chat-fake': { glyph: 'flask' },
 };
@@ -352,6 +353,7 @@ const SERVICES: Service[] = [
     ways: [{ ...BROWSER('site', 'the site'), tip: 'Runs the site you give in a sandboxed browser on this machine: sign in once in its live view, or with a Google account you already have here (docs/signin-relay.md).' }],
   },
   { id: 'njalla', name: 'Njalla', mark: { glyph: 'server' }, category: 'other', line: 'DNS records of your domains, with an API token', ways: [{ id: 'token', label: 'API token', glyph: 'key', kind: 'njalla', tip: 'njal.la → Settings → API → Add token. You can restrict it to some domains there.' }] },
+  { id: 'cloudflare', name: 'Cloudflare', mark: { glyph: 'server' }, category: 'other', line: 'Cloudflare Dashboard and Zero Trust, in a sandboxed browser', ways: [BROWSER('cloudflare', 'Cloudflare Dashboard')] },
 ];
 
 /** The services this manager can add now: ways whose kind it has (and may add), and kinds no service lists. */

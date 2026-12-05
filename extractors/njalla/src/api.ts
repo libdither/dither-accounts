@@ -3,14 +3,15 @@
  * `{ method, params }`, and an answer of `{ result }` or `{ error: { code, message } }` (go-acme/lego's njalla client
  * speaks the same). Record ids come back as strings.
  *
- * Only the record methods below are ever sent. Njalla's `add-token` ignores parameters it does not know and then
- * makes an unrestricted token, and the account methods move money or domains: none of them can go out from here.
+ * Only the record methods below and `edit-domain` (strictly restricted to `{ domain, nameservers }`) are ever sent.
+ * Njalla's `add-token` ignores parameters it does not know and then makes an unrestricted token, and the account
+ * methods move money or register, renew or transfer domains: none of them can go out from here.
  */
 import { StatusError } from '@dither-accounts/link';
 
 export const API_URL = 'https://njal.la/api/1/';
 
-const METHODS = ['list-domains', 'list-records', 'add-record', 'edit-record', 'remove-record'] as const;
+const METHODS = ['list-domains', 'list-records', 'add-record', 'edit-record', 'remove-record', 'edit-domain'] as const;
 export type Method = (typeof METHODS)[number];
 
 export type Failure =
@@ -54,6 +55,12 @@ const AUTH_WORDS = /permission|unauthori[sz]ed|forbidden|token|not logged in|aut
 
 export async function rpc<T>(token: string, method: Method, params: Record<string, unknown>, url = API_URL, timeoutMs = 20_000): Promise<T> {
   if (!METHODS.includes(method)) throw new NjallaError(`njalla: "${method}" is not a method this kind sends`, 400, 'refused');
+  if (method === 'edit-domain') {
+    const keys = Object.keys(params);
+    if (keys.some((k) => k !== 'domain' && k !== 'nameservers') || typeof params.domain !== 'string' || !Array.isArray(params.nameservers)) {
+      throw new NjallaError('njalla: edit-domain only accepts { domain, nameservers }', 400, 'refused');
+    }
+  }
   let r: Response;
   try {
     r = await fetch(url, {

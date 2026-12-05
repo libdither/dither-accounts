@@ -76,6 +76,16 @@
         "@dither-accounts/statements-common": "workspace:*",
       },
     },
+    "extractors/cloudflare": {
+      "name": "@dither-accounts/extractor-cloudflare",
+      "dependencies": {
+        "@dither-accounts/browser": "workspace:*",
+        "@dither-accounts/interfaces": "workspace:*",
+        "@dither-accounts/link": "workspace:*",
+        "@dither-accounts/manager": "workspace:*",
+        "@dither-accounts/statements-common": "workspace:*",
+      },
+    },
     "extractors/dav": {
       "name": "@dither-accounts/extractor-dav",
       "dependencies": {
@@ -552,6 +562,8 @@
     "@dither-accounts/extractor-chat-fake": ["@dither-accounts/extractor-chat-fake@workspace:extractors/chat-fake"],
 
     "@dither-accounts/extractor-claude": ["@dither-accounts/extractor-claude@workspace:extractors/claude"],
+
+    "@dither-accounts/extractor-cloudflare": ["@dither-accounts/extractor-cloudflare@workspace:extractors/cloudflare"],
 
     "@dither-accounts/extractor-dav": ["@dither-accounts/extractor-dav@workspace:extractors/dav"],
 

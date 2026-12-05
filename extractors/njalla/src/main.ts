@@ -199,6 +199,35 @@ async function set(zone: string, cmd: Command) {
   return { record, changed: !keep || edited || removed.length > 0, removed };
 }
 
+const NS_HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
+
+/** Validate and normalize nameservers: empty (reset to host defaults) or 2–8 unique hostnames. */
+function nameserversOf(raw: unknown): string[] {
+  if (!Array.isArray(raw)) throw new StatusError('nameservers must be a list of hostnames', 400);
+  if (raw.length !== 0 && (raw.length < 2 || raw.length > 8)) {
+    throw new StatusError('nameservers must be empty (to reset to defaults) or 2 to 8 hostnames', 400);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') throw new StatusError('each nameserver must be a hostname', 400);
+    const h = item.trim().toLowerCase().replace(/\.$/, '');
+    if (!h || h.length > 253 || !NS_HOST.test(h)) throw new StatusError(`"${item}" is not a nameserver hostname`, 400);
+    if (seen.has(h)) throw new StatusError(`duplicate nameserver "${h}"`, 400);
+    seen.add(h);
+    out.push(h);
+  }
+  return out;
+}
+
+async function setNameservers(zone: string, raw: unknown): Promise<{ zone: string; nameservers: string[] }> {
+  const nameservers = nameserversOf(raw);
+  // Strictly { domain, nameservers } — never lock, dnssec, mailforwarding or other domain settings.
+  await call('edit-domain', { domain: zone, nameservers });
+  changed(zone, 'nameservers changed', { count: nameservers.length });
+  return { zone, nameservers };
+}
+
 async function handle(cmd: Command): Promise<unknown> {
   switch (cmd.t) {
     case 'dns.zones':
@@ -223,6 +252,8 @@ async function handle(cmd: Command): Promise<unknown> {
     }
     case 'dns.set':
       return await set(zoneOf(cmd), cmd);
+    case 'dns.nameservers':
+      return await setNameservers(zoneOf(cmd), cmd.nameservers);
     default:
       throw new StatusError(`njalla has no operation "${cmd.t}"`, 400);
   }

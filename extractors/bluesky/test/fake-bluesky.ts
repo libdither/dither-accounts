@@ -291,6 +291,17 @@ export function startFakeBluesky(opts: { self: string; password: string; email?:
         const { items, cursor } = page(list, params);
         return json({ feed: items.map(feedItem), ...(cursor ? { cursor } : {}) });
       }
+      case 'app.bsky.graph.getFollows': {
+        const follows = [...profiles.values()].filter((p) => p.did !== self && p.following).map((p) => basic(p.did));
+        return json({ subject: basic(self), follows });
+      }
+      case 'app.bsky.graph.getBlocks':
+        return json({ blocks: [] });
+      case 'app.bsky.graph.getKnownFollowers': {
+        const actor = params.get('actor')!;
+        const known = [...profiles.values()].filter((p) => p.did !== self && p.did !== actor && p.following).map((p) => basic(p.did));
+        return json({ subject: basic(actor), followers: known });
+      }
       case 'app.bsky.notification.listNotifications': {
         const list = [...notifications].sort(byNewest);
         const { items, cursor } = page(list, params);

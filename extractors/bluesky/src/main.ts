@@ -58,7 +58,7 @@ const PAGE = 40;
 const MAX_PAGES = 10;
 /** Bluesky's limits for a post: graphemes, pictures, bytes a picture. */
 const LIMITS = { chars: 300, images: 4, imageBytes: 1_000_000 };
-const CAPABILITIES: P.Capability[] = ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia'];
+const CAPABILITIES: P.Capability[] = ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia', 'relationships'];
 
 type Phase = 'starting' | 'signin' | 'code' | 'unreachable' | 'online';
 interface Session {
@@ -88,12 +88,16 @@ let timer: Timer | undefined;
 let failures = 0;
 let polls = 0;
 let lastPollAt: number | null = null;
+let syncedLinks: P.RelationshipFact[] | null = null;
 
 const link = linkHub({
   onConnect: () => {
     link.emit({ t: 'hello', network: 'bluesky', version: '1', capabilities: CAPABILITIES });
     status();
-    if (phase === 'online') link.emit({ t: 'conversation', conversation: feedConversation(ctx.self) });
+    if (phase === 'online') {
+      link.emit({ t: 'conversation', conversation: feedConversation(ctx.self) });
+      if (syncedLinks) link.emit({ t: 'relationships', list: syncedLinks });
+    }
   },
   onCommand: (cmd) => command(cmd),
   onShutdown: () => save(),
@@ -332,6 +336,7 @@ async function check(my: number) {
     setPhase('online');
     link.emit({ t: 'identity', identity: identityOf(me, ctx) });
     link.emit({ t: 'conversation', conversation: feedConversation(ctx.self) });
+    void syncRelationships(my);
     void tick(my);
   } catch (e) {
     if (my !== gen) return;
@@ -471,7 +476,7 @@ async function command(cmd: P.AdapterCommand): Promise<unknown> {
     case 'postReactors':
       return ask(() => reactors(cmd.post, cmd.kind, cmd.cursor));
     case 'profile':
-      return ask(() => profile(cmd.who));
+      return ask(() => profile(cmd.who, { light: cmd.light, mutuals: cmd.mutuals }));
     default:
       throw new RefusalError(`A Bluesky account does not do ${cmd.t}`, 400);
   }
@@ -727,19 +732,100 @@ async function reactors(post: string, kind: 'like' | 'repost', cursor?: string):
   return { who, more: list.length && typeof r?.cursor === 'string' ? r.cursor : null };
 }
 
-async function profile(who: string): Promise<P.PersonAbout> {
+/** Sync the account's follows and blocks into a `relationships` snapshot (official ATProto XRPC, capped at 30 pages). */
+async function syncRelationships(my: number) {
+  const byId = new Map<string, P.LinkRelationship>();
+  const people = new Map<string, P.IdentityFact>();
+  let followsOk = false;
+  let cursor: string | undefined;
+  for (let page = 0; page < 30; page++) {
+    if (my !== gen) return;
+    let r: any;
+    try {
+      r = await q('app.bsky.graph.getFollows', { actor: ctx.self, limit: 100, ...(cursor ? { cursor } : {}) });
+    } catch {
+      return;
+    }
+    followsOk = true;
+    const list: any[] = Array.isArray(r?.follows) ? r.follows : [];
+    for (const a of list) {
+      if (!a?.did || a.did === ctx.self) continue;
+      const ident = identityOf(a, ctx);
+      people.set(ident.nativeId, ident);
+      byId.set(ident.nativeId, a.viewer?.followedBy ? 'friend' : 'following');
+    }
+    cursor = typeof r?.cursor === 'string' && r.cursor && list.length ? r.cursor : undefined;
+    if (!cursor) break;
+  }
+  if (!followsOk || my !== gen) return;
+  let bcur: string | undefined;
+  for (let page = 0; page < 10; page++) {
+    if (my !== gen) return;
+    const r = await q('app.bsky.graph.getBlocks', { limit: 100, ...(bcur ? { cursor: bcur } : {}) }).catch(() => null);
+    if (!r) break;
+    const list: any[] = Array.isArray(r?.blocks) ? r.blocks : [];
+    for (const a of list) {
+      if (!a?.did || a.did === ctx.self) continue;
+      const ident = identityOf(a, ctx);
+      people.set(ident.nativeId, ident);
+      byId.set(ident.nativeId, 'blocked');
+    }
+    bcur = typeof r?.cursor === 'string' && r.cursor && list.length ? r.cursor : undefined;
+    if (!bcur) break;
+  }
+  if (my !== gen) return;
+  emitPeople(people);
+  syncedLinks = [...byId.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([identity, relationship]) => ({ identity, relationship }));
+  link.emit({ t: 'relationships', list: syncedLinks });
+}
+
+async function profile(who: string, opts: { light?: boolean; mutuals?: boolean } = {}): Promise<P.PersonAbout> {
   const actor = who.replace(/^@/, '');
-  const a = await q('app.bsky.actor.getProfile', { actor });
-  const feed = await q('app.bsky.feed.getAuthorFeed', { actor: a.did, limit: 20, filter: 'posts_and_author_threads', includePins: true }).catch(() => ({ feed: [] }));
+  let a: any;
+  try {
+    a = await q('app.bsky.actor.getProfile', { actor });
+  } catch (e) {
+    if (e instanceof XrpcError) {
+      if (e.failure === 'rate') return { deferMs: e.retryAt ? Math.max(60_000, e.retryAt - Date.now()) : 15 * 60_000 };
+      if (e.code === 'AccountTakedown') return { gone: 'suspended' };
+      if (e.code === 'AccountDeactivated') return { gone: 'deleted' };
+      if (opts.light && (e.failure === 'missing' || e.status === 404)) return { gone: 'not_found' };
+    }
+    throw e;
+  }
   const people = new Map<string, P.IdentityFact>();
   const ident = identityOf(a, ctx);
   people.set(ident.nativeId, ident);
-  const posts = (Array.isArray(feed?.feed) ? feed.feed : [])
-    .filter((i: any) => i?.post?.uri)
-    .map((i: any) => homeItemOf(i, ctx, people, seen).post)
-    .slice(0, 20);
+  let posts: P.PostFact[] | undefined;
+  if (!opts.light) {
+    const feed = await q('app.bsky.feed.getAuthorFeed', { actor: a.did, limit: 20, filter: 'posts_and_author_threads', includePins: true }).catch(() => ({ feed: [] }));
+    posts = (Array.isArray(feed?.feed) ? feed.feed : [])
+      .filter((i: any) => i?.post?.uri)
+      .map((i: any) => homeItemOf(i, ctx, people, seen).post)
+      .slice(0, 20);
+  }
+  let mutualFriends: string[] | undefined;
+  if (opts.mutuals !== false && a.did !== ctx.self) {
+    const kf = await q('app.bsky.graph.getKnownFollowers', { actor: a.did, limit: 50 }).catch(() => null);
+    const list: any[] = Array.isArray(kf?.followers) ? kf.followers : [];
+    const ids: string[] = [];
+    for (const f of list) {
+      if (!f?.did || f.did === ctx.self || f.did === a.did) continue;
+      const fi = identityOf(f, ctx);
+      people.set(fi.nativeId, fi);
+      if (!ids.includes(fi.nativeId)) ids.push(fi.nativeId);
+    }
+    if (ids.length) mutualFriends = ids;
+  }
+  const friends = a.did === ctx.self && syncedLinks ? syncedLinks.filter((l) => l.relationship === 'friend' || l.relationship === 'following').map((l) => l.identity) : undefined;
   emitPeople(people);
-  return { ...personAbout(a), ...(a.did === ctx.self ? { relationship: undefined, followsYou: undefined } : {}), posts };
+  return {
+    ...personAbout(a),
+    ...(a.did === ctx.self ? { relationship: undefined, followsYou: undefined } : {}),
+    ...(mutualFriends ? { mutualFriends } : {}),
+    ...(friends?.length ? { friends } : {}),
+    ...(posts !== undefined ? { posts } : {}),
+  };
 }
 
 process.on('unhandledRejection', (e) => link.log('error', `unhandled rejection: ${String((e as any)?.stack ?? e)}`));

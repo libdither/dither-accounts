@@ -111,7 +111,9 @@ test('signing in: the app registered, a link to sign in on the server, a wrong c
   // Your own picture comes with you (verify_credentials' avatar).
   expect(online.self).toMatchObject({ nativeId: who('quinn'), handle: `@${who('quinn')}`, displayName: 'Quinn', avatarUrl: expect.stringMatching(/^https:\/\/files\.example\/avatars\/\w+\.png$/), isSelf: true });
   expect(online.attention).toBeNull();
-  expect(evs(id, 'hello')[0]).toMatchObject({ network: 'mastodon', capabilities: ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia', 'postBookmarks'] });
+  expect(evs(id, 'hello')[0]).toMatchObject({ network: 'mastodon', capabilities: ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia', 'postBookmarks', 'relationships'] });
+  const rels = await until(() => evs(id, 'relationships').at(-1), 5_000, 'relationships');
+  expect(rels.list).toContainEqual({ identity: who('alice'), relationship: 'following' });
   const accDir = m.store.account(id)!.dir;
   const secret = JSON.parse(readFileSync(join(accDir, 'secret.json'), 'utf8'));
   expect(Object.keys(secret).sort()).toEqual(['app', 'token']);
@@ -271,8 +273,15 @@ test('profiles: a local person with fields and recent posts, a remote one found 
   expect(a.posts[0]).toMatchObject({ pinned: true });
   expect(a.posts.map((p: any) => p.id)).toContain(pid('13'));
   const b = await call('profile', { who: 'bob@remote.example' });
-  expect(b).toMatchObject({ displayName: 'Bob', handle: '@bob@remote.example' });
+  expect(b).toMatchObject({ displayName: 'Bob', handle: '@bob@remote.example', mutualFriends: [who('alice')] });
   expect(fake.calls.some((c) => c.path === '/api/v2/search' && c.query.includes('resolve=true'))).toBe(true);
+  const beforeStatuses = fake.calls.filter((c) => c.path.endsWith('/statuses')).length;
+  const light = await call('profile', { who: who('alice'), light: true, mutuals: false });
+  expect(light).toMatchObject({ displayName: 'Alice Chen' });
+  expect(light.posts).toBeUndefined();
+  expect(light.mutualFriends).toBeUndefined();
+  expect(fake.calls.filter((c) => c.path.endsWith('/statuses')).length).toBe(beforeStatuses);
+  expect(await call('profile', { who: 'nobody@nowhere.example', light: true })).toEqual({ gone: 'not_found' });
   await expect(call('profile', { who: 'nobody@nowhere.example' })).rejects.toThrow('cannot find');
 });
 

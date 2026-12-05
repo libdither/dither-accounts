@@ -47,9 +47,9 @@ account forgets it and asks for a sign-in again.
 | `publish` | `POST /api/v1/statuses` with an `Idempotency-Key` made from the command's id. A reply starts with `@<their address>` unless it already names them, as Mastodon's own composer does (else they are not told), and is no more public than what it answers. `warning` is the content warning (`spoiler_text`). `quote`: Mastodon 4.5's `quoted_status_id` when the quoted post says how it may be quoted (`quote_approval`; refused when it says you may not), else the quoted post's link at the end of the words. `media`: `POST /api/v2/media`, waited for while the server processes it (up to 60 s), at most the server's count (4). The length is checked first as Mastodon counts it: the server's `max_characters` (500 by default), each link 23, a remote mention by its username. `title`, `place` and a reply limit are refused: Mastodon has none. |
 | `unpublish` | `DELETE /api/v1/statuses/:id`; already gone counts as deleted. |
 | `postReactors` | `favourited_by` or `reblogged_by`, 40 a page, `more` from the `Link` header's `max_id`. Anyone may see who favourited. |
-| `profile` | `GET /api/v1/accounts/lookup` (a local person by username), else `GET /api/v2/search?resolve=true` (asks the server to fetch someone from another server), then the relationship, pinned posts and the last 20 posts. Bio and profile fields as text, verified links marked. |
+| `profile` | `GET /api/v1/accounts/lookup` (a local person by username), else `GET /api/v2/search?resolve=true` (asks the server to fetch someone from another server), then the relationship, (unless `mutuals: false`) `/api/v1/accounts/familiar_followers`, and (unless `light: true`) pinned posts and the last 20 posts. Bio and profile fields as text, verified links marked. |
 
-Capabilities: `history`, `profile`, `posts`, `postActions`, `publish`, `postReactors`, `home`, `unpublish`, `postMedia`.
+Capabilities: `history`, `profile`, `posts`, `postActions`, `publish`, `postReactors`, `home`, `unpublish`, `postMedia`, `postBookmarks`, `relationships` (synced on start from `/api/v1/accounts/:id/following` and `/api/v1/blocks`).
 
 ## Facts and ids
 

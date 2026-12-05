@@ -55,6 +55,11 @@ export interface FeedFacts {
   /** When the next read is due (null: not scheduled, as when not online). */
   nextAt: number | null;
   dropped: string | null;
+  /** True once a complete syncFollowing pass has populated the account's follow list (unlocks `relationships` capability). */
+  hasFollowingList?: boolean;
+  /** Counts from the last following sync (optional: omitted until synced). */
+  following?: number;
+  mutuals?: number;
 }
 
 export interface Computed {
@@ -85,7 +90,7 @@ export function missingHooks(st: SelfTest | null): HookName[] {
 }
 
 /** What the hub may ask for, from the hooks that were found. */
-export function capabilitiesOf(st: SelfTest | null): P.Capability[] {
+export function capabilitiesOf(st: SelfTest | null, feed?: Pick<FeedFacts, 'hasFollowingList'>): P.Capability[] {
   const ok = (n: HookName) => !!st?.hooks[n]?.ok;
   const caps: P.Capability[] = ['liveView', 'media'];
   if (ok('history')) caps.push('history');
@@ -126,6 +131,9 @@ export function capabilitiesOf(st: SelfTest | null): P.Capability[] {
   if (api && feedOk(st, 'profiles') && feedOk(st, 'people')) caps.push('connect', 'disconnect', 'block');
   // Your likes: the Likes tab's fetchLikes lives on the Posts tab's factory.
   if (api && feedOk(st, 'profiles')) caps.push('likes');
+  // Following list: only advertised once a complete syncFollowing pass has run, so dither-chat keeps using
+  // profile-derived follows (PROFILE_FOLLOWS_SQL) until an authoritative list exists.
+  if (feed?.hasFollowingList) caps.push('relationships');
   return caps;
 }
 
@@ -158,6 +166,8 @@ function feedPart(f: Facts, grace: number): { layer: P.StatusLayer; details: Rec
     'feed.nextFetch': fd.nextAt ? new Date(fd.nextAt).toISOString() : null,
     'feed.lastError': fd.lastError,
     'feed.dropped': fd.dropped,
+    ...(fd.following !== undefined ? { 'feed.following': fd.following } : {}),
+    ...(fd.mutuals !== undefined ? { 'feed.mutuals': fd.mutuals } : {}),
   };
   for (const n of FEED_HOOK_NAMES) {
     const h = hooks?.[n];
@@ -301,7 +311,7 @@ export function compute(f: Facts): Computed {
     attention,
     layers,
     details,
-    capabilities: capabilitiesOf(st),
+    capabilities: capabilitiesOf(st, f.feed),
     missing,
   };
 }

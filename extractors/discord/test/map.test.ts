@@ -204,6 +204,14 @@ describe('private channels', () => {
     expect(mapChannel({ id: '3', type: 11, parent_id: '9' }, { selfId: SELF })!.shape).toBe('thread');
     expect(mapChannel({ id: '4', type: 0, guild_id: guild.id, position: 0 }, { selfId: SELF, guild })!.shape).toBe('channel');
   });
+  test('last_message_id maps to ConversationFact.lastMessageAt for channels, threads and DMs', () => {
+    const sf = '1234567890123456789';
+    const expected = snowflakeToMs(sf);
+    expect(mapGuildChannel({ id: '4', type: 0, guild_id: guild.id, last_message_id: sf }, guild).lastMessageAt).toBe(expected);
+    expect(mapThread({ id: '3', type: 11, parent_id: '4', last_message_id: sf }).lastMessageAt).toBe(expected);
+    expect(mapPrivateChannel({ id: '2', type: 1, recipients: [alice], last_message_id: sf }, SELF).lastMessageAt).toBe(expected);
+    expect(mapPrivateChannel({ id: '2', type: 1, recipients: [alice] }, SELF).lastMessageAt).toBeUndefined();
+  });
 });
 
 describe('attachments', () => {

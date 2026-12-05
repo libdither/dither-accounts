@@ -1106,6 +1106,37 @@ export function parseReactors(timeline: unknown, drops: Drops, testOrigin?: stri
   return { page: { who, more: who.length ? tl.bottom : null }, users };
 }
 
+/**
+ * One page of a user-list timeline (`FollowersYouKnow`, `Following`, `Followers`): `TimelineUser` items and a Bottom
+ * cursor. X often returns a `0|...` Bottom cursor on its last page (and a Bottom cursor even on an empty last page);
+ * either ends the walk (`more: null`).
+ */
+export function parseFollows(timeline: unknown, drops: Drops, testOrigin?: string | null): { users: XUser[]; more: string | null } {
+  let t = timeline;
+  if (isObj(t) && isObj(t.data)) t = t.data;
+  if (isObj(t) && isObj(t.user) && isObj(t.user.result)) t = t.user.result;
+  if (isObj(t) && isObj(t.timeline)) t = t.timeline;
+  if (isObj(t) && isObj(t.timeline)) t = t.timeline;
+  const tl = entriesOf(t, drops, 'follows');
+  const seen = new Set<string>();
+  const users: XUser[] = [];
+  for (const e of [...tl.pinned, ...tl.entries]) {
+    for (const { item } of itemsOf(e)) {
+      if (item.itemType !== 'TimelineUser' && item.__typename !== 'TimelineUser') {
+        drops.add('follows', `item-${reason(String(item.__typename ?? item.itemType ?? 'none'))}`);
+        continue;
+      }
+      const raw = isObj(item.user_results) ? item.user_results.result : null;
+      const u = raw ? parseUser(raw, drops, testOrigin) : (drops.add('follows', 'no-user'), null);
+      if (!u || seen.has(u.id)) continue;
+      seen.add(u.id);
+      users.push(u);
+    }
+  }
+  const more = users.length && tl.bottom && !/^0\|/.test(tl.bottom) ? tl.bottom : null;
+  return { users, more };
+}
+
 // ------------------------------------------------------------ home timelines
 /** At most this many posts above one in a home conversation, and items in a page. */
 export const HOME_ABOVE = 10;
@@ -1307,8 +1338,15 @@ export interface FeedKept {
   newestMs?: number;
   /** Message ids announced lately (an aggregated like comes again with each new liker). */
   ids?: string[];
+  /** Native user ids of mutuals (you follow them and they follow you), from syncFollowing. */
+  mutuals?: string[];
+  /** Native user ids you follow, from the last complete syncFollowing pass. */
+  following?: string[];
+  /** ms epoch when the last complete syncFollowing pass finished. */
+  followingAt?: number;
 }
 const KEEP_IDS = 2000;
+const KEEP_FOLLOWS = 10_000;
 /** A message is live (it may notify) only when newer than what was announced and this fresh. */
 export const LIVE_MS = 15 * 60_000;
 
@@ -1321,6 +1359,9 @@ export class FeedTracker {
   top: string | null;
   newestMs: number;
   readonly ids: Set<string>;
+  mutuals: string[];
+  following: string[];
+  followingAt: number | null;
   private readonly people = new Map<string, string>();
   private readonly aboutAt = new Map<string, number>();
   private convSent = false;
@@ -1332,6 +1373,10 @@ export class FeedTracker {
     this.top = typeof kept.top === 'string' && kept.top ? kept.top : null;
     this.newestMs = typeof kept.newestMs === 'number' && Number.isFinite(kept.newestMs) ? kept.newestMs : 0;
     this.ids = new Set((Array.isArray(kept.ids) ? kept.ids : []).filter((x): x is string => typeof x === 'string').slice(-KEEP_IDS));
+    const cleanIds = (xs: unknown) => [...new Set((Array.isArray(xs) ? xs : []).filter((x): x is string => typeof x === 'string' && XID.test(x)))].slice(0, KEEP_FOLLOWS);
+    this.mutuals = cleanIds(kept.mutuals);
+    this.following = cleanIds(kept.following);
+    this.followingAt = typeof kept.followingAt === 'number' && Number.isFinite(kept.followingAt) && kept.followingAt > 0 ? kept.followingAt : null;
   }
 
   /** A fresh account: nothing read yet. */
@@ -1408,7 +1453,125 @@ export class FeedTracker {
     return out;
   }
 
-  kept(): FeedKept {
-    return { ...(this.top ? { top: this.top } : {}), ...(this.newestMs ? { newestMs: this.newestMs } : {}), ids: [...this.ids] };
+  /** The full following list as a `relationships` event, once a complete syncFollowing pass has run. */
+  relationshipsEvent(): P.AdapterEvent[] {
+    if (this.followingAt === null) return [];
+    return [{ t: 'relationships', list: this.following.map((identity) => ({ identity, relationship: 'following' as const })) }];
   }
+
+  /**
+   * Apply a `syncFollowing` pass: emit identities and profiles for every followed account, update cached mutuals
+   * (`followsYou === true`), and — only when the walk reached the end cleanly (`complete`) — replace the authoritative
+   * following list and emit a `relationships` event so the hub drops anyone unfollowed since.
+   */
+  updateFollows(list: XUser[], opts: { selfId: string | null; now: number; complete: boolean }): { events: P.AdapterEvent[]; following: number; mutuals: number } {
+    const seen = new Set<string>();
+    const valid: XUser[] = [];
+    for (const u of list) {
+      if (u.id === opts.selfId || seen.has(u.id)) continue;
+      seen.add(u.id);
+      // Every entry from our own Following timeline is someone we follow, even if X omits `following` on a row.
+      valid.push(u.followedByMe === null ? { ...u, followedByMe: true } : u);
+    }
+    const out: P.AdapterEvent[] = [...this.identities(valid, opts.selfId)];
+    for (const u of valid) {
+      this.aboutAt.set(u.id, opts.now);
+      this.abouts++;
+      out.push({ t: 'personAbout', who: u.id, about: personAbout(u), ts: opts.now });
+    }
+    const mutualIds = valid.filter((u) => u.followsYou === true).map((u) => u.id);
+    if (opts.complete) {
+      this.following = valid.map((u) => u.id).slice(0, KEEP_FOLLOWS);
+      this.mutuals = mutualIds.slice(0, KEEP_FOLLOWS);
+      this.followingAt = opts.now;
+      out.push(...this.relationshipsEvent());
+    } else if (mutualIds.length) {
+      this.mutuals = [...new Set([...this.mutuals, ...mutualIds])].slice(0, KEEP_FOLLOWS);
+    }
+    return { events: out, following: valid.length, mutuals: mutualIds.length };
+  }
+
+  /** Keep cached following/mutuals in sync after a live follow, unfollow or block. */
+  noteFollow(id: string, following: boolean) {
+    if (!XID.test(id)) return;
+    if (following) {
+      if (this.followingAt !== null && !this.following.includes(id) && this.following.length < KEEP_FOLLOWS) this.following.push(id);
+    } else {
+      this.following = this.following.filter((x) => x !== id);
+      this.mutuals = this.mutuals.filter((x) => x !== id);
+    }
+  }
+
+  /**
+   * Passively emit `personAbout` for users already present in a Home timeline (authors, quoted authors) without extra
+   * network requests, throttled to once per `ABOUT_EVERY_MS` per user.
+   */
+  passiveAbouts(users: Iterable<XUser>, opts: { selfId: string | null; now: number }): P.AdapterEvent[] {
+    const out: P.AdapterEvent[] = [];
+    for (const u of users) {
+      if (u.id === opts.selfId) continue;
+      if (!u.bio && !u.website && u.followers === null && u.followsYou === null) continue;
+      if (opts.now - (this.aboutAt.get(u.id) ?? 0) < ABOUT_EVERY_MS) continue;
+      this.aboutAt.set(u.id, opts.now);
+      this.abouts++;
+      out.push({ t: 'personAbout', who: u.id, about: personAbout(u), ts: opts.now });
+    }
+    return out;
+  }
+
+  /**
+   * Seed following and mutuals from an official X Data Archive (`following.js`, optional `follower.js`) with zero
+   * network requests, emitting bare identity stubs and the authoritative `relationships` snapshot.
+   */
+  importArchive(followingIds: string[], followerIds: string[] | null, opts: { selfId: string | null; now: number }): { events: P.AdapterEvent[]; following: number; mutuals: number } {
+    const following = [...new Set(followingIds.filter((id) => XID.test(id) && id !== opts.selfId))].slice(0, KEEP_FOLLOWS);
+    let mutuals: string[];
+    if (followerIds) {
+      const followers = new Set(followerIds.filter((id) => XID.test(id) && id !== opts.selfId));
+      mutuals = following.filter((id) => followers.has(id)).slice(0, KEEP_FOLLOWS);
+    } else {
+      const fset = new Set(following);
+      mutuals = this.mutuals.filter((id) => fset.has(id));
+    }
+    this.following = following;
+    this.mutuals = mutuals;
+    this.followingAt = opts.now;
+    const events: P.AdapterEvent[] = [...this.stubs(following, opts.selfId), ...this.relationshipsEvent()];
+    return { events, following: following.length, mutuals: mutuals.length };
+  }
+
+  kept(): FeedKept {
+    return {
+      ...(this.top ? { top: this.top } : {}),
+      ...(this.newestMs ? { newestMs: this.newestMs } : {}),
+      ids: [...this.ids],
+      ...(this.mutuals.length ? { mutuals: this.mutuals } : {}),
+      ...(this.followingAt !== null ? { following: this.following, followingAt: this.followingAt } : {}),
+    };
+  }
+}
+
+/**
+ * Parse an official X Data Archive `data/following.js` or `data/follower.js` file
+ * (`window.YTD.following.part0 = [ { "following": { "accountId": "..." } }, ... ]`) into valid numeric user ids.
+ */
+export function parseArchiveJs(text: string): string[] {
+  const idx = text.indexOf('[');
+  if (idx < 0) throw new Error('archive file does not contain a JSON array');
+  const trimmed = text.slice(idx).trim().replace(/;+\s*$/, '');
+  const parsed = JSON.parse(trimmed);
+  if (!Array.isArray(parsed)) throw new Error('archive file root is not an array');
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const row of parsed) {
+    if (!isObj(row)) continue;
+    const inner = isObj(row.following) ? row.following : isObj(row.follower) ? row.follower : row;
+    const id = xid(inner.accountId ?? inner.id);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+      if (out.length >= KEEP_FOLLOWS) break;
+    }
+  }
+  return out;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { articleMarkdown, FeedTracker, feedConvId, HOME_ABOVE, idTime, LIVE_MS, parseCard, parseHome, parseLikes, parseNotifications, parsePost, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUser, parseUserTweets, personAbout, postMediaProblem, postPollProblem, REPLY_CONTROL, unavailablePost, X_ACTOR, xDate } from '../src/feed.ts';
+import { articleMarkdown, FeedTracker, feedConvId, HOME_ABOVE, idTime, LIVE_MS, parseArchiveJs, parseCard, parseFollows, parseHome, parseLikes, parseNotifications, parsePost, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUser, parseUserTweets, personAbout, postMediaProblem, postPollProblem, REPLY_CONTROL, unavailablePost, X_ACTOR, xDate } from '../src/feed.ts';
 import { Drops } from '../src/validate.ts';
-import { ANN, articleOf, block, CARA, communityNote, communityOf, linkCard, pollCard, tombstone, followedByContext, homeConversation, homeResponse, homeTimeline, homeTweetEntry, homeWorld, likesResponse, likesWorld, likedContext, topicContext, favoritersResponse, normalizedTweet, reactorsTimeline, retweetersResponse, tweetResultResponse, conversationModule, cursorEntry, DEV, detailCursorEntry, detailTweetEntry, EMI, FINN, gardenThread, ME, notificationEntry, notificationsResponse, notificationsTimeline, tweet, tweetDetailResponse, tweetDetailTimeline, tweetEntry, userByRestIdResponse, userFlat, userNew, userOld, userTweetsResponse, userTweetsTimeline, withVisibility, xDateStr } from './feed-fixtures.ts';
+import { ANN, articleOf, block, CARA, communityNote, communityOf, followsResponse, linkCard, pollCard, tombstone, followedByContext, homeConversation, homeResponse, homeTimeline, homeTweetEntry, homeWorld, likesResponse, likesWorld, likedContext, topicContext, favoritersResponse, normalizedTweet, reactorsTimeline, retweetersResponse, tweetResultResponse, conversationModule, cursorEntry, DEV, detailCursorEntry, detailTweetEntry, EMI, FINN, gardenThread, ME, notificationEntry, notificationsResponse, notificationsTimeline, tweet, tweetDetailResponse, tweetDetailTimeline, tweetEntry, userByRestIdResponse, userFlat, userNew, userOld, userTweetsResponse, userTweetsTimeline, withVisibility, xDateStr } from './feed-fixtures.ts';
 
 const NOW = Date.now();
 const MIN = 60_000;
@@ -718,5 +718,125 @@ describe('a notification time in whatever form X sends it', () => {
     expect(notificationTime(new Date(ms).toISOString())).toBe(ms);
     expect(notificationTime(undefined, String(ms))).toBe(ms);
     expect(notificationTime('soon', '7')).toBe(null);
+  });
+});
+
+describe('follow lists and mutuals (FollowersYouKnow, Following)', () => {
+  test('parseFollows: unwraps GraphQL user timeline, deduplicates, drops non-users, stops on 0| cursor or empty page', () => {
+    const d = new Drops();
+    const res = followsResponse(reactorsTimeline([userNew(CARA), userOld(FINN), userNew(CARA), { __typename: 'UserUnavailable', reason: 'Suspended' }], 'DAAHfollowing-2'));
+    const p1 = parseFollows(res, d);
+    expect(p1.users.map((u) => [u.id, u.followedByMe, u.followsYou])).toEqual([
+      [CARA.id, true, true],
+      [FINN.id, true, false],
+    ]);
+    expect(p1.more).toBe('DAAHfollowing-2');
+    expect(d.counts.get('user.UserUnavailable')).toBe(1);
+    // A `0|...` Bottom cursor or empty page ends pagination cleanly.
+    const last = parseFollows(followsResponse(reactorsTimeline([userNew(ANN)], '0|0')), new Drops());
+    expect(last.users.map((u) => u.id)).toEqual([ANN.id]);
+    expect(last.more).toBeNull();
+    const empty = parseFollows(followsResponse(reactorsTimeline([], 'DAAHfollowing-3')), new Drops());
+    expect(empty).toEqual({ users: [], more: null });
+  });
+
+  test('FeedTracker.updateFollows: partial sync emits identities & profiles without wiping relationships; complete sync emits relationships and persists ids only', () => {
+    const t = new FeedTracker();
+    const users = [parseUser(userNew(CARA), new Drops())!, parseUser(userNew(ANN), new Drops())!, parseUser(userOld(FINN), new Drops())!, parseUser(userNew(ME), new Drops())!];
+    // Partial pass (stopped early): emits identities + personAbout, merges mutuals, NEVER emits a truncated relationships list.
+    const partial = t.updateFollows(users.slice(0, 1), { selfId: ME.id, now: NOW, complete: false });
+    expect(partial.following).toBe(1);
+    expect(partial.mutuals).toBe(1);
+    expect(partial.events.some((e) => e.t === 'relationships')).toBe(false);
+    expect(t.followingAt).toBeNull();
+    expect(t.mutuals).toEqual([CARA.id]);
+    // Complete pass: excludes self, emits identities before personAbout before relationships, records following + mutuals.
+    const full = t.updateFollows(users, { selfId: ME.id, now: NOW + 1000, complete: true });
+    expect(full.following).toBe(3);
+    expect(full.mutuals).toBe(2);
+    const kinds = full.events.map((e) => e.t);
+    expect(kinds.lastIndexOf('identity')).toBeLessThan(kinds.indexOf('personAbout'));
+    expect(kinds.at(-1)).toBe('relationships');
+    expect(full.events.find((e) => e.t === 'relationships')).toEqual({
+      t: 'relationships',
+      list: [
+        { identity: CARA.id, relationship: 'following' },
+        { identity: ANN.id, relationship: 'following' },
+        { identity: FINN.id, relationship: 'following' },
+      ],
+    });
+    expect(t.mutuals).toEqual([CARA.id, ANN.id]);
+    expect(t.following).toEqual([CARA.id, ANN.id, FINN.id]);
+    expect(t.followingAt).toBe(NOW + 1000);
+    // Live unfollow removes from both following and mutuals; live follow adds to following.
+    t.noteFollow(CARA.id, false);
+    expect(t.following).toEqual([ANN.id, FINN.id]);
+    expect(t.mutuals).toEqual([ANN.id]);
+    t.noteFollow(DEV.id, true);
+    expect(t.following).toEqual([ANN.id, FINN.id, DEV.id]);
+    // Kept state stores only ids and timestamp (no names/handles/bios) and round-trips across restarts.
+    const kept = t.kept();
+    expect(JSON.stringify(kept)).not.toMatch(/Cara|cara_c|Ann|Finn/);
+    const restored = new FeedTracker(JSON.parse(JSON.stringify(kept)));
+    expect(restored.following).toEqual([ANN.id, FINN.id, DEV.id]);
+    expect(restored.mutuals).toEqual([ANN.id]);
+    expect(restored.followingAt).toBe(NOW + 1000);
+    expect(restored.relationshipsEvent()).toEqual([
+      {
+        t: 'relationships',
+        list: [
+          { identity: ANN.id, relationship: 'following' },
+          { identity: FINN.id, relationship: 'following' },
+          { identity: DEV.id, relationship: 'following' },
+        ],
+      },
+    ]);
+  });
+
+  test('parseArchiveJs and importArchive seed following and mutuals from an X Data Archive with zero network calls', () => {
+    const followingJs = `window.YTD.following.part0 = [
+      { "following": { "accountId": "${CARA.id}", "userLink": "https://twitter.com/intent/user?user_id=${CARA.id}" } },
+      { "following": { "accountId": "${ANN.id}" } },
+      { "following": { "accountId": "${ME.id}" } },
+      { "following": { "accountId": "bad-id" } },
+      { "following": { "accountId": "${CARA.id}" } }
+    ];`;
+    const followerJs = `window.YTD.follower.part0 = [
+      { "follower": { "accountId": "${ANN.id}" } },
+      { "follower": { "accountId": "${DEV.id}" } }
+    ]`;
+    expect(parseArchiveJs(followingJs)).toEqual([CARA.id, ANN.id, ME.id]);
+    expect(parseArchiveJs(followerJs)).toEqual([ANN.id, DEV.id]);
+
+    const t = new FeedTracker();
+    const res = t.importArchive(parseArchiveJs(followingJs), parseArchiveJs(followerJs), { selfId: ME.id, now: NOW });
+    expect(res.following).toBe(2);
+    expect(res.mutuals).toBe(1);
+    expect(t.following).toEqual([CARA.id, ANN.id]);
+    expect(t.mutuals).toEqual([ANN.id]);
+    expect(t.followingAt).toBe(NOW);
+    expect(res.events.filter((e) => e.t === 'identity')).toEqual([
+      { t: 'identity', identity: { nativeId: CARA.id } },
+      { t: 'identity', identity: { nativeId: ANN.id } },
+    ]);
+    expect(res.events.at(-1)).toEqual({
+      t: 'relationships',
+      list: [
+        { identity: CARA.id, relationship: 'following' },
+        { identity: ANN.id, relationship: 'following' },
+      ],
+    });
+  });
+
+  test('passiveAbouts emits personAbout for Home authors with metadata at most once per day', () => {
+    const t = new FeedTracker();
+    const users = [parseUser(userNew(CARA), new Drops())!, parseUser(userNew(ME), new Drops())!];
+    const first = t.passiveAbouts(users, { selfId: ME.id, now: NOW });
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ t: 'personAbout', who: CARA.id, ts: NOW });
+    // Second call within 24 h emits nothing.
+    expect(t.passiveAbouts(users, { selfId: ME.id, now: NOW + 60_000 })).toEqual([]);
+    // After 24 h emits again.
+    expect(t.passiveAbouts(users, { selfId: ME.id, now: NOW + 25 * H })).toHaveLength(1);
   });
 });

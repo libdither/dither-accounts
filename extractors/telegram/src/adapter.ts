@@ -3541,6 +3541,7 @@ export class TelegramAdapter {
       ...(u.photo?._ === 'userProfilePhoto' ? { avatar: identityOfUser(u, this.selfId)?.avatarUrl } : {}),
       ...(f.about ? { bio: f.about } : {}),
       relationship: f.blocked ? 'blocked' : u.contact || u.mutualContact ? 'contact' : id === this.selfId ? 'contact' : 'stranger',
+      ...(u.deleted ? { gone: 'deleted' as const } : {}),
       ...(links.length ? { links } : {}),
       facts,
     };

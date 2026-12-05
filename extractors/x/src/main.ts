@@ -22,7 +22,7 @@
  * when asked or when a hook goes missing, diagnostics.json (shapes only) in the account directory. Logs ids, counts,
  * hook and Kotlin class names and statuses: never message text, people's names or handles, cookies, tokens or the PIN.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BridgeServer, displayName, type FreeDisplay, pickFreeDisplay, Sandbox } from '@dither-accounts/browser';
 import type * as P from '@dither-chat/protocol';
@@ -30,10 +30,10 @@ import { linkHub } from '@dither-chat/protocol/client';
 import { ADD_MEMBERS_MAX, aboutChangeProblem, composeState, createGroupProblem, POST_ACTS, POST_RULES, REMOVE_LABEL } from '@dither-chat/protocol';
 import { aboutOf, directFact, groupFact, ingestRequests, requestFact, Requests } from './gaps.ts';
 import { ingestInbox, ingestMessages, XState } from './ingest.ts';
-import { FeedTracker, FIRST_READ_MS, FIRST_READ_PAGES, type FeedKept, HOME_COUNT, HOME_COUNT_MAX, LIKES_COUNT, LIKES_COUNT_MAX, parseHome, parseLikes, parsePost, POST_MEDIA, postMediaProblem, postPollProblem, REPLY_CONTROL, parseNotifications, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUserTweets, personAbout, type XUser } from './feed.ts';
+import { feedConvId, FeedTracker, FIRST_READ_MS, FIRST_READ_PAGES, type FeedKept, HOME_COUNT, HOME_COUNT_MAX, LIKES_COUNT, LIKES_COUNT_MAX, parseArchiveJs, parseFollows, parseHome, parseLikes, parsePost, POST_MEDIA, postMediaProblem, postPollProblem, REPLY_CONTROL, parseNotifications, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUserTweets, personAbout, type XUser } from './feed.ts';
 import { conversationFact, identityFact, parseMediaRef, peerOf, readOnlyWords, shapeOf, toPlain } from './map.ts';
 import { Pace } from './pace.ts';
-import type { Down, FeedHookName, FeedReply, HomeReply, HookName, LikesReply, OutFile, PageState, PersonRef, PostActReply, PostReply, ProfileReply, PublishReply, ReactorsReply, SelfTest, Up, TranslateReply, UnpublishReply, UserReply, VoteReply } from './raw.ts';
+import type { Down, FeedHookName, FeedReply, FollowsReply, HomeReply, HookName, LikesReply, OutFile, PageState, PersonRef, PostActReply, PostReply, ProfileReply, PublishReply, ReactorsReply, SelfTest, Up, TranslateReply, UnpublishReply, UserReply, VoteReply } from './raw.ts';
 import { FEED_HOOK_NAMES } from './raw.ts';
 import { type RevealReply, revealPlan, revealResult } from './reveal.ts';
 import { capabilitiesOf, compute, CORE, type Facts, type FeedFacts, HOOK_GRACE_MS } from './status.ts';
@@ -100,7 +100,7 @@ const bridge = new BridgeServer<Up, Down>({
   silence: { name: 'x.com', tab: true, page: true },
   // A read (or a mark read) the page has not said it has after 3 s is sent again (the page takes an id once); never a
   // send, a post, a reply, a like or anything else others see (packages/browser bridge.ts).
-  resend: { kinds: ['page.state', 'about', 'feed', 'history', 'home', 'inbox', 'likes', 'media', 'profile', 'reactors', 'requests', 'sync', 'translate', 'markRead'] },
+  resend: { kinds: ['page.state', 'about', 'feed', 'follows', 'history', 'home', 'inbox', 'likes', 'media', 'profile', 'reactors', 'requests', 'sync', 'translate', 'markRead'] },
 });
 
 /** Writes: a person's pace. Opening conversations to read (catching up, history, media): slower. */
@@ -402,7 +402,7 @@ async function onCommand(cmd: P.AdapterCommand): Promise<unknown> {
       return revealResult(plan, r);
     }
     case 'profile':
-      return profile(cmd.who);
+      return profile(cmd.who, { light: cmd.light, mutuals: cmd.mutuals });
     case 'post':
       return post(cmd.post, cmd.cursor);
     case 'postAct':
@@ -455,7 +455,18 @@ async function action(name: string, args?: unknown): Promise<unknown> {
     if (bridge.connected) await bridge.request({ kind: 'inbox' }, 20_000).catch(() => null);
     return { note: `conversations announced again; the newest ${FIRST_LOOK} are read again` };
   }
-  return { note: `no such action: ${name} (diagnose, selftest, resync)` };
+  if (name === 'syncFollowing') {
+    const a = (args && typeof args === 'object' ? args : {}) as { maxPages?: unknown; pageDelayMs?: unknown };
+    const maxPages = typeof a.maxPages === 'number' && Number.isFinite(a.maxPages) ? Math.min(Math.max(Math.floor(a.maxPages), 1), 200) : 50;
+    const pageDelayMs = typeof a.pageDelayMs === 'number' && Number.isFinite(a.pageDelayMs) && a.pageDelayMs >= 0 ? Math.min(Math.floor(a.pageDelayMs), 60_000) : null;
+    return syncFollowing(maxPages, pageDelayMs);
+  }
+  if (name === 'importArchive') {
+    const a = (args && typeof args === 'object' ? args : {}) as { path?: unknown };
+    if (typeof a.path !== 'string' || !a.path.trim()) throw new Error('importArchive requires a local archive folder path');
+    return importArchive(a.path.trim());
+  }
+  return { note: `no such action: ${name} (diagnose, selftest, resync, syncFollowing, importArchive)` };
 }
 
 /** The page's diagnostics (shapes, names, counts; never values) into diagnostics.json, at most once a minute. */
@@ -465,7 +476,7 @@ async function diagnose(why: string, conv?: string): Promise<unknown> {
   if (why !== 'asked' && Date.now() - lastDiagnose < 10 * 60_000) return null;
   lastDiagnose = Date.now();
   const d = await bridge.request<Record<string, unknown>>({ kind: 'diagnose', ...(conv ? { conv } : {}) }, conv ? 60_000 : 30_000);
-  const out = { at: new Date().toISOString(), why, extractor: { dropped: Object.fromEntries(drops.counts), conversations: st.convs.size, capabilities: capabilitiesOf(selfTest), feed: { items: feed.items, people: feed.abouts, dropped: Object.fromEntries(feedDrops.counts), lastFetch: feedLastFetch, lastError: feedLastError } }, page: d };
+  const out = { at: new Date().toISOString(), why, extractor: { dropped: Object.fromEntries(drops.counts), conversations: st.convs.size, capabilities: capabilitiesOf(selfTest, feedFacts()), feed: { items: feed.items, people: feed.abouts, following: feed.following.length, mutuals: feed.mutuals.length, dropped: Object.fromEntries(feedDrops.counts), lastFetch: feedLastFetch, lastError: feedLastError } }, page: d };
   writeFileSync(DIAG_FILE, JSON.stringify(out, null, 2), { mode: 0o600 });
   diagnosticsAt = Date.now();
   log('info', `diagnostics saved (${why}): shapes only, in diagnostics.json`);
@@ -495,7 +506,16 @@ let feedLastError: string | null = null;
 let busy = 0;
 
 function feedFacts(): FeedFacts {
-  return { items: feed.items, people: feed.abouts, lastFetch: feedLastFetch, lastError: feedLastError, nextAt: feedNextAt, dropped: feedDrops.summary(3) };
+  return {
+    items: feed.items,
+    people: feed.abouts,
+    lastFetch: feedLastFetch,
+    lastError: feedLastError,
+    nextAt: feedNextAt,
+    dropped: feedDrops.summary(3),
+    hasFollowingList: feed.followingAt !== null,
+    ...(feed.followingAt !== null ? { following: feed.following.length, mutuals: feed.mutuals.length } : {}),
+  };
 }
 function keptJson(): string {
   return JSON.stringify({ seen: st.seenObject(), feed: feed.kept() });
@@ -549,10 +569,12 @@ async function feedPage(cursor: string | null) {
   return parseNotifications(r?.timeline, st.selfId, feedDrops, testOrigin);
 }
 
-/** One look at the notifications: what is new since the Top cursor, or on a fresh account up to two pages back. */
+const MAX_CATCHUP_PAGES = 5;
+/** One look at the notifications: what is new since the Top cursor, paging back across downtime up to a safe cap. */
 async function readFeed(): Promise<{ items: number; pages: number }> {
   const now = Date.now();
   const fresh = feed.fresh;
+  const prevNewest = feed.newestMs;
   const before = feed.items;
   const emitAll = (evs: P.AdapterEvent[]) => {
     for (const ev of evs) hub.emit(ev);
@@ -561,31 +583,167 @@ async function readFeed(): Promise<{ items: number; pages: number }> {
   if (fresh) page.entries = page.entries.filter((e) => e.ts > now - FIRST_READ_MS);
   emitAll(feed.page(page, { selfId: st.selfId, now, backfill: fresh }));
   let pages = 1;
-  // A fresh account: back as a person scrolls, a little at a time, two pages or seven days at most.
-  while (fresh && page.bottom && pages < FIRST_READ_PAGES && page.oldest !== null && page.oldest > now - FIRST_READ_MS) {
-    await Bun.sleep(2500 + Math.floor(Math.random() * 3500));
-    page = await feedPage(page.bottom);
-    pages++;
-    page.entries = page.entries.filter((e) => e.ts > now - FIRST_READ_MS);
-    emitAll(feed.page(page, { selfId: st.selfId, now, backfill: true, older: true }));
+  if (fresh) {
+    // A fresh account: back as a person scrolls, a little at a time, two pages or seven days at most.
+    while (page.bottom && pages < FIRST_READ_PAGES && page.oldest !== null && page.oldest > now - FIRST_READ_MS) {
+      await Bun.sleep(2500 + Math.floor(Math.random() * 3500));
+      page = await feedPage(page.bottom);
+      pages++;
+      page.entries = page.entries.filter((e) => e.ts > now - FIRST_READ_MS);
+      emitAll(feed.page(page, { selfId: st.selfId, now, backfill: true, older: true }));
+    }
+  } else if (prevNewest > 0) {
+    // Returning from downtime: page back through missed notifications until overlapping prevNewest (capped safely).
+    while (page.entries.length > 0 && page.bottom && pages < MAX_CATCHUP_PAGES && page.oldest !== null && page.oldest > prevNewest) {
+      await Bun.sleep(2500 + Math.floor(Math.random() * 3500));
+      page = await feedPage(page.bottom);
+      pages++;
+      emitAll(feed.page(page, { selfId: st.selfId, now, backfill: true, older: true }));
+    }
+    if (page.entries.length > 0 && page.bottom && page.oldest !== null && page.oldest > prevNewest) {
+      hub.emit({ t: 'gap', from: prevNewest, to: now, conversations: [feedConvId(st.selfId)], note: 'X notifications truncated after downtime' });
+    }
   }
   keepSoon();
   return { items: feed.items - before, pages };
 }
 
-/** Someone's profile as X shows it, with their recent posts: only when asked (someone opened it), never on a timer. */
-async function profile(who: string): Promise<P.PersonAbout> {
+/** Someone's profile as X shows it, with (unless light) recent posts and (selectively) FollowersYouKnow. */
+async function profile(who: string, opts: { light?: boolean; mutuals?: boolean } = {}): Promise<P.PersonAbout> {
   if (!/^\d{1,25}$/.test(who)) throw new Error('not an X user id');
   if (!bridge.connected) throw new Error('the sandbox browser is not attached yet');
   if (page?.state === 'login') throw new Error('X is not signed in (live view)');
   if (!selfTest?.feed?.profiles?.ok) throw new Error("cannot read profiles: X changed and the page's profiles hook was not found");
-  const r = await run('profile', () => readPace.run(() => bridge.request<ProfileReply>({ kind: 'profile', user: who }, 120_000)));
+  const isSelf = !!st.selfId && who === st.selfId;
+  const r = await run('profile', () =>
+    readPace.run(() =>
+      bridge.request<ProfileReply>(
+        {
+          kind: 'profile',
+          user: who,
+          ...(isSelf ? { self: true } : {}),
+          ...(opts.light ? { light: true } : {}),
+          ...(opts.mutuals !== undefined ? { mutuals: opts.mutuals } : {}),
+        },
+        120_000,
+      ),
+    ),
+  );
+  if (r?.deferMs && r.deferMs > 0) return { deferMs: r.deferMs };
+  if (r?.gone) {
+    if (opts.light || r.gone === 'suspended') return { gone: r.gone };
+    throw new Error('X did not give this profile');
+  }
   const u = parseProfileUser(r?.user, feedDrops, testOrigin);
   if (!u || u.id !== who) throw new Error('X did not give this profile');
-  const { posts, users } = parseUserTweets(r?.tweets, feedDrops, testOrigin);
+  const { posts, users } = opts.light || !r?.tweets ? { posts: [] as P.PostFact[], users: new Map<string, XUser>() } : parseUserTweets(r.tweets, feedDrops, testOrigin);
+  let mutualFriends: string[] | undefined;
+  if (!isSelf && r?.mutuals) {
+    const mf = parseFollows(r.mutuals, feedDrops, testOrigin);
+    const ids: string[] = [];
+    for (const m of mf.users) {
+      if (m.id === who || m.id === st.selfId) continue;
+      users.set(m.id, m);
+      ids.push(m.id);
+    }
+    if (ids.length) mutualFriends = ids;
+  }
   users.set(u.id, u);
   for (const ev of feed.identities(users.values(), st.selfId)) hub.emit(ev);
-  return { ...personAbout(u), ...(posts.length ? { posts } : {}) };
+  let friends: string[] | undefined;
+  if (isSelf && feed.mutuals.length) {
+    friends = [...feed.mutuals];
+    for (const ev of feed.stubs(friends, st.selfId)) hub.emit(ev);
+  }
+  return { ...personAbout(u), ...(posts.length ? { posts } : {}), ...(mutualFriends ? { mutualFriends } : {}), ...(friends ? { friends } : {}) };
+}
+
+const FOLLOWS_PAGE_COUNT = 20;
+let syncingFollows = false;
+/**
+ * On-demand walk of the account's own Following timeline (`action: 'syncFollowing'`). Every entry on X's Following
+ * list carries both `following` and `followed_by` plus full bio/links, so one slow pass discovers everyone you follow
+ * AND all of your mutuals without scraping `/followers`. Never runs on a background timer; stops immediately on any
+ * error or rate limit and only emits a full `relationships` list when the walk reaches the end cleanly.
+ */
+async function syncFollowing(maxPages: number, pageDelayMs: number | null): Promise<{ following: number; mutuals: number; pages: number; complete: boolean; error?: string }> {
+  if (syncingFollows) throw new Error('a following sync is already running');
+  if (!st.selfId) throw new Error('who this account is is not known yet');
+  feedNeed('follows', 'read your following list');
+  syncingFollows = true;
+  const collected: XUser[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  let pages = 0;
+  let complete = false;
+  let error: string | undefined;
+  try {
+    while (pages < maxPages) {
+      if (pages > 0) {
+        const wait = pageDelayMs !== null ? pageDelayMs : 4000 + Math.floor(Math.random() * 4000);
+        if (wait > 0) await Bun.sleep(wait);
+      }
+      const r = await run('follows', () => readPace.run(() => bridge.request<FollowsReply>({ kind: 'follows', user: st.selfId!, which: 'following', count: FOLLOWS_PAGE_COUNT, ...(cursor ? { cursor } : {}) }, 120_000)));
+      if (r?.deferMs && r.deferMs > 0) {
+        error = `rate limited (retry in ${Math.round(r.deferMs / 60_000)}m)`;
+        log('warn', 'syncFollowing deferred by circuit breaker', { pages, deferMs: r.deferMs });
+        break;
+      }
+      pages++;
+      const parsed = parseFollows(r?.timeline, feedDrops, testOrigin);
+      let added = 0;
+      for (const u of parsed.users) {
+        if (seen.has(u.id)) continue;
+        seen.add(u.id);
+        collected.push(u);
+        added++;
+      }
+      if (!parsed.more || added === 0) {
+        complete = true;
+        break;
+      }
+      cursor = parsed.more;
+    }
+  } catch (e) {
+    error = String((e as Error).message ?? e).slice(0, 200);
+    log('warn', 'syncFollowing stopped early', { pages, count: collected.length, error });
+  } finally {
+    syncingFollows = false;
+  }
+  const now = Date.now();
+  const applied = feed.updateFollows(collected, { selfId: st.selfId, now, complete });
+  for (const ev of applied.events) hub.emit(ev);
+  if (collected.length || complete) {
+    keepSoon();
+    status();
+  }
+  log('info', `syncFollowing: ${applied.following} following, ${applied.mutuals} mutuals in ${pages} page(s)${complete ? '' : ' (incomplete)'}`);
+  return { following: applied.following, mutuals: applied.mutuals, pages, complete, ...(error ? { error } : {}) };
+}
+
+const ARCHIVE_MAX_BYTES = 50 * 1024 * 1024;
+/**
+ * Import following (and optional follower) lists from a local unzipped X Data Archive (`data/following.js`,
+ * `data/follower.js`) with zero network requests.
+ */
+function importArchive(dir: string): { following: number; mutuals: number; hasFollowers: boolean } {
+  const resolve = (name: string) => [join(dir, 'data', name), join(dir, name)].find((p) => existsSync(p)) ?? null;
+  const followingFile = resolve('following.js');
+  if (!followingFile) throw new Error('archive folder has no following.js (expected <dir>/data/following.js or <dir>/following.js)');
+  const readSafe = (p: string) => {
+    const st = statSync(p);
+    if (!st.isFile() || st.size > ARCHIVE_MAX_BYTES) throw new Error('archive file is invalid or exceeds 50 MB');
+    return readFileSync(p, 'utf8');
+  };
+  const followingIds = parseArchiveJs(readSafe(followingFile));
+  const followerFile = resolve('follower.js');
+  const followerIds = followerFile ? parseArchiveJs(readSafe(followerFile)) : null;
+  const applied = feed.importArchive(followingIds, followerIds, { selfId: st.selfId, now: Date.now() });
+  for (const ev of applied.events) hub.emit(ev);
+  keepSoon();
+  status();
+  log('info', `importArchive: ${applied.following} following, ${applied.mutuals} mutuals`);
+  return { following: applied.following, mutuals: applied.mutuals, hasFollowers: followerIds !== null };
 }
 
 /**
@@ -725,6 +883,10 @@ async function addRef(ref: P.AddRef, action: P.AddAction): Promise<P.AddResult> 
   const after = parseProfileUser(r?.user, feedDrops, testOrigin);
   // X's answer to a follow of a protected account says the request was sent; without an answer, what was asked stands.
   const rel: P.PersonRelationship = after && after.id === u.id ? (relationshipOf(after) === 'stranger' ? (u.protected ? 'requested' : 'following') : relationshipOf(after)) : u.protected ? 'requested' : 'following';
+  if (rel === 'following') {
+    feed.noteFollow(u.id, true);
+    keepSoon();
+  }
   hub.emit({ t: 'relationship', fact: { identity: u.id, relationship: rel === 'requesting' ? 'stranger' : rel } });
   return { identity: u.id, relationship: rel, ...(rel === 'requested' ? { pending: true, notes: ['Their posts are protected: they were asked.'] } : {}) };
 }
@@ -738,6 +900,10 @@ async function removeRelationship(identity: string, relationship: P.PersonRelati
   if (relationshipOf(u) !== relationship) throw new Error('That changed; look again.');
   const act = relationship === 'blocked' ? 'unblock' : 'unfollow';
   await run(`relate.${act}`, () => pace.run(() => bridge.request<UserReply>({ kind: 'relate', user: u.id, act }, 60_000)));
+  if (act === 'unfollow') {
+    feed.noteFollow(u.id, false);
+    keepSoon();
+  }
   hub.emit({ t: 'relationship', fact: { identity: u.id, relationship: 'stranger' } });
   return { identity: u.id, relationship: 'stranger' };
 }
@@ -750,6 +916,10 @@ async function blockPerson(target: { kind: 'identity' | 'conversation'; nativeId
   feedNeed('people', unblock ? 'unblock' : 'block');
   const act = unblock ? 'unblock' : 'block';
   await run(`relate.${act}`, () => pace.run(() => bridge.request<UserReply>({ kind: 'relate', user: target.nativeId, act }, 60_000)));
+  if (!unblock) {
+    feed.noteFollow(target.nativeId, false);
+    keepSoon();
+  }
   hub.emit({ t: 'relationship', fact: { identity: target.nativeId, relationship: unblock ? 'stranger' : 'blocked' } });
   return { blocked: !unblock };
 }
@@ -818,6 +988,7 @@ async function home(which: P.HomeFeed, cursor?: string, count?: number): Promise
   const r = await run('home', () => readPace.run(() => bridge.request<HomeReply>({ kind: 'home', feed: which, count: n, ...(cursor ? { cursor } : {}) }, 120_000)));
   const { page: got, users, named } = parseHome(r?.timeline, feedDrops, testOrigin);
   for (const ev of feed.identities(users.values(), st.selfId)) hub.emit(ev);
+  for (const ev of feed.passiveAbouts(users.values(), { selfId: st.selfId, now: Date.now() })) hub.emit(ev);
   for (const ev of feed.stubs(named.filter((id) => !users.has(id)), st.selfId)) hub.emit(ev);
   return got;
 }
@@ -1120,11 +1291,16 @@ async function boot() {
 
 // ---------------------------------------------------------------- lifecycle
 function onConnect() {
-  sentCaps = JSON.stringify(capabilitiesOf(selfTest));
-  hub.emit({ t: 'hello', network: 'x', version: '1', capabilities: capabilitiesOf(selfTest) });
+  const caps = capabilitiesOf(selfTest, feedFacts());
+  sentCaps = JSON.stringify(caps);
+  hub.emit({ t: 'hello', network: 'x', version: '1', capabilities: caps });
   status(true);
   // The hub keeps its requests until a list comes: the whole list again, once the page has said it.
   for (const ev of requests.all(st)) hub.emit(ev);
+  if (feed.followingAt !== null) {
+    for (const ev of feed.stubs(feed.following, st.selfId)) hub.emit(ev);
+    for (const ev of feed.relationshipsEvent()) hub.emit(ev);
+  }
 }
 
 let cleaning: Promise<void> | null = null;

@@ -290,6 +290,7 @@ export async function run(siteId: SiteId) {
     if (has(`${p}.markRead`)) c.push('markRead');
     if (p === 'slide' && has('slide.typingOut')) c.push('typing');
     if (p === 'ls') c.push('e2ee');
+    if (p === 'ls' && mapper.hasRelationships()) c.push('relationships');
     // Showing a chat in the client (reveal.ts): the chat list's links, which the hook clicks.
     if (canReveal(backend, hooks)) c.push('reveal');
     return c;

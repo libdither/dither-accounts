@@ -152,6 +152,7 @@ it(
       'hook.reactors': 'pending',
       'hook.home': 'pending',
       'hook.upload': 'pending',
+      'hook.follows': 'pending',
       'hook.requests': 'found (graph)',
       'hook.answer': 'found (list:module)',
       'hook.openDirect': 'found (search)',
@@ -278,7 +279,10 @@ it(
   'a profile on request: who they are and their recent posts, the pinned one first, reposts, quotes and pictures',
   async () => {
     const about = await call('profile', { who: CARA.id });
-    expect(about).toMatchObject({ displayName: CARA.name, handle: CARA.handle, bio: 'Gardens, mostly. https://cara.example/garden', relationship: 'following', followsYou: true, counts: { followers: 120, following: 80, posts: 900 }, links: [{ label: 'X', value: `@${CARA.handle}`, url: `https://x.com/${CARA.handle}` }, { label: 'Website', value: 'cara.example', url: 'https://cara.example' }] });
+    expect(about).toMatchObject({ displayName: CARA.name, handle: CARA.handle, bio: 'Gardens, mostly. https://cara.example/garden', relationship: 'following', followsYou: true, mutualFriends: [ANN.id, FINN.id], counts: { followers: 120, following: 80, posts: 900 }, links: [{ label: 'X', value: `@${CARA.handle}`, url: `https://x.com/${CARA.handle}` }, { label: 'Website', value: 'cara.example', url: 'https://cara.example' }] });
+    // Identity facts for mutualFriends came before the profile reply.
+    expect(evs(acc).some((e) => e.t === 'identity' && e.identity.nativeId === ANN.id)).toBe(true);
+    await until(() => statusOf(acc)?.details?.['hook.follows'] === 'found (loader)', 20_000, 'the follows hook');
     expect(about.posts.map((p: any) => [p.id, !!p.pinned])).toEqual([
       ['1856000000000000500', true],
       ['1856000000000000503', false],
@@ -289,12 +293,29 @@ it(
     expect(about.posts[1]).toMatchObject({ text: '', repostOf: { id: '1856000000000000499', author: DEV.id, text: 'worth it' } });
     expect(about.posts[2]).toMatchObject({ text: 'quoting a friend', quoteOf: { id: fake.feed.posts.first.rest_id, author: SELF.id } });
     expect(about.posts[3]).toMatchObject({ text: 'first ripe one', media: [{ kind: 'image', url: 'https://pbs.twimg.com/media/Fk7Tomato.jpg', width: 1200, height: 900, alt: 'a red tomato' }], counts: { likes: 12, views: 340 } });
-    const asked = fake.calls.filter((c) => c.op === 'graphql' && (c.name === 'UserByRestId' || c.name === 'UserTweets'));
+    const asked = fake.calls.filter((c) => c.op === 'graphql' && (c.name === 'UserByRestId' || c.name === 'UserTweets' || c.name === 'FollowersYouKnow'));
     expect(asked.map((c) => [c.name, c.variables!.userId])).toEqual([
       ['UserByRestId', CARA.id],
       ['UserTweets', CARA.id],
+      ['FollowersYouKnow', CARA.id],
     ]);
     expect(asked[1]!.variables).toMatchObject({ count: 20, includePromotedContent: true });
+    // On-demand syncFollowing: paginates Following, emits relationships, unlocks capability, and populates self's `friends`.
+    const synced = await call('action', { action: 'syncFollowing', args: { pageDelayMs: 0 } });
+    expect(synced).toEqual({ following: 3, mutuals: 2, pages: 2, complete: true });
+    await until(() => evs(acc).some((e) => e.t === 'relationships'), 10_000, 'relationships event');
+    expect(evs(acc).filter((e) => e.t === 'relationships').at(-1).list.map((r: any) => r.identity)).toEqual([CARA.id, ANN.id, FINN.id]);
+    const me = await call('profile', { who: SELF.id });
+    expect(me.friends).toEqual([CARA.id, ANN.id]);
+    expect(me.mutualFriends).toBeUndefined();
+    // Light profile read: skips UserTweets and (with mutuals: false) FollowersYouKnow; unknown user returns gone tombstone.
+    const beforeLight = fake.calls.filter((c) => c.op === 'graphql' && (c.name === 'UserTweets' || c.name === 'FollowersYouKnow')).length;
+    const light = await call('profile', { who: CARA.id, light: true, mutuals: false });
+    expect(light).toMatchObject({ displayName: CARA.name, handle: CARA.handle });
+    expect(light.posts).toBeUndefined();
+    expect(light.mutualFriends).toBeUndefined();
+    expect(fake.calls.filter((c) => c.op === 'graphql' && (c.name === 'UserTweets' || c.name === 'FollowersYouKnow')).length).toBe(beforeLight);
+    expect(await call('profile', { who: '9999', light: true })).toEqual({ gone: 'not_found' });
     await expect(call('profile', { who: '9999' })).rejects.toThrow();
     expect(fake.calls.filter((c) => c.op === 'notifications.seen')).toEqual([]);
   },

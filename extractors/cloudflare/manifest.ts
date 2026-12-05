@@ -18,6 +18,7 @@ export default {
       'https://one.dash.cloudflare.com',
       'https://sso.cloudflare.com',
       'https://api.cloudflare.com',
+      'https://oidc.iam.cfapi.net',
     ],
   },
   screen: true,

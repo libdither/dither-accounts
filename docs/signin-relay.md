@@ -6,8 +6,9 @@ already signed in to Google, answers it. You never sign in to Google inside Luma
 cookies never leave the Google account's browser. Only the one-time code Google hands back moves, from one browser
 to the other.
 
-Today **Luma** and any **website** ([site.md](site.md)) ask, and **Google** (the browser kind) answers. A kind takes
-part with a line in its manifest and a few lines in its extension's worker (below).
+Today **Luma**, **Cloudflare** ([cloudflare.md](cloudflare.md)) and any **website** ([site.md](site.md)) ask, and
+**Google** (the browser kind) and **GitHub (browser)** ([github-web.md](github-web.md)) answer. A kind takes part with
+a line in its manifest and a few lines in its extension's worker (below).
 
 ## What you see
 
@@ -57,13 +58,15 @@ From the command line:
 
 ```sh
 bun packages/manager/src/cli.ts add luma --sign-in-with <google account id>
-bun packages/manager/src/cli.ts add site url=https://example.com --sign-in-with <google account id>
-bun packages/manager/src/cli.ts sign-in <account> --with <google account id>   # an account you already have
+bun packages/manager/src/cli.ts add cloudflare --sign-in-with <github-web account id>
+bun packages/manager/src/cli.ts add site url=https://example.com --sign-in-with <google or github-web account id>
+bun packages/manager/src/cli.ts sign-in <account> --with <google or github-web account id>   # an account you already have
 ```
 
+When `--provider` is omitted, the provider (`google` or `github`) is inferred from the answering account's kind.
 Each waits for the sign-in to end and says how it went. On the page's API: `POST /api/accounts` takes
-`signInWith: { google: <id> }`, `POST /api/accounts/<id>/sign-in` takes `{ provider, account }`, and
-`GET /api/accounts/<id>/sign-in` says how the last one went. The page's add form uses the first.
+`signInWith: { google: <id> }` (or `{ github: <id> }`), `POST /api/accounts/<id>/sign-in` takes `{ provider?, account }`,
+and `GET /api/accounts/<id>/sign-in` says how the last one went. The page's add form uses the first.
 
 It finds what a person would click, and nothing more. These stay yours, in the live view:
 
@@ -97,27 +100,30 @@ you pick one
   the extension's copy). The extractor (`SignInAsker`, `packages/browser/src/signin.ts`) asks the manager through its
   link's `ask`.
 - **The manager** (`packages/manager/src/signin.ts`) checks every relay itself, whatever the asking extractor says:
-  - the link is a provider's authorize page that answers with a code in the address (`response_type` has `code`, no
-    `response_mode` but `query`, an https `redirect_uri`);
+  - the link is a provider's authorize page that answers with a code in the address (`response_type` has `code` — or is
+    omitted on GitHub, where `/login/oauth/authorize` defaults to `code` — no `response_mode` but `query`, an https
+    `redirect_uri`);
   - its `redirect_uri` is on one of the asking kind's own sites (its manifest's `signIn.sites`), so a code only ever
     goes to the site whose browser asked;
   - the answering account is enabled and of a kind that `signsIn` that provider;
   - what comes back is that redirect address, with a code or the provider's error.
 
   It sends the answering account `signin.authorize`, a command of the manager's own: no interface carries it, so no
-  app can ask for it. A choice to remember goes in the asking account's config (`signInWith: { google: <account> }`).
+  app can ask for it. A choice to remember goes in the asking account's config (`signInWith: { google: <account> }` or
+  `{ github: <account> }`).
 - **Linked**: the manager sends `auto` only when the asking account's remembered choice (`signInWith`) is this
-  answering account and the link's scopes are identity only (`onlyIdentity`: `openid`, `email`, `profile` and their
-  `userinfo` forms). It sends `who` too: the answering account's email as last seen, which its chooser picks.
+  answering account and the link's scopes are identity only (`onlyIdentity`: for Google, `openid`, `email`, `profile`
+  and their `userinfo` forms; for GitHub, empty scope or `read:user`, `user:email`, `openid`, `email`, `profile`). It
+  sends `who` too: the answering account's email or handle as last seen.
 - **The answering browser** (`SignInAnswerer`, and the same worker code): checks the link again (and `auto` against
   the scopes again), opens it in a new tab in front with a session rule that blocks only that tab from loading the
   redirect address, and answers with the address it was stopped at. The tab closes after (never the browser's last
   one). With `auto` it asks the worker every second or so what the tab shows (`signin.look`: the worker reads the page
   through `chrome.scripting`, which needs the provider's host in the kind's manifest, `https://accounts.google.com/*`
-  for Google): `choose` with where `who` is in the chooser, `consent` with where the one Continue or Allow is, or
-  `other`. It presses `choose` and `consent` with xdotool on the account's display, as the
-  [browser interface](browser.md) does, and leaves `other` to you. Not linked, or on `other`, the account's status asks
-  you to answer in the live view. A relay waits up to five minutes.
+  for Google, `https://github.com/*` for GitHub): `choose` with where `who` is in the chooser, `consent` with where the
+  one Continue / Allow / Authorize button is, or `other`. It presses `choose` and `consent` with real input on the
+  account's display, as the [browser interface](browser.md) does, and leaves `other` to you. Not linked, or on `other`,
+  the account's status asks you to answer in the live view. A relay waits up to five minutes.
 - **Kept out of logs and statuses**: the link (its state, client and scopes ride in it) and the code. The logs name
   the accounts, the provider and the site.
 
@@ -126,9 +132,9 @@ you pick one
 - Sign-ins that answer by a **form post** (Apple's `response_mode=form_post`) or by **window messages** (Google's
   One Tap and its newer button library). The manager refuses those links and the chooser says why; "Sign in to Google
   in this browser instead" still works.
-- Providers other than Google. A provider is a line in `packages/spec/src/signin.ts` (its hosts and authorize paths)
-  and a browser kind that answers for it; GitHub, Microsoft or Discord would each need a browser kind of their own
-  here first.
+- Providers other than Google and GitHub. A provider is a line in `packages/spec/src/signin.ts` (its hosts and authorize
+  paths) and a browser kind that answers for it; Microsoft or Discord would each need a browser kind of their own here
+  first.
 - Nothing here answers a provider's own checks: a captcha or a "verify it's you" in the Google account's live view is
   yours, as always.
 

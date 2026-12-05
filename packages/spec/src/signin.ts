@@ -5,14 +5,14 @@
  *
  * A provider here is one whose "Continue with X" button is a plain redirect flow: the site sends the browser to the
  * provider's authorize page with its `redirect_uri`, and the provider sends it back to that address with a one-time
- * `code` (and the site's `state`) in the query. That covers Google's redirect flow, which is what most sites' Google
- * buttons use. Flows that answer by a form post or by window messages are not relayed.
+ * `code` (and the site's `state`) in the query. That covers Google's and GitHub's redirect flows, which is what most
+ * sites' sign-in buttons use. Flows that answer by a form post or by window messages are not relayed.
  */
 
 export interface SignInProvider {
-  /** The id kinds name in their manifest's `signsIn`: `google`. */
+  /** The id kinds name in their manifest's `signsIn`: `google`, `github`. */
   id: string;
-  /** For the chooser and the logs: `Google`. */
+  /** For the chooser and the logs: `Google`, `GitHub`. */
   name: string;
   /** Hosts its authorize page is on (https only). */
   hosts: string[];
@@ -22,6 +22,7 @@ export interface SignInProvider {
 
 export const SIGN_IN_PROVIDERS: Record<string, SignInProvider> = {
   google: { id: 'google', name: 'Google', hosts: ['accounts.google.com'], paths: ['/o/oauth2/v2/auth', '/o/oauth2/auth', '/signin/oauth'] },
+  github: { id: 'github', name: 'GitHub', hosts: ['github.com'], paths: ['/login/oauth/authorize'] },
 };
 
 /** A sign-in link, read: who it asks, where the answer goes, and what it asks for. */
@@ -63,8 +64,10 @@ export function readAuthorize(url: string, o: { testOrigins?: Record<string, str
   const p = providerOf(url, o.testOrigins);
   if (!p) return { error: "not a sign-in provider's authorize page" };
   const q = new URL(url).searchParams;
-  const types = (q.get('response_type') ?? '').split(/\s+/).filter(Boolean);
-  if (!types.includes('code')) return { error: 'only sign-ins that answer with a code are relayed' };
+  const rawType = q.get('response_type');
+  const types = (rawType ?? '').split(/\s+/).filter(Boolean);
+  // GitHub's /login/oauth/authorize defaults to `code` when `response_type` is omitted.
+  if (!(p.id === 'github' && rawType === null) && !types.includes('code')) return { error: 'only sign-ins that answer with a code are relayed' };
   const mode = q.get('response_mode');
   if (mode && mode !== 'query') return { error: `the answer would come back by ${mode}, not in the address` };
   const raw = q.get('redirect_uri');
@@ -78,7 +81,8 @@ export function readAuthorize(url: string, o: { testOrigins?: Record<string, str
   const loopback = r.protocol === 'http:' && (r.hostname === '127.0.0.1' || r.hostname === 'localhost');
   if (r.protocol !== 'https:' && !(o.allowLoopback && loopback)) return { error: 'its redirect_uri is not https' };
   if (r.username || r.password) return { error: 'its redirect_uri carries a user name' };
-  return { provider: p.id, redirect: r.origin + r.pathname, site: r.origin, scopes: (q.get('scope') ?? '').split(/\s+/).filter(Boolean) };
+  const scopes = (q.get('scope') ?? '').split(p.id === 'github' ? /[\s,]+/ : /\s+/).filter(Boolean);
+  return { provider: p.id, redirect: r.origin + r.pathname, site: r.origin, scopes };
 }
 
 /** Whether `answer` is the provider's answer for `redirect`: that address, with a query (and nothing on another path). */
@@ -110,11 +114,23 @@ const GOOGLE_SCOPES: Record<string, string> = {
   'https://www.googleapis.com/auth/drive.file': 'Drive files you open with it',
 };
 
+const GITHUB_SCOPES: Record<string, string> = {
+  'read:user': 'your GitHub profile',
+  'user:email': 'your email address',
+  openid: 'who you are',
+  email: 'your email address',
+  profile: 'your name and picture',
+  user: 'your GitHub profile and email',
+  repo: 'your repositories',
+  'read:org': 'your organizations (read)',
+};
+
 /** What a link's scopes ask for, in words, each once: the chooser shows them. Unknown ones by their last part. */
 export function scopeWords(provider: string, scopes: string[]): string[] {
+  const table = provider === 'google' ? GOOGLE_SCOPES : provider === 'github' ? GITHUB_SCOPES : undefined;
   const out: string[] = [];
   for (const s of scopes) {
-    const w = (provider === 'google' ? GOOGLE_SCOPES[s] : undefined) ?? s.replace(/^https:\/\/www\.googleapis\.com\/auth\//, '').slice(0, 80);
+    const w = table?.[s] ?? s.replace(/^https:\/\/www\.googleapis\.com\/auth\//, '').slice(0, 80);
     if (!out.includes(w)) out.push(w);
   }
   return out;
@@ -122,6 +138,13 @@ export function scopeWords(provider: string, scopes: string[]): string[] {
 
 /** Only who you are: the usual "sign in with" scopes, nothing of your data. */
 export function onlyIdentity(provider: string, scopes: string[]): boolean {
-  const id = ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/userinfo.profile'];
-  return provider === 'google' && scopes.every((s) => id.includes(s));
+  if (provider === 'google') {
+    const id = ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/userinfo.profile'];
+    return scopes.every((s) => id.includes(s));
+  }
+  if (provider === 'github') {
+    const id = ['read:user', 'user:email', 'openid', 'email', 'profile'];
+    return scopes.every((s) => id.includes(s));
+  }
+  return false;
 }

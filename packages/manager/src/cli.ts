@@ -7,11 +7,11 @@
  *   bun packages/manager/src/cli.ts grant <app> <interface> <level> [--accounts a,b] [--kinds k,l] [--dry-run]
  *   bun packages/manager/src/cli.ts import-dither-chat --hub-data <dir> (--accounts id,id | --all) [--dry-run]
  *   bun packages/manager/src/cli.ts forget <account>      stop it and drop it from the registry; its directory stays
- *   bun packages/manager/src/cli.ts add <kind> [key=value…] [--label L] [--sign-in-with <account>]
+ *   bun packages/manager/src/cli.ts add <kind> [key=value…] [--label L] [--sign-in-with <account>] [--provider <provider>]
  *                                                     a new account, as the page's Add does (no secret fields: those are the page's)
- *   bun packages/manager/src/cli.ts sign-in <account> --with <account> [--provider google] [--no-wait]
- *                                                     link a Google account here to it and sign it in with that: its
- *                                                     browser presses the site's "Continue with Google" itself
+ *   bun packages/manager/src/cli.ts sign-in <account> --with <account> [--provider <provider>] [--no-wait]
+ *                                                     link an account here (Google, GitHub…) to it and sign it in with that:
+ *                                                     its browser presses the site's "Continue with …" button itself
  *   bun packages/manager/src/cli.ts display <account> <backend>|default   the screen its sandboxes draw on: x11, tigervnc, kasmvnc, wayland or wayland-tigervnc (restarts it)
  *   bun packages/manager/src/cli.ts export-to-dither-chat <account> --hub-data <dir>
  *   bun packages/manager/src/cli.ts set-password [--file <file>]   the page's password, from the file or stdin (never argv)
@@ -213,7 +213,10 @@ async function main() {
         config[key] = p.slice(i + 1);
       }
       const using = opt('sign-in-with');
-      const r = await call('POST', '/api/accounts', { kind, ...(opt('label') ? { label: opt('label') } : {}), config, ...(using ? { signInWith: { google: using } } : {}) });
+      const signInProvider = using
+        ? opt('provider') ?? st.kinds.find((x: any) => x.kind === st.accounts.find((a: any) => a.id === using)?.kind)?.signsIn?.[0] ?? 'google'
+        : undefined;
+      const r = await call('POST', '/api/accounts', { kind, ...(opt('label') ? { label: opt('label') } : {}), config, ...(using ? { signInWith: { [signInProvider!]: using } } : {}) });
       console.log(`added ${r.id} (${kind})`);
       if (r.signIn?.error) die(`not signed in with ${using}: ${r.signIn.error}`);
       if (using) await waitSignIn(r.id);
@@ -222,9 +225,10 @@ async function main() {
     case 'sign-in': {
       const [id] = rest;
       const using = opt('with');
-      if (!id || !using) die('sign-in <account> --with <account> [--provider google] [--no-wait]');
+      if (!id || !using) die('sign-in <account> --with <account> [--provider <provider>] [--no-wait]');
       if (!up) die(`the manager is not running at ${url}`);
-      await call('POST', `/api/accounts/${encodeURIComponent(id)}/sign-in`, { provider: opt('provider') ?? 'google', account: using });
+      const provider = opt('provider');
+      await call('POST', `/api/accounts/${encodeURIComponent(id)}/sign-in`, { ...(provider ? { provider } : {}), account: using });
       console.log(`${id}: signing in with ${using}`);
       if (!flag('no-wait')) await waitSignIn(id);
       return;

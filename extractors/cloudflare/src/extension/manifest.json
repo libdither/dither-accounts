@@ -9,7 +9,6 @@
   "host_permissions": [
     "https://dash.cloudflare.com/*",
     "https://one.dash.cloudflare.com/*",
-    "https://*.cloudflare.com/*",
-    "https://github.com/*"
+    "https://*.cloudflare.com/*"
   ]
 }

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "GitHub (browser)",
+  "version": "0.1.0",
+  "description": "Runs GitHub in a sandboxed browser for a local extractor: tabs, page reads and real input for its browser interface, and answering GitHub sign-in relays. Personal use.",
+  "minimum_chrome_version": "111",
+  "background": { "service_worker": "sw.js" },
+  "permissions": ["tabs", "scripting", "webNavigation", "alarms", "declarativeNetRequest"],
+  "host_permissions": [
+    "https://github.com/*"
+  ]
+}

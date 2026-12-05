@@ -250,7 +250,7 @@ function KindForm({ sv, way, onClose }: { sv: Service; way: Way; onClose: () => 
   const { main, more, preset } = formOf(kind ?? undefined, way);
   const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries([...main, ...more].filter((f) => f.default && choicesOf(f)).map((f) => [f.key, f.default!])));
   const [nickname, setNickname] = useState('');
-  const [signInWith, setSignInWith] = useState('');
+  const [signInWith, setSignInWith] = useState<{ provider: string; account: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => void (focusOnOpen() && first.current?.focus()), []);
@@ -263,10 +263,11 @@ function KindForm({ sv, way, onClose }: { sv: Service; way: Way; onClose: () => 
     for (const f of [...main, ...more]) if (values[f.key]?.trim()) (f.secret ? secret : config)[f.key] = values[f.key].trim();
     for (const f of main) if (!f.optional && !values[f.key]?.trim() && !f.default) return toast(`${f.label} is needed`, 'error');
     setBusy(true);
+    const chosen = signInWith ? s.accounts.find((a) => a.id === signInWith.account) : null;
     const r = await act<{ id: string }>(
       '/api/accounts',
-      { method: 'POST', body: { kind: kind.kind, ...(nickname.trim() ? { label: nickname.trim() } : {}), config, ...(Object.keys(secret).length ? { secret } : {}), ...(signInWith ? { signInWith: { google: signInWith } } : {}) } },
-      `Added ${nickname.trim() || sv.name}${signInWith ? `: it signs in with ${(([a]) => a?.seenAs?.detail ?? a?.label)(s.accounts.filter((a) => a.id === signInWith)) ?? 'Google'}` : ''}`,
+      { method: 'POST', body: { kind: kind.kind, ...(nickname.trim() ? { label: nickname.trim() } : {}), config, ...(Object.keys(secret).length ? { secret } : {}), ...(signInWith ? { signInWith: { [signInWith.provider]: signInWith.account } } : {}) } },
+      `Added ${nickname.trim() || sv.name}${signInWith ? `: it signs in with ${chosen?.seenAs?.detail ?? chosen?.self?.detail ?? chosen?.label ?? signInWith.provider}` : ''}`,
     );
     setBusy(false);
     if (r?.id) {
@@ -313,27 +314,37 @@ function KindForm({ sv, way, onClose }: { sv: Service; way: Way; onClose: () => 
 }
 
 /**
- * "Sign in with": a Google account here that signs the new account in (docs/signin-relay.md "Starting one"): its
- * browser presses the site's own Continue with Google, and that Google account goes through Google's screens.
+ * "Sign in with": an account here (Google, GitHub…) that signs the new account in (docs/signin-relay.md "Starting one"):
+ * its browser presses the site's own "Continue with …", and that account goes through the provider's screens.
  */
-function SignInWith({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function SignInWith({ value, onChange }: { value: { provider: string; account: string } | null; onChange: (v: { provider: string; account: string } | null) => void }) {
   const s = state.value!;
-  const answers = new Set(s.kinds.filter((k) => k.signsIn.includes('google')).map((k) => k.kind));
-  const google = s.accounts.filter((a) => a.enabled && answers.has(a.kind));
-  if (!google.length) return null;
+  const byKind = new Map(s.kinds.map((k) => [k.kind, k]));
+  const options = s.accounts.flatMap((a) => {
+    if (!a.enabled) return [];
+    const k = byKind.get(a.kind);
+    return (k?.signsIn ?? []).map((provider) => ({ provider, account: a }));
+  });
+  if (!options.length) return null;
+  const providers = new Set(options.map((o) => o.provider));
+  const labelOf = (p: string) => (p === 'google' ? 'Google' : p === 'github' ? 'GitHub' : p);
   return (
     <div class="field" role="group" aria-label="Sign in with" data-add-field="signInWith">
       <span class="field-label">
         Sign in with
         <span class="faint"> (optional)</span>
-        <Tip text="A Google account here signs it in for you: its browser presses the site's Continue with Google, and the Google account goes through Google's screens. Only when the site asks Google for no more than your name, picture and email; anything else Google asks stays yours, in its live view." />
+        <Tip text="An account here (Google, GitHub…) signs it in for you: its browser presses the site's Continue button, and that account goes through the provider's screens. Only when the site asks for no more than your identity; anything else stays yours, in its live view." />
       </span>
       <div class="seg">
-        {google.map((a) => (
-          <button key={a.id} type="button" class={`seg-btn ${value === a.id ? 'on' : ''}`} aria-pressed={value === a.id} title={a.label} onClick={() => onChange(value === a.id ? '' : a.id)}>
-            {a.seenAs?.detail ?? a.self?.detail ?? a.label}
-          </button>
-        ))}
+        {options.map(({ provider, account: a }) => {
+          const on = value?.provider === provider && value?.account === a.id;
+          const who = a.seenAs?.detail ?? a.self?.detail ?? a.label;
+          return (
+            <button key={`${provider}:${a.id}`} type="button" class={`seg-btn ${on ? 'on' : ''}`} aria-pressed={on} title={`${a.label} (${labelOf(provider)})`} onClick={() => onChange(on ? null : { provider, account: a.id })}>
+              {providers.size > 1 ? `${labelOf(provider)} · ${who}` : who}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

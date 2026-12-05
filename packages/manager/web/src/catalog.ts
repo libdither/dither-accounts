@@ -58,6 +58,7 @@ const KIND_MARK: Record<string, Mark> = {
   schwab: { glyph: 'bank' },
   haveno: { glyph: 'exchange' },
   github: { brand: 'github' },
+  'github-web': { brand: 'github' },
   mastodon: { brand: 'mastodon' },
   lemmy: { brand: 'lemmy' },
   bluesky: { brand: 'bluesky' },
@@ -342,18 +343,28 @@ const SERVICES: Service[] = [
   { id: 'haveno', name: 'Haveno', mark: { glyph: 'exchange' }, category: 'money', line: 'A Haveno node on this machine', ways: [{ id: 'node', label: 'Node', glyph: 'server', kind: 'haveno', tip: "Leave everything empty for the node this machine's NixOS module runs." }] },
 
   // other
-  { id: 'github', name: 'GitHub', mark: { brand: 'github' }, category: 'other', line: 'Notifications, with a classic token', ways: [{ id: 'token', label: 'Token', glyph: 'key', kind: 'github', tip: 'A classic personal access token with the notifications scope (fine-grained tokens cannot read notifications).' }] },
+  {
+    id: 'github',
+    name: 'GitHub',
+    mark: { brand: 'github' },
+    category: 'other',
+    line: 'Notifications with a classic token, or in a sandboxed browser (signs other accounts in with GitHub)',
+    ways: [
+      { id: 'token', label: 'Token', glyph: 'key', kind: 'github', tip: 'A classic personal access token with the notifications scope (fine-grained tokens cannot read notifications).' },
+      { ...BROWSER('github-web', 'github.com'), tip: 'Runs github.com in a sandboxed browser on this machine: sign in once in the live view so other accounts (like Cloudflare or any website) can sign in with GitHub through the sign-in relay, and apps with a browser grant can use it.' },
+    ],
+  },
   { id: 'bugwatch', name: 'Bug watch', mark: { glyph: 'bell' }, category: 'other', line: "Your own services' errors, as notices and T3 threads", ways: [{ id: 'config', label: 'Config file', glyph: 'bell', kind: 'bugwatch', tip: 'Reads the error files and logs a JSON config names; each new bug is a notice, and a T3 coding thread looks into it (docs/bugwatch.md).' }] },
   {
     id: 'site',
     name: 'Any website',
     mark: { glyph: 'browser' },
     category: 'other',
-    line: 'Any site by its address, kept signed in in a sandboxed browser; "Continue with Google" there can use your Google account here',
-    ways: [{ ...BROWSER('site', 'the site'), tip: 'Runs the site you give in a sandboxed browser on this machine: sign in once in its live view, or with a Google account you already have here (docs/signin-relay.md).' }],
+    line: 'Any site by its address, kept signed in in a sandboxed browser; "Continue with Google" or "GitHub" there can use your accounts here',
+    ways: [{ ...BROWSER('site', 'the site'), tip: 'Runs the site you give in a sandboxed browser on this machine: sign in once in its live view, or with a Google or GitHub account you already have here (docs/signin-relay.md).' }],
   },
   { id: 'njalla', name: 'Njalla', mark: { glyph: 'server' }, category: 'other', line: 'DNS records of your domains, with an API token', ways: [{ id: 'token', label: 'API token', glyph: 'key', kind: 'njalla', tip: 'njal.la → Settings → API → Add token. You can restrict it to some domains there.' }] },
-  { id: 'cloudflare', name: 'Cloudflare', mark: { glyph: 'server' }, category: 'other', line: 'Cloudflare Dashboard and Zero Trust, in a sandboxed browser', ways: [BROWSER('cloudflare', 'Cloudflare Dashboard')] },
+  { id: 'cloudflare', name: 'Cloudflare', mark: { glyph: 'server' }, category: 'other', line: 'Cloudflare Dashboard and Zero Trust, in a sandboxed browser', ways: [{ ...BROWSER('cloudflare', 'Cloudflare Dashboard'), tip: 'Runs Cloudflare Dashboard in a sandboxed browser on this machine: sign in in its live view, or with a GitHub account you already have here (docs/signin-relay.md).' }] },
 ];
 
 /** The services this manager can add now: ways whose kind it has (and may add), and kinds no service lists. */

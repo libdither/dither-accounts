@@ -193,10 +193,11 @@ const signinRelay = (() => {
   /**
    * Which of the provider's screens a page shows, run in the answering tab (chrome.scripting; it must stand alone).
    * `choose`: its account chooser, and where `who` is in it. `consent`: a screen whose one way on is Continue (or
-   * Allow), and where that button is. Anything else (a password, a code, a check, a chooser without `who`) is `other`:
-   * the person's, in the live view. Points are on the screen: the window's frame added (as the browser interface does).
+   * Allow / Authorize), and where that button is. Anything else (a password, a code, a check, a chooser without `who`)
+   * is `other`: the person's, in the live view. Points are on the screen: the window's frame added (as the browser
+   * interface does).
    */
-  function providerPage(who) {
+  function providerPage(who, provider) {
     if (document.readyState !== 'complete') return { step: 'loading' };
     if (document.hidden) return { step: 'hidden' };
     const shown = (el) => {
@@ -217,6 +218,24 @@ const signinRelay = (() => {
     };
     const words = (el) => String(el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
     if ([...document.querySelectorAll('input[type=password], input[type=tel], input[autocomplete=one-time-code], iframe[src*="recaptcha"]')].some(shown)) return { step: 'other', why: 'asks for something' };
+    if (provider === 'github') {
+      const path = location.pathname;
+      if (/^\/(login\/?$|session\b|sessions\/)/.test(path)) return { step: 'other', why: 'GitHub sign-in or verification' };
+      if (/^\/login\/oauth\/authorize(\/|$)/.test(path)) {
+        const buttons = [...document.querySelectorAll('button, [role=button], input[type=submit]')].filter(shown);
+        const found = [
+          ...new Set([
+            ...document.querySelectorAll('button[name="authorize"][value="1"], #js-oauth-authorize-btn'),
+            ...buttons.filter((b) => /^authorize\b/i.test(words(b))),
+          ]),
+        ].filter((b) => b && shown(b));
+        if (found.some((b) => b.disabled || b.getAttribute('aria-disabled') === 'true')) return { step: 'loading', why: 'Authorize button not enabled yet' };
+        const go = found.filter((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+        if (go.length === 1 || (go.length > 1 && go.every((b) => b === go[0] || b.contains(go[0]) || go[0].contains(b)))) return at(go[0], 'consent');
+        return { step: 'other', why: go.length ? 'more than one Authorize' : 'no Authorize' };
+      }
+      return { step: 'other', why: 'unexpected GitHub page' };
+    }
     const me = String(who || '').trim().toLowerCase();
     const accounts = [...document.querySelectorAll('[data-identifier], [data-email]')].filter(shown);
     if (accounts.length) {
@@ -224,7 +243,7 @@ const signinRelay = (() => {
       return mine ? at(mine, 'choose') : { step: 'other', why: 'not in the chooser' };
     }
     const buttons = [...document.querySelectorAll('button, [role=button], input[type=submit]')].filter(shown);
-    const go = [document.getElementById('submit_approve_access'), ...buttons.filter((b) => /^(continue|allow)$/i.test(words(b)))].filter((b) => b && shown(b));
+    const go = [...new Set([document.getElementById('submit_approve_access'), ...buttons.filter((b) => /^(continue|allow)$/i.test(words(b)))])].filter((b) => b && shown(b) && !b.disabled);
     if (go.length === 1 || (go.length > 1 && go.every((b) => b === go[0] || b.contains(go[0]) || go[0].contains(b)))) return at(go[0], 'consent');
     return { step: 'other', why: go.length ? 'more than one Continue' : 'no Continue' };
   }
@@ -232,11 +251,12 @@ const signinRelay = (() => {
   /**
    * Starting a sign-in on the site (signin.ts SignInAsker.start), run in the site's tab (chrome.scripting; it must
    * stand alone): `provider` is a button or link that signs in with the provider (its words or its label name it, as
-   * "Continue with Google" does), and where it is on the screen; `login` is the site's own "Sign in" or "Log in", the
-   * way to a page that has one; `none` is neither. Google's own drawn button (an iframe of accounts.google.com) is not
-   * one: it signs in in a popup the relay does not carry. Points are on the screen, as providerPage's.
+   * "Continue with Google" or "Continue with GitHub" does), and where it is on the screen; `login` is the site's own
+   * "Sign in" or "Log in", the way to a page that has one; `none` is neither. Google's own drawn button (an iframe of
+   * accounts.google.com) is not one: it signs in in a popup the relay does not carry. Points are on the screen, as
+   * providerPage's.
    */
-  function seekPage(names) {
+  function seekPage(names, provider) {
     if (document.readyState !== 'complete') return { step: 'loading' };
     if (document.hidden) return { step: 'hidden' };
     const shown = (el) => {
@@ -256,7 +276,13 @@ const signinRelay = (() => {
       return { step, x: Math.round(screenX + side + cx), y: Math.round(screenY + above + cy) };
     };
     const label = (el) =>
-      [el.innerText || el.value || '', el.getAttribute('aria-label') || '', el.getAttribute('title') || '', ...[...el.querySelectorAll('img[alt]')].map((i) => i.alt)]
+      [
+        el.innerText || el.value || '',
+        el.getAttribute('aria-label') || '',
+        el.getAttribute('title') || '',
+        ...[...el.querySelectorAll('img[alt]')].map((i) => i.alt),
+        ...[...el.querySelectorAll('svg title')].map((t) => t.textContent || ''),
+      ]
         .join(' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -268,12 +294,15 @@ const signinRelay = (() => {
       const w = label(el);
       return w.length <= 60 && name.test(w);
     });
-    const best = ours.find((el) => signs.test(label(el))) || ours.find((el) => label(el).replace(name, '').trim() === '');
+    const best =
+      ours.find((el) => signs.test(label(el))) ||
+      ours.find((el) => label(el).replace(name, '').trim() === '') ||
+      (provider === 'github' ? all.find((el) => el.tagName === 'A' && /\/login\/oauth\/authorize\b/.test(el.getAttribute('href') || '')) : null);
     if (best) return at(best, 'provider');
     const login = (re) => all.find((el) => re.test(label(el)));
     const way = login(/^(sign ?in|log ?in)$/i) || login(/^(sign ?in|log ?in)\b.{0,12}$/i) || login(/^(sign ?up|get started|join)$/i);
     if (way) return at(way, 'login');
-    if (document.querySelector('iframe[src*="accounts.google.com/gsi"]')) return { step: 'none', why: "only Google's own drawn button" };
+    if ((!provider || provider === 'google') && document.querySelector('iframe[src*="accounts.google.com/gsi"]')) return { step: 'none', why: "only Google's own drawn button" };
     return { step: 'none', why: 'no sign-in button' };
   }
 
@@ -291,7 +320,7 @@ const signinRelay = (() => {
       if (t.status === 'loading') return reply(id, true, { step: 'loading' });
       const names = (Array.isArray(cmd.names) ? cmd.names : []).map((n) => String(n).slice(0, 30)).filter(Boolean);
       if (!names.length) return reply(id, false, 'no provider named');
-      const res = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: seekPage, args: [names] });
+      const res = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: seekPage, args: [names, String(cmd.provider || '')] });
       reply(id, true, (res && res[0] && res[0].result) || { step: 'none', why: 'unreadable' });
     } catch (e) {
       reply(id, true, { step: 'none', why: 'unreadable' });
@@ -305,7 +334,7 @@ const signinRelay = (() => {
       const t = await chrome.tabs.get(tabId);
       if (t.status === 'loading') return reply(id, true, { step: 'loading' });
       if (!t.active) return reply(id, true, { step: 'hidden' });
-      const res = await chrome.scripting.executeScript({ target: { tabId }, func: providerPage, args: [String(cmd.who || '')] });
+      const res = await chrome.scripting.executeScript({ target: { tabId }, func: providerPage, args: [String(cmd.who || ''), String(cmd.provider || '')] });
       reply(id, true, (res && res[0] && res[0].result) || { step: 'other', why: 'unreadable' });
     } catch (e) {
       reply(id, true, { step: 'other', why: 'unreadable' });

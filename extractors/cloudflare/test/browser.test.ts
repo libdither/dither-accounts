@@ -18,11 +18,19 @@ import { pageKind, SIGN_IN_MESSAGE, signedInLayer, state } from '../src/status.t
 
 // ------------------------------------------------------------------ unit tests
 
-test('manifest and extension permissions cover Cloudflare Dashboard, Zero Trust, and GitHub sign-in', () => {
+test('manifest and extension permissions cover Cloudflare Dashboard and Zero Trust, with sign-in relay', () => {
   expect(manifest.kind).toBe('cloudflare');
   expect(manifest.name).toBe('Cloudflare');
   expect(manifest.interfaces).toEqual(['browser']);
   expect(manifest.screen).toBe(true);
+  expect(manifest.signIn).toEqual({
+    sites: [
+      'https://dash.cloudflare.com',
+      'https://one.dash.cloudflare.com',
+      'https://sso.cloudflare.com',
+      'https://api.cloudflare.com',
+    ],
+  });
   expect(manifest.add?.blurb).toContain('Cloudflare');
   expect(manifest.add?.next).toContain('GitHub');
 
@@ -33,7 +41,6 @@ test('manifest and extension permissions cover Cloudflare Dashboard, Zero Trust,
     'https://dash.cloudflare.com/*',
     'https://one.dash.cloudflare.com/*',
     'https://*.cloudflare.com/*',
-    'https://github.com/*',
   ]);
 });
 

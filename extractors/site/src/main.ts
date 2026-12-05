@@ -82,7 +82,7 @@ const host = new BrowserHost({
 const signIns = new SignInAsker({ bridge: host.bridge, ask: (what, input, ms) => link.ask(what, input, ms), screen: () => host.sandbox?.screen ?? null, log, onChange: () => status() });
 
 /** The `browser` interface (docs/browser.md): its own tabs on the site, one call at a time. */
-const browserOps = new BrowserOps({ host, log, busy: () => null });
+const browserOps = new BrowserOps({ host, log, busy: () => (signIns.busy ? 'a sign-in is under way' : null) });
 
 // ------------------------------------------------------------------- status
 let lastSent = '';
@@ -108,7 +108,7 @@ function status(force = false) {
   };
   const ev = { t: 'status', status: s.status, attention: s.attention, liveView: host.liveView, details, layers };
   const j = JSON.stringify(ev);
-  if (host.attached) link.sleep({ busy: pending ? 'a sign-in' : browserOps.inUse(), wakeAt: null });
+  if (host.attached) link.sleep({ busy: signIns.busy ? 'a sign-in' : browserOps.inUse(), wakeAt: null });
   if (j === lastSent && !force) return;
   lastSent = j;
   link.emit(ev);

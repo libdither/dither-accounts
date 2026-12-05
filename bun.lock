@@ -120,6 +120,16 @@
         "@dither-accounts/manager": "workspace:*",
       },
     },
+    "extractors/github-web": {
+      "name": "@dither-accounts/extractor-github-web",
+      "dependencies": {
+        "@dither-accounts/browser": "workspace:*",
+        "@dither-accounts/interfaces": "workspace:*",
+        "@dither-accounts/link": "workspace:*",
+        "@dither-accounts/manager": "workspace:*",
+        "@dither-accounts/statements-common": "workspace:*",
+      },
+    },
     "extractors/gmessages": {
       "name": "@dither-accounts/extractor-gmessages",
       "dependencies": {
@@ -572,6 +582,8 @@
     "@dither-accounts/extractor-fake": ["@dither-accounts/extractor-fake@workspace:extractors/fake"],
 
     "@dither-accounts/extractor-github": ["@dither-accounts/extractor-github@workspace:extractors/github"],
+
+    "@dither-accounts/extractor-github-web": ["@dither-accounts/extractor-github-web@workspace:extractors/github-web"],
 
     "@dither-accounts/extractor-gmessages": ["@dither-accounts/extractor-gmessages@workspace:extractors/gmessages"],
 

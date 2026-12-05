@@ -533,7 +533,9 @@ export class Http {
       if (req.method === 'GET') return json({ signIn: this.signIns?.starts.get(m[1]) ?? null });
       if (req.method === 'POST') {
         const b = await body<{ provider?: string; account?: string }>(req);
-        const r = this.startSignIn(m[1], b.provider ?? 'google', String(b.account ?? ''));
+        const account = String(b.account ?? '');
+        const inferred = !b.provider && account ? this.kinds.get(s.account(account)?.kind ?? '')?.signsIn?.[0] : undefined;
+        const r = this.startSignIn(m[1], b.provider ?? inferred ?? 'google', account);
         return typeof r === 'string' ? bad(r) : json({ signIn: r });
       }
     }

@@ -11,6 +11,8 @@ import { SignInRelays } from '../packages/manager/src/signin.ts';
 
 const link = (q: Record<string, string>, base = 'https://accounts.google.com/o/oauth2/v2/auth') => `${base}?${new URLSearchParams(q)}`;
 const LUMA = { response_type: 'code', client_id: 'luma-web.apps.example.com', redirect_uri: 'https://luma.com/google', state: 'st', scope: 'https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile' };
+const GH_BASE = 'https://github.com/login/oauth/authorize';
+const CF_GH = { client_id: 'cf-client-id', redirect_uri: 'https://dash.cloudflare.com/oauth/github/callback', state: 'st-gh', scope: 'read:user user:email' };
 
 test('a redirect-flow link is read: its provider, where the answer goes, and what it asks for', () => {
   expect(readAuthorize(link(LUMA))).toEqual({ provider: 'google', redirect: 'https://luma.com/google', site: 'https://luma.com', scopes: LUMA.scope.split(' ') });
@@ -18,19 +20,48 @@ test('a redirect-flow link is read: its provider, where the answer goes, and wha
   expect(scopeWords('google', LUMA.scope.split(' '))).toEqual(['your email address', 'your name and picture']);
   expect(onlyIdentity('google', LUMA.scope.split(' '))).toBe(true);
   expect(onlyIdentity('google', ['email', 'https://www.googleapis.com/auth/contacts.readonly'])).toBe(false);
+
+  // GitHub: response_type is optional (defaults to code) and scopes may be space- or comma-separated.
+  expect(readAuthorize(link(CF_GH, GH_BASE))).toEqual({
+    provider: 'github',
+    redirect: 'https://dash.cloudflare.com/oauth/github/callback',
+    site: 'https://dash.cloudflare.com',
+    scopes: ['read:user', 'user:email'],
+  });
+  expect(readAuthorize(link({ ...CF_GH, response_type: 'code', scope: 'read:user,user:email' }, GH_BASE))).toEqual({
+    provider: 'github',
+    redirect: 'https://dash.cloudflare.com/oauth/github/callback',
+    site: 'https://dash.cloudflare.com',
+    scopes: ['read:user', 'user:email'],
+  });
+  expect(scopeWords('github', ['read:user', 'user:email', 'repo', 'read:org'])).toEqual([
+    'your GitHub profile',
+    'your email address',
+    'your repositories',
+    'your organizations (read)',
+  ]);
+  expect(onlyIdentity('github', [])).toBe(true);
+  expect(onlyIdentity('github', ['read:user', 'user:email', 'openid', 'email', 'profile'])).toBe(true);
+  expect(onlyIdentity('github', ['read:user', 'repo'])).toBe(false);
+  expect(onlyIdentity('github', ['user'])).toBe(false);
 });
 
 test('links that are not relayed say why', () => {
   const no = (url: string) => (readAuthorize(url) as { error?: string }).error;
   expect(no('https://accounts.google.com/signin/v2/identifier')).toContain('not a sign-in');
+  expect(no('https://github.com/login')).toContain('not a sign-in');
   expect(no('https://evil.example.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https://luma.com/google')).toContain('not a sign-in');
   expect(no(link({ ...LUMA, response_type: 'token' }))).toContain('code');
+  expect(no(link({ ...CF_GH, response_type: 'token' }, GH_BASE))).toContain('code');
   expect(no(link({ ...LUMA, response_mode: 'form_post' }))).toContain('form_post');
+  expect(no(link({ ...CF_GH, response_mode: 'form_post' }, GH_BASE))).toContain('form_post');
   expect(no(link({ ...LUMA, redirect_uri: 'http://luma.com/google' }))).toContain('https');
   expect(no(link({ ...LUMA, redirect_uri: 'http://127.0.0.1:9/google' }))).toContain('https');
   expect(readAuthorize(link({ ...LUMA, redirect_uri: 'http://127.0.0.1:9/google' }), { allowLoopback: true })).toMatchObject({ site: 'http://127.0.0.1:9' });
   const { redirect_uri: _r, ...none } = LUMA;
   expect(no(link(none))).toContain('redirect_uri');
+  const { redirect_uri: _gr, ...ghNone } = CF_GH;
+  expect(no(link(ghNone, GH_BASE))).toContain('redirect_uri');
 });
 
 test("an answer is the redirect address with a code or the provider's error, and nothing else", () => {
@@ -47,15 +78,19 @@ function registry() {
   const store = new Store(':memory:');
   const kinds = new Map<string, Kind>([
     ['luma', kindOf({ kind: 'luma', name: 'Luma', interfaces: [], entry: '', signIn: { sites: ['https://luma.com'] } }, '')],
+    ['cloudflare', kindOf({ kind: 'cloudflare', name: 'Cloudflare', interfaces: [], entry: '', signIn: { sites: ['https://dash.cloudflare.com', 'https://one.dash.cloudflare.com', 'https://sso.cloudflare.com', 'https://api.cloudflare.com'] } }, '')],
     ['google', kindOf({ kind: 'google', name: 'Google', interfaces: [], entry: '', signsIn: ['google'] }, '')],
+    ['github-web', kindOf({ kind: 'github-web', name: 'GitHub (browser)', interfaces: [], entry: '', signsIn: ['github'] }, '')],
     ['imap', kindOf({ kind: 'imap', name: 'IMAP', interfaces: [], entry: '' }, '')],
     ['site', kindOf({ kind: 'site', name: 'Website', interfaces: [], entry: '', signIn: { siteSetting: 'url' } }, '')],
   ]);
   const add = (id: string, kind: string, config: Record<string, unknown> = {}, seen: unknown = null, enabled = 1) =>
     store.run('INSERT INTO account (id, kind, label, config, token, dir, enabled, created_at, updated_at, seen_as) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', id, kind, `${kind} ${id}`, JSON.stringify(config), `tok-${id}`, join(dir, id), enabled, 0, 0, seen ? JSON.stringify(seen) : null);
   add('acc-luma', 'luma');
+  add('acc-cf', 'cloudflare');
   add('acc-g1', 'google', {}, { email: 'ann@example.com' });
   add('acc-g2', 'google', {}, { email: 'ben@example.com' });
+  add('acc-gh1', 'github-web', {}, { handle: 'octocat' });
   add('acc-off', 'google', {}, null, 0);
   add('acc-mail', 'imap');
   add('acc-site', 'site', { url: 'https://shop.example.org/start?x=1' });
@@ -191,6 +226,54 @@ test('starting a sign-in links the account first, sends signin.start, and refuse
     expect(s).toMatchObject({ provider: 'google', account: 'acc-g2', running: true, ok: null });
     for (let i = 0; i < 200 && r.relays.starts.get('acc-site')?.running; i++) await Bun.sleep(1);
     expect(r.relays.starts.get('acc-site')).toMatchObject({ running: false, ok: false, note: 'no Google sign-in started on the page' });
+  } finally {
+    r.done();
+  }
+});
+
+test('GitHub sign-in relay: Cloudflare sites match, github-web answers, and cross-provider picks are refused', async () => {
+  const r = registry();
+  try {
+    const c = r.relays.choices('acc-cf', { url: link(CF_GH, GH_BASE) });
+    expect(c).toMatchObject({
+      provider: 'github',
+      name: 'GitHub',
+      site: 'https://dash.cloudflare.com',
+      remembered: null,
+      asks: ['your GitHub profile', 'your email address'],
+    });
+    expect(c.choices).toEqual([{ id: 'acc-gh1', label: 'github-web acc-gh1', who: 'octocat', online: true }]);
+
+    // Other Cloudflare origins also match; unrelated sites do not.
+    expect(r.relays.choices('acc-cf', { url: link({ ...CF_GH, redirect_uri: 'https://sso.cloudflare.com/cb' }, GH_BASE) }).site).toBe('https://sso.cloudflare.com');
+    expect(() => r.relays.choices('acc-cf', { url: link({ ...CF_GH, redirect_uri: 'https://evil.example.com/cb' }, GH_BASE) })).toThrow('not for this account');
+
+    // Cross-provider picks are refused.
+    await expect(r.relays.relay('acc-cf', { url: link(CF_GH, GH_BASE), account: 'acc-g1' })).rejects.toThrow('cannot sign in with GitHub');
+    await expect(r.relays.relay('acc-luma', { url: link(LUMA), account: 'acc-gh1' })).rejects.toThrow('cannot sign in with Google');
+
+    // Linked identity-only GitHub relay sends auto: true and who: 'octocat'.
+    r.answerWith({ url: 'https://dash.cloudflare.com/oauth/github/callback?code=gho-123&state=st-gh' });
+    expect(await r.relays.relay('acc-cf', { url: link(CF_GH, GH_BASE), account: 'acc-gh1', remember: true })).toEqual({
+      url: 'https://dash.cloudflare.com/oauth/github/callback?code=gho-123&state=st-gh',
+    });
+    expect(r.sent[0]).toEqual({
+      id: 'acc-gh1',
+      cmd: expect.objectContaining({
+        t: 'signin.authorize',
+        provider: 'github',
+        redirect: 'https://dash.cloudflare.com/oauth/github/callback',
+        site: 'https://dash.cloudflare.com',
+        auto: true,
+        who: 'octocat',
+      }),
+    });
+    expect(JSON.parse(r.store.account('acc-cf')!.config).signInWith).toEqual({ github: 'acc-gh1' });
+
+    // Non-identity scope (repo) disables auto even when linked.
+    const withRepo = link({ ...CF_GH, scope: 'read:user repo' }, GH_BASE);
+    await r.relays.relay('acc-cf', { url: withRepo, account: 'acc-gh1', remember: true });
+    expect(r.sent[1]!.cmd.auto).toBe(false);
   } finally {
     r.done();
   }

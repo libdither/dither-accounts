@@ -139,7 +139,7 @@ export class SignInAsker {
       while (Date.now() < end && !begun()) {
         let s: Seek;
         try {
-          s = await this.o.bridge.request<Seek>({ kind: 'signin.seek', names: [p.name] }, 10_000, { diagnose: false });
+          s = await this.o.bridge.request<Seek>({ kind: 'signin.seek', provider: p.id, names: [p.name] }, 10_000, { diagnose: false });
         } catch (e) {
           s = { step: 'none', why: String((e as Error)?.message ?? e).slice(0, 120) };
         }
@@ -186,6 +186,11 @@ export class SignInAsker {
     let first: number | null = null;
     for (const r of this.relays.values()) first = first === null ? r.since : Math.min(first, r.since);
     return first;
+  }
+
+  /** Whether a sign-in is being started or answered right now (keeps the account awake). */
+  get busy(): boolean {
+    return this.starting || this.relays.size > 0;
   }
 
   /** A frame from the extension: true when it was one of ours. */
@@ -284,16 +289,21 @@ export class SignInAnswerer {
   /** The sign-in being answered: for the account's status (the provider may be asking you in the live view). */
   current: { site: string; since: number; auto: boolean; yours: number | null } | null = null;
 
+  /** Whether a sign-in is being answered right now (keeps the account awake). */
+  get busy(): boolean {
+    return this.current !== null;
+  }
+
   constructor(
     private o: {
       bridge: Bridge;
-      /** The provider this kind answers for: `google`. */
+      /** The provider this kind answers for: `google`, `github`. */
       provider: string;
       /** Tests: the origin standing for the provider. */
       testOrigin?: string | null;
       /** The account's screen, for real input (auto: screen.ts, X or Wayland); null when there is none. */
       screen?: () => ScreenInput | null;
-      /** Who this account is signed in as (its email): the one its chooser picks. */
+      /** Who this account is signed in as (its email or handle): the one its chooser picks. */
       who?: () => string | null;
       log: Log;
       onChange?: () => void;
@@ -312,7 +322,7 @@ export class SignInAnswerer {
     // The manager's word, checked again here: only a site that asks for who you are.
     // Who this account is: as the manager last saw it, else as its own page says now.
     const me = (typeof cmd.who === 'string' && cmd.who.trim() ? cmd.who.trim().slice(0, 200) : null) ?? this.o.who?.() ?? null;
-    const auto = cmd.auto === true && onlyIdentity(r.provider, r.scopes) && !!this.o.screen?.() && !!me;
+    const auto = cmd.auto === true && onlyIdentity(r.provider, r.scopes) && !!this.o.screen?.() && (r.provider === 'github' || !!me);
     const aid = crypto.randomUUID();
     this.current = { site: r.site, since: Date.now(), auto, yours: auto ? null : Date.now() };
     this.o.onChange?.();
@@ -320,7 +330,7 @@ export class SignInAnswerer {
     this.o.log('info', `answering a sign-in to ${r.site}${auto ? ", going through the provider's screens (a linked account)" : ''}`);
     let done = false;
     const asked = this.o.bridge.request<{ url?: unknown }>({ kind: 'signin.authorize', url, redirect: r.redirect, ms, aid }, ms + 5_000, { diagnose: false });
-    const driving = auto && me ? this.drive(aid, me, r.site, () => done) : null;
+    const driving = auto ? this.drive(aid, me ?? '', r.site, () => done) : null;
     try {
       const res = await asked;
       if (typeof res?.url !== 'string' || !isAnswer(res.url, r.redirect)) throw new Error('the browser did not come back to the sign-in address');
@@ -353,7 +363,7 @@ export class SignInAnswerer {
       if (over()) return;
       let l: Look;
       try {
-        l = await this.o.bridge.request<Look>({ kind: 'signin.look', aid, who: me }, 10_000, { diagnose: false });
+        l = await this.o.bridge.request<Look>({ kind: 'signin.look', aid, who: me, provider: this.o.provider }, 10_000, { diagnose: false });
       } catch (e) {
         l = { step: 'other', why: String((e as Error)?.message ?? e).slice(0, 120) };
       }
@@ -393,7 +403,7 @@ export class SignInAnswerer {
       try {
         await this.click(l.x!, l.y!);
         presses++;
-        this.o.log('info', `sign-in to ${site}: pressed ${l.step === 'choose' ? 'this account in the chooser' : 'Continue'}`);
+        this.o.log('info', `sign-in to ${site}: pressed ${l.step === 'choose' ? 'this account in the chooser' : this.o.provider === 'github' ? 'Authorize' : 'Continue'}`);
       } catch (e) {
         this.o.log('warn', `sign-in to ${site}: could not press: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
         this.current.yours ??= Date.now();

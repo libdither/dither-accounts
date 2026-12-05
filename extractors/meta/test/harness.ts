@@ -16,7 +16,35 @@ const PAGE = readFileSync(join(import.meta.dir, '../../../test/fake-messenger-pa
 export const UP = markerName(KEY, 'up');
 export const DOWN = markerName(KEY, 'down');
 
-export function harness(opts: FakeMetaOpts & { host?: string; path?: string }) {
+/**
+ * The page's chat list as far as the hook reaches it: one link per chat, found by the selectors the hook uses
+ * (`a[href*="…"]`, `a[href$="…"]`), whose click takes the window to the chat as the client's own router does.
+ */
+function chatList(loc: { origin: string; pathname: string; href: string }, hrefs: string[]) {
+  const clicks: string[] = [];
+  const links = hrefs.map((href) => ({
+    href,
+    getAttribute: (name: string) => (name === 'href' ? href : null),
+    click() {
+      clicks.push(href);
+      loc.pathname = href;
+      loc.href = loc.origin + href;
+    },
+  }));
+  const tests = (selector: string) =>
+    selector.split(',').map((part) => {
+      const m = /^\s*a\[href([*$])="([^"]*)"\]\s*$/.exec(part);
+      if (!m) return () => false;
+      return (href: string) => (m[1] === '*' ? href.includes(m[2]!) : href.endsWith(m[2]!));
+    });
+  const document = {
+    querySelector: (selector: string) => links.find((a) => tests(selector).some((t) => t(a.href))) ?? null,
+    querySelectorAll: (selector: string) => links.filter((a) => tests(selector).some((t) => t(a.href))),
+  };
+  return { document, clicks };
+}
+
+export function harness(opts: FakeMetaOpts & { host?: string; path?: string; /** The hrefs of the chat list's links; without it the page has no document at all. */ links?: string[] }) {
   const server = new FakeMetaServer(opts);
   const posted: any[] = [];
   // The page's window, as far as the hook's channel goes; content.js's end answers its hello and keeps what it says.
@@ -44,7 +72,8 @@ export function harness(opts: FakeMetaOpts & { host?: string; path?: string }) {
     timers.push(t);
     return t;
   };
-  new Function('window', 'location', 'document', 'setTimeout', 'setInterval', 'clearTimeout', HOOK)(win, loc, undefined, st, si, clearTimeout);
+  const list = opts.links ? chatList(loc, opts.links) : null;
+  new Function('window', 'location', 'document', 'setTimeout', 'setInterval', 'clearTimeout', HOOK)(win, loc, list?.document, st, si, clearTimeout);
   // The page: Meta's inline stub, a module defined before the runtime, then the runtime and the app.
   win.__d_stub = [];
   win.__d = function (...a: unknown[]) {
@@ -79,7 +108,7 @@ export function harness(opts: FakeMetaOpts & { host?: string; path?: string }) {
     app?.stop?.();
     for (const t of timers) clearTimeout(t);
   }
-  return { server, win, posted, cmd, last, all, stop, app };
+  return { server, win, posted, cmd, last, all, stop, app, /** Where the window is. */ path: () => loc.pathname, /** The chat links clicked, in order. */ clicks: list?.clicks ?? [] };
 }
 
 export async function until<T>(f: () => T | undefined | null | false, ms: number, what: string): Promise<T> {

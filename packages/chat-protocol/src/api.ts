@@ -1342,6 +1342,11 @@ export type ClientEvent =
   /** Voice channels whose people or status line changed (call.ts VoiceChannelView). Of the moment. */
   | { t: 'voice'; channels: import('./call.ts').VoiceChannelView[] }
   /**
+   * Conversations whose running apps changed, and accounts whose own client opened, moved or left one (surface.ts,
+   * docs/surfaces.md). Of the moment, like `voice`: a page asks GET /api/surfaces after each bootstrap.
+   */
+  | { t: 'activities'; channels: import('./surface.ts').ActivityChannelView[]; surfaces: (import('./surface.ts').ActivitySurfaceView | { accountId: string; gone: true })[] }
+  /**
    * Plans the calendar found in chats changed (docs/calendar.md): these, or all of them with `replace`. Of the moment,
    * like `typing`: not journaled. A page asks GET /api/plans again whenever its live socket (re)opens and on `resync`.
    */

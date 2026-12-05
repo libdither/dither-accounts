@@ -374,6 +374,8 @@ export type Down =
   | { kind: 'react'; conv: string; message: string; emoji: string; remove?: boolean }
   | { kind: 'markRead'; conv: string; message?: string }
   | { kind: 'media'; conv: string; message: string; index: number }
+  /** reveal (reveal.ts): a conversation of the chat left open in the window. */
+  | { kind: 'reveal'; conv: string }
   | { kind: 'requests' }
   | { kind: 'answer'; conv: string; answer: 'accept' | 'decline' | 'block' }
   | { kind: 'openDirect'; peer: string; handle: string | null }

@@ -35,6 +35,7 @@ import { conversationFact, identityFact, parseMediaRef, peerOf, readOnlyWords, s
 import { Pace } from './pace.ts';
 import type { Down, FeedHookName, FeedReply, FollowsReply, HomeReply, HookName, LikesReply, OutFile, PageState, PersonRef, PostActReply, PostReply, ProfileReply, PublishReply, ReactorsReply, SelfTest, Up, TranslateReply, UnpublishReply, UserReply, VoteReply } from './raw.ts';
 import { FEED_HOOK_NAMES } from './raw.ts';
+import { type RevealReply, revealPlan, revealResult } from './reveal.ts';
 import { capabilitiesOf, compute, CORE, type Facts, type FeedFacts, HOOK_GRACE_MS } from './status.ts';
 import * as V from './validate.ts';
 
@@ -391,6 +392,14 @@ async function onCommand(cmd: P.AdapterCommand): Promise<unknown> {
       if (!ref) throw new Error('not an X media reference');
       if (!bridge.connected) throw new Error('the sandbox browser is not attached yet');
       return run('media', () => readPace.run(() => bridge.request<{ mime: string; base64: string }>({ kind: 'media', ...ref }, 120_000)));
+    }
+    case 'reveal': {
+      // On the owner's click. Paced as reading is: it opens a conversation in the page.
+      need('inbox', 'show it in X');
+      const plan = revealPlan(cmd, { selfTest, known: (conv) => st.convs.has(conv) || requests.has(conv) });
+      if ('ask' in plan) return { confirm: plan.ask } satisfies P.RevealResult;
+      const r = await run('reveal', () => readPace.run(() => bridge.request<RevealReply>(plan.hook, 90_000)));
+      return revealResult(plan, r);
     }
     case 'profile':
       return profile(cmd.who);

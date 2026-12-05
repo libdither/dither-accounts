@@ -721,10 +721,94 @@ and the privacy rule: [manager.md](manager.md), "Schema drift".
 - **This repo's tests:** `test/chat-import.test.ts` covers the import, the process check, forgetting an account, and the interface's types. `test/chat-add.test.ts` adds chat accounts the page's way and reads them as the hub does: a fake chat account (and the hub's `createGroup` through the manager to it), Signal on a fake signal-cli (QR, new code, linked) and WhatsApp on a fake bridge (QR, pairing code).
 - **End to end:** dither-chat's `scripts/verify-accounts-matrix.ts` moves a testbed Matrix account from a hub into a manager and back. `scripts/verify-chat-add.ts` here adds Matrix (testbed), Signal and WhatsApp (fakes) on the page in headless Chromium and checks a throwaway hub sees and uses them.
 
+## Shown in the client, and apps inside it
+
+dither-chat's docs/surfaces.md has the hub's and the page's side; here, what an extractor does with the account's own
+client (protocol `surface.ts`).
+
+- **`reveal`** (capability `reveal`): show a conversation, or one message in it, in the account's own client, so the
+  owner can look at it in the account's live view and check what the hub holds against what the network's own app
+  shows. Only on the owner's click. An extractor that cannot do it without the client doing more (a network whose
+  client tells the others you have seen their messages as soon as the chat is open) does nothing the first time and
+  answers `{ confirm: "<what it does besides>" }`; sent again with `confirm: true`, it shows it.
+- **`activities`** (capability `activities`): the `activities` event says which apps run in a conversation, the
+  `activity` command joins or leaves one in the client, and the `activitySurface` event says which app the client has
+  open and where on its screen it is drawn. The app's own code only ever runs in the account's sandbox: dither-chat
+  shows that rectangle of the live view and sends clicks and keys back.
+
+On Discord (hook.js "shown in the client", "apps inside the client"; src/surface.ts):
+
+- **Reveal** is the client's own navigation (`transitionTo`) to `/channels/<server or @me>/<channel>[/<message>]`,
+  with the channel's acks held as for reading like a person, so opening it marks nothing read. It counts as the live
+  view being in use: a browse that would move the window waits. Two things it asks first (`confirm`, and nothing is
+  opened until the owner agrees): a client build whose acks cannot be held, where opening the channel would mark it
+  read (agreed, the reply's `note` says so again), and a voice or stage channel the account is not in, which the client
+  may connect to when it opens it (not checked on a live account: reading like a person never opens one for the same
+  reason). While a call is on in another channel it is refused ("a call is on in this client"): the call's view is
+  what asks the voice server for people's video, and the window shows one channel.
+- **What runs where** is read from the client's `EmbeddedActivitiesStore` whenever the gateway changes it
+  (`EMBEDDED_ACTIVITY_UPDATE_V2`, a server arriving or leaving): each changed channel with all of its apps, names and
+  icons from `ApplicationStore`, who is in each. Nothing is requested for it. After the extractor (re)connects, the
+  hook's `activitySync` says every channel again as `whole`, so an app that ended while nobody listened is dropped.
+- **Joining** is the client's own launch function called as a join (`isStart: false`), found by its code
+  (`EMBEDDED_ACTIVITY_LAUNCH_START` and `isStart`); leaving is its close (`EMBEDDED_ACTIVITY_CLOSE`). The channel is
+  opened in the window first, so the client draws the app in its panel and not as the small floating one, with its
+  acks held as for reveal: being in an app marks nothing read. Where a call can be (a voice or stage channel, a direct
+  message, a group) the client's join would connect to the call by itself: the hook refuses unless the client is
+  already in that call ("join the call there first"), because a call is the owner's to join from their device. That
+  the client does so in direct messages and groups is assumed, not checked on a live account. While a call is on in
+  another channel a join is refused as reveal is. An app is never started from here: the owner starts one in the live
+  view.
+- **Where it is drawn** is the largest frame served from the activity host (`GLOBAL_ENV.ACTIVITY_APPLICATION_HOST`),
+  clipped to the window, in screen pixels: the page's rectangle moved by the window's place and the browser's own bars,
+  times the device pixel ratio, with the screen's size beside it. Said when it changes, looked at twice a second while
+  the client is in an app, and null once it is in none. An app joined by hand in the live view is said the same way.
+- **Covered** (`covered: true` beside the rectangle): the client has something of its own over the app, seen as the
+  element at the middle of the frame being neither the frame nor around or inside it. Discord asks "<app> wants to
+  access your Discord account" the first time an account opens an app, in a dialog of its own that is larger than the
+  app's panel, so dither-chat shows the whole screen until it is answered. Allowing an app is the owner's to press.
+
+On X (hook.js "shown in the client"; src/reveal.ts; [x.md](x.md), "Shown in the client"):
+
+- **A DM conversation** (a group and a request's conversation too) is opened in the chat the way reading opens one,
+  quietly: the read marks X's UI makes for what is on screen are held, so nothing is marked read, nobody is told, and
+  no question is asked. It is left open, with no close set for it, until the extractor has to open another
+  conversation (the UI holds one: reading a message that arrives in another conversation is enough, so on a busy
+  account that can be seconds), the hook opens the Requests page by its address, or the owner closes it in the live
+  view or goes elsewhere; from then on it is the owner's again, and so are its reads. Drawn anew by X's UI at the same
+  address, it is still the one shown and still held. `markRead` on the shown conversation still sends its one read.
+  While the hook that holds read marks has not been found (it is looked for once a conversation has been open), the
+  first `reveal` does nothing and answers `{ confirm: "X may mark this chat read, and tell them you have seen their
+  messages, once it is open in its app." }`.
+- **A message** in a DM: X's client is not taken to one message from here. The conversation is shown and the reply's
+  `note` says so.
+- **Only the chat.** The Notifications conversation and the logged posts are pages outside the chat: showing one
+  would take the client off its Chat page, where nothing is read meanwhile, and would mark the notifications seen or
+  count a view of the post. They are refused ("only a chat is shown in X from here: open a post by its link"), as is
+  a conversation X has not shown this account.
+
+On Messenger and Instagram (extractors/meta hook.js "shown in the client"; src/reveal.ts):
+
+- **It always asks first.** Opening a chat in either client marks it read and tells the others you have seen their
+  messages (on Messenger opening the chat is the hook's own way to mark it read; Instagram's thread view commits its
+  mark-read mutation), and nothing in the hook holds that back. The first `reveal` asks the page nothing and answers
+  `{ confirm: "Messenger marks the chat read, and tells them you have seen their messages, once it is open in its
+  app, and goes on doing so for each new message while it stays open there." }` (on Instagram, "Instagram marks the
+  chat read, …"). Sent again with `confirm: true`, the chat is opened. It is left open, so the one yes covers what
+  arrives in it until another chat replaces it: the question says so.
+- **Opening** is one click on the chat's own link in the page's chat list (`/t/<id>/`, `/e2ee/t/<id>/` for an
+  encrypted chat, on Instagram `/direct/t/<id>/` by either of the thread's two ids), as sending through Messenger's
+  composer opens one. The chat is left open; the next chat the hook has to open replaces it. A chat that is not in the
+  page's list is refused ("open it once in the live view"), as is one the page does not hold.
+- **A message:** neither client is taken to one message from here. The chat is shown and the reply's `note` says so.
+- **The capability** rests on the hook point `ls.reveal` or `slide.reveal`: the page has chat links to click. Where it
+  has none (a page that is not showing its chat list), `reveal` is left out of `hello` and the command says why.
+
 ## Keeping the protocol in step
 
 `packages/chat-protocol` is a copy of dither-chat's `packages/protocol`, made at dither-chat 3598604. Until dither-chat
-reads it from here, a change to the adapter wire goes into both:
+reads it from here, a change to the adapter wire goes into both, by hand: each side has since gained things the other
+lacks, so copying the whole folder over would take some away.
 
 ```sh
 diff -r <your dither-chat checkout>/packages/protocol/src packages/chat-protocol/src

@@ -160,6 +160,23 @@ it(
 );
 
 it(
+  'a chat shown in the client: asked first and nothing done before the yes, then its link clicked and the chat open',
+  async () => {
+    await until(() => evs().filter((e) => e.t === 'hello').at(-1)?.capabilities.includes('reveal'), 15_000, 'the reveal capability');
+    expect(statusOf()?.details?.['hook.ls.reveal']).not.toBe('missing');
+    const asked = fake.fake.calls.length;
+    expect(await call('reveal', { conversation: MS.group })).toEqual({ confirm: 'Messenger marks the chat read, and tells them you have seen their messages, once it is open in its app, and goes on doing so for each new message while it stays open there.' });
+    expect(fake.fake.calls.length).toBe(asked);
+    // The hook answers once the page is on that chat: its link in the chat list was there and took the click.
+    expect(await call('reveal', { conversation: MS.group, confirm: true })).toEqual({});
+    expect(await call('reveal', { conversation: MS.group, message: 'mid.$g1', confirm: true })).toEqual({ note: 'The chat is shown; Messenger cannot be taken to one message in it.' });
+    await expect(call('reveal', { conversation: '99999999999', confirm: true })).rejects.toThrow(/unknown chat/);
+    await expect(call('reveal', { conversation: 'not-a-chat', confirm: true })).rejects.toThrow(/not the id of a chat on Messenger/);
+  },
+  60_000,
+);
+
+it(
   'what the client does by hand it learns, then does the same way: react, edit, unsend, mark read',
   async () => {
     fake.fake.userAction({ type: 'react', thread: MS.direct, message: 'mid.$a1', emoji: '😮' });

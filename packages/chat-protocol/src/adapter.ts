@@ -38,6 +38,7 @@ import type { SelfCapability, SelfCommand, SelfEvent } from './self.ts';
 import type { VoiceFact } from './rich.ts';
 import type { MediaCapability, MediaCommand, MediaEvent, VoiceOut } from './media.ts';
 import type { ForumFact, ThreadFact, ThreadsCapability, ThreadsCommand } from './threads.ts';
+import type { SurfaceCapability, SurfaceCommand, SurfaceEvent } from './surface.ts';
 import type { SendCapability, SendCommand, SendEvent } from './sending.ts';
 
 /** How far a message got with someone: their device has it, they read it, they played it (a voice note, a video). */
@@ -202,7 +203,9 @@ export type Capability =
   /** The account's own self and block, ignore, notes (self.ts, docs/account-self.md). */
   | SelfCapability
   /** Following threads, starting threads and posts, archiving, publishing, running a group (threads.ts). */
-  | ThreadsCapability;
+  | ThreadsCapability
+  /** A conversation shown in the account's own client, and the apps a network runs inside it (surface.ts). */
+  | SurfaceCapability;
 
 // ---------------------------------------------------------------- facts
 
@@ -640,7 +643,9 @@ export type AdapterEvent =
   /** story, storyGone (media.ts). */
   | MediaEvent
   /** Notices, own presence and settings, whom it ignores (self.ts). */
-  | SelfEvent;
+  | SelfEvent
+  /** activities, activitySurface (surface.ts). */
+  | SurfaceEvent;
 
 // ---------------------------------------------------------------- hub -> adapter
 
@@ -1040,6 +1045,8 @@ export type AdapterCommand =
   /** Block, ignore, notes, own presence, sessions (self.ts). */
   | SelfCommand
   /** followThread, threadNotify, threadState, createThread, createPost, crosspost, removeMember, setOwner, setPicture (threads.ts). */
-  | ThreadsCommand;
+  | ThreadsCommand
+  /** reveal, activity (surface.ts). */
+  | SurfaceCommand;
 
 export type AdapterCommandType = AdapterCommand['t'];

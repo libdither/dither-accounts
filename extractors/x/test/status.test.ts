@@ -118,7 +118,7 @@ test('past the conversation: each capability only where its hook was found', () 
 test('the feed: its own layer and details, never the account status; profile only with its hooks', () => {
   const feedHooks = (missing: string[] = [], pending: string[] = []) => {
     const t = selfTest();
-    t.feed = { webpack: { ok: true, via: 'chunk' }, store: { ok: true, via: 'provider' }, endpoints: { ok: true, via: 'thunk.api' }, notifications: { ok: true, via: 'loader' }, profiles: { ok: true, via: 'module' }, posts: { ok: true, via: 'module' }, actions: { ok: true, via: 'module' }, reactors: { ok: false, via: 'pending' }, home: { ok: false, via: 'pending' }, upload: { ok: false, via: 'pending' }, people: { ok: true, via: 'module' }, cards: { ok: true, via: 'module' } };
+    t.feed = { webpack: { ok: true, via: 'chunk' }, store: { ok: true, via: 'provider' }, endpoints: { ok: true, via: 'thunk.api' }, notifications: { ok: true, via: 'loader' }, profiles: { ok: true, via: 'module' }, posts: { ok: true, via: 'module' }, actions: { ok: true, via: 'module' }, reactors: { ok: false, via: 'pending' }, home: { ok: false, via: 'pending' }, upload: { ok: false, via: 'pending' }, people: { ok: true, via: 'module' }, cards: { ok: true, via: 'module' }, follows: { ok: false, via: 'pending' } };
     for (const n of missing) t.feed![n as 'store'] = { ok: false, via: null };
     for (const n of pending) t.feed![n as 'store'] = { ok: false, via: 'pending' };
     return t;
@@ -173,4 +173,10 @@ test('the feed: its own layer and details, never the account status; profile onl
   expect(compute(facts({ selfTest: loaded, feed: fd })).capabilities).toEqual(expect.arrayContaining(['home', 'postMedia']));
   const failed = compute(facts({ selfTest: feedHooks(), feed: { ...fd, lastFetch: NOW - 60_000, lastError: 'timed out' } }));
   expect(failed.layers.at(-1)).toEqual({ name: 'feed', state: 'failed', note: 'last read failed: timed out' });
+  // Follow lists: pending until loaded, and `relationships` is advertised only once a complete syncFollowing has run.
+  expect(waiting.details['hook.follows']).toBe('pending');
+  expect(waiting.capabilities).not.toContain('relationships');
+  const synced = compute(facts({ selfTest: feedHooks(), feed: { ...fd, hasFollowingList: true, following: 42, mutuals: 17 } }));
+  expect(synced.capabilities).toContain('relationships');
+  expect(synced.details).toMatchObject({ 'feed.following': 42, 'feed.mutuals': 17 });
 });

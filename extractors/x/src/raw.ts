@@ -277,19 +277,25 @@ export interface OutFile {
  * `fetchLikedBy` and `fetchRetweetedBy` (its lazy chunk loaded as a post's likes load it; pending until then). home:
  * the one with `fetchHome` and `fetchHomeLatest` (For you, Following; its lazy chunk loaded as opening Home loads it;
  * pending until the first read). upload: the composer's media uploader (INIT, APPEND, FINALIZE; its lazy chunk loaded
- * as the reply composer loads it; pending until the first post with media).
+ * as the reply composer loads it; pending until the first post with media). follows: the follow-list endpoints
+ * (`FollowersYouKnow`, `Following`, `Followers`; lazy chunk loaded on the first profile or follow sync; pending until then).
  */
-export const FEED_HOOK_NAMES = ['webpack', 'store', 'endpoints', 'notifications', 'profiles', 'posts', 'actions', 'reactors', 'home', 'upload', 'people', 'cards'] as const;
+export const FEED_HOOK_NAMES = ['webpack', 'store', 'endpoints', 'notifications', 'profiles', 'posts', 'actions', 'reactors', 'home', 'upload', 'people', 'cards', 'follows'] as const;
 export type FeedHookName = (typeof FEED_HOOK_NAMES)[number];
 
 /** A feed read's answer: the notifications timeline as X's GraphQL gives it, whitelisted (unknown until feed.ts checks it). */
 export interface FeedReply {
   timeline: unknown;
 }
-/** A profile read's answer: the user lookup's result and the Posts tab's timeline, whitelisted. */
+/** A profile read's answer: the user lookup's result, the Posts tab's timeline, and (for others) FollowersYouKnow, whitelisted. */
 export interface ProfileReply {
   user: unknown;
   tweets: unknown;
+  mutuals?: unknown;
+}
+/** One page of Following, Followers or FollowersYouKnow, whitelisted. */
+export interface FollowsReply {
+  timeline: unknown;
 }
 /** A post read's answer: the post page's (TweetDetail) conversation timeline, whitelisted. */
 export interface PostReply {
@@ -343,7 +349,8 @@ export type ReplyControl = 'my_network' | 'by_invitation' | 'verified';
 
 export type Down =
   | { kind: 'feed'; count: number; cursor?: string }
-  | { kind: 'profile'; user: string }
+  | { kind: 'profile'; user: string; self?: boolean }
+  | { kind: 'follows'; user: string; which: 'following' | 'followers' | 'mutuals'; count: number; cursor?: string }
   | { kind: 'post'; post: string; cursor?: string }
   | { kind: 'postAct'; post: string; act: 'like' | 'unlike' | 'repost' | 'unrepost' | 'bookmark' | 'unbookmark' }
   | { kind: 'publish'; text: string; replyTo?: string; quote?: string; replies?: ReplyControl; files?: OutFile[]; poll?: { options: string[]; minutes: number } }

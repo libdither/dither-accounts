@@ -2630,14 +2630,15 @@
   //
   // What comes back is forwarded as a whitelisted copy (FEED_KEYS: the fields feed.ts reads), the rest dropped.
   const CHUNKS = 'webpackChunk_twitter_responsive_web';
-  const FEED_HOOKS = ['webpack', 'store', 'endpoints', 'notifications', 'profiles', 'posts', 'actions', 'reactors', 'home', 'upload', 'people', 'cards'];
+  const FEED_HOOKS = ['webpack', 'store', 'endpoints', 'notifications', 'profiles', 'posts', 'actions', 'reactors', 'home', 'upload', 'people', 'cards', 'follows'];
   for (const n of FEED_HOOKS) hooks[n] = { ok: false, via: null };
   // Found at the first read (its chunk loads then), not before.
   hooks.notifications.via = 'pending';
   hooks.reactors.via = 'pending';
   hooks.home.via = 'pending';
   hooks.upload.via = 'pending';
-  const feed = { req: null, store: null, api: null, apiVia: null, notif: null, users: null, tweets: null, detail: null, actions: null, reactors: null, home: null, upload: null, people: null, lastRelation: null, cards: null, lastVote: null, lastNotifications: null, lastUser: null, lastTweets: null, lastDetail: null, lastAct: null, lastCreated: null, lastReactors: null, lastHome: null, lastLikes: null, lastDeleted: null, lastUpload: null, loaderChunk: null, notifChunks: null, reactorsChunk: null, reactorsChunks: null, homeChunk: null, homeChunks: null, uploadChunk: null, uploadLoaders: null, uploadChunks: null, uploadTried: null, uploadWords: null, media: null, mediaItems: null, lastMediaAdd: null, lastMediaUpload: null, uploadKey: null, uploadKeys: null };
+  hooks.follows.via = 'pending';
+  const feed = { req: null, store: null, api: null, apiVia: null, notif: null, users: null, tweets: null, detail: null, actions: null, reactors: null, home: null, upload: null, people: null, follows: null, followsOps: {}, lastRelation: null, cards: null, lastVote: null, lastNotifications: null, lastUser: null, lastTweets: null, lastDetail: null, lastAct: null, lastCreated: null, lastReactors: null, lastHome: null, lastLikes: null, lastDeleted: null, lastUpload: null, lastFollows: null, loaderChunk: null, notifChunks: null, reactorsChunk: null, reactorsChunks: null, homeChunk: null, homeChunks: null, followsChunk: null, followsChunks: null, uploadChunk: null, uploadLoaders: null, uploadChunks: null, uploadTried: null, uploadWords: null, media: null, mediaItems: null, lastMediaAdd: null, lastMediaUpload: null, uploadKey: null, uploadKeys: null };
   const srcOf = (f) => {
     try {
       return cloak.textOf(f) || '';
@@ -2715,7 +2716,7 @@
   }
 
   // Module sources are read once each (a set of the ids looked at), for the words below.
-  const MARKS = { users: 'fetchOneUser:(', tweets: 'fetchUserTweets:(', detail: 'fetchTweetDetail:(', actions: 'sendTweet:function(', reactors: 'fetchLikedBy:(', notifications: 'fetchNotifications:(', home: 'fetchHomeLatest(', people: '"friendships/create"', cards: 'customActions:{vote:', upload: 'imageCategory', media: 'Media has no uploader', mediaKinds: 'TweetImage:"tweet_image"' };
+  const MARKS = { users: 'fetchOneUser:(', tweets: 'fetchUserTweets:(', detail: 'fetchTweetDetail:(', actions: 'sendTweet:function(', reactors: 'fetchLikedBy:(', notifications: 'fetchNotifications:(', home: 'fetchHomeLatest(', people: '"friendships/create"', cards: 'customActions:{vote:', upload: 'imageCategory', media: 'Media has no uploader', mediaKinds: 'TweetImage:"tweet_image"', follows: 'fetchFollowersYouKnow', followsAlt: 'fetchFollowing', followingOp: 'operationName:"Following"', followersOp: 'operationName:"Followers"', mutualsOp: 'operationName:"FollowersYouKnow"' };
   const marked = {};
   const looked = new Set();
   const loaders = [];
@@ -2843,7 +2844,7 @@
   let probedAt = 0;
   /** Looks for what the feed needs (not the notifications, found at the first read), at most once a minute until found. */
   function feedProbe() {
-    if (feed.req && feed.api && feed.users && feed.tweets && feed.detail && feed.actions && feed.reactors && feed.home && feed.upload && feed.people && feed.cards) return;
+    if (feed.req && feed.api && feed.users && feed.tweets && feed.detail && feed.actions && feed.reactors && feed.home && feed.upload && feed.people && feed.cards && (feed.follows || (feed.followsOps.mutuals && feed.followsOps.following))) return;
     if (Date.now() - probedAt < 60_000) return;
     probedAt = Date.now();
     wpRequire();
@@ -2866,8 +2867,9 @@
     mark('cards', !!cardsSlice(), 'module');
     // Loaded already (someone opened a post's likes): there. Else pending until the first `reactors` loads it.
     if (!feed.reactors && (feed.reactors = exportIn(marked.reactors, MARKS.reactors))) mark('reactors', true, 'module');
-    // The same for Home (often loaded with the wide layout) and the composer's uploader.
+    // The same for Home (often loaded with the wide layout), follow lists, and the composer's uploader.
     if (!feed.home && (feed.home = homeIn())) mark('home', true, 'module');
+    if (!feed.follows && !feed.followsOps.mutuals && !feed.followsOps.following && followsIn()) mark('follows', true, 'module');
     if (!feed.upload && !feed.media && uploaderIn()) mark('upload', true, 'module');
     // The tab was opened already: its module is there.
     if (!feed.notif && notifIn(marked.notifications)) mark('notifications', true, 'module');
@@ -2960,7 +2962,7 @@
     feed.lastNotifications = res;
     return { timeline: copyFeed(res, 'notifications') };
   }
-  /** Someone's profile and Posts tab, as opening their profile asks for them. */
+  /** Someone's profile and Posts tab, as opening their profile asks for them (plus FollowersYouKnow for others). */
   async function profileRead(cmd) {
     const api = feedApi();
     if (!feed.users || !feed.tweets) throw new Error("X changed: the profile endpoints were not found");
@@ -2970,7 +2972,17 @@
     const [u, t] = await Promise.all([users.fetchOneUser({ user_id: cmd.user }), sleep(human(80, 300)).then(() => tweets.fetchUserTweets({ count: 20, cursor: undefined, userId: cmd.user }))]);
     feed.lastUser = u;
     feed.lastTweets = t;
-    return { user: copyFeed(u, 'user'), tweets: copyFeed(t, 'tweets') };
+    let mutuals = null;
+    if (!cmd.self) {
+      try {
+        await sleep(human(150, 400));
+        mutuals = await callFollows('mutuals', { userId: String(cmd.user), count: 20 });
+        feed.lastFollows = mutuals;
+      } catch (e) {
+        log('debug', 'profile mutuals skipped: ' + xError(e).message);
+      }
+    }
+    return { user: copyFeed(u, 'user'), tweets: copyFeed(t, 'tweets'), ...(mutuals ? { mutuals: copyFeed(mutuals, 'follows') } : {}) };
   }
   /** One person as their profile's head asks for them, by id or by handle: nothing else is read, nobody is told. */
   async function userRead(cmd) {
@@ -3447,6 +3459,120 @@
     return { timeline: copyFeed(res, 'home', DETAIL_MAX_NODES) };
   }
 
+  // ------------------------------------------------------- follow lists (Following, Followers, FollowersYouKnow)
+  const FOLLOW_METHODS = { mutuals: 'fetchFollowersYouKnow', following: 'fetchFollowing', followers: 'fetchFollowers' };
+  const FOLLOW_OPS = { mutuals: ['mutualsOp', 'FollowersYouKnow'], following: ['followingOp', 'Following'], followers: ['followersOp', 'Followers'] };
+  /** Find a follow-list endpoint factory or GraphQL query descriptors among already-loaded webpack modules. */
+  function followsIn() {
+    if (!feed.follows) {
+      feed.follows = exportIn(marked.follows, MARKS.follows) || exportIn(marked.followsAlt, MARKS.followsAlt, 'fetchFollowers');
+    }
+    for (const [which, [markKey, opName]] of Object.entries(FOLLOW_OPS)) {
+      if (feed.followsOps[which]) continue;
+      for (const id of marked[markKey] || []) {
+        try {
+          const ex = feed.req(id);
+          if (ex && typeof ex === 'object' && get(ex, 'operationName') === opName && typeof get(ex, 'queryId') === 'string') {
+            feed.followsOps[which] = ex;
+            break;
+          }
+        } catch (e) {}
+      }
+    }
+    return !!(feed.follows || feed.followsOps.mutuals || feed.followsOps.following || feed.followsOps.followers);
+  }
+  function hasFollow(which) {
+    if (feed.follows && feed.api) {
+      try {
+        if (fn(get(feed.api.withEndpoint(feed.follows), FOLLOW_METHODS[which]))) return true;
+      } catch (e) {}
+    }
+    return !!feed.followsOps[which];
+  }
+  /** Load the follow-lists route chunk (bundle.Network / ConnectTab / UserFollow) when not already loaded. */
+  async function followsFactory(which) {
+    const req = feed.req;
+    if (!req) throw new Error('X changed: webpack was not found, so follow lists cannot be read');
+    readModules();
+    followsIn();
+    if (hasFollow(which)) {
+      if (!hooks.follows.ok) mark('follows', true, 'module');
+      return true;
+    }
+    const name = (cid) => {
+      try {
+        return String(req.u(cid));
+      } catch (e) {
+        return '';
+      }
+    };
+    const ROUTES = [/^bundle\.Network\./, /(^|~)bundle\.Network[.~]/, /(^|~)bundle\.ConnectTab[.~]/, /(^|~)bundle\.UserFollow[.~]/, /(^|~)bundle\.Profile[.~]/];
+    const tried = new Set();
+    for (const re of ROUTES) {
+      for (const l of loaders) {
+        if (tried.size >= 6) break;
+        const hit = l.chunks.find((c) => re.test(name(c)));
+        if (hit === undefined || tried.has(l)) continue;
+        tried.add(l);
+        try {
+          await Promise.all(l.chunks.map((c) => req.e(c)));
+          req(l.module);
+        } catch (e) {
+          log('warn', 'the follow-lists chunk would not load');
+          continue;
+        }
+        readModules();
+        followsIn();
+        if (hasFollow(which)) {
+          feed.followsChunk = name(hit).replace(/\.\w+\.js$/, '');
+          mark('follows', true, 'loader');
+          return true;
+        }
+      }
+    }
+    if (!hooks.follows.ok) mark('follows', false, null);
+    feed.followsChunks = [...new Set(loaders.flatMap((l) => l.chunks.map(name)).filter((n) => /Network|Follow|Connect|Profile/i.test(n)))].slice(0, 20);
+    throw new Error(`X changed: the ${FOLLOW_OPS[which][1]} endpoint was not found`);
+  }
+  /** Call FollowersYouKnow, Following or Followers through x.com's own factory or GraphQL descriptor module. */
+  async function callFollows(which, { userId, count, cursor }) {
+    const api = feedApi();
+    await followsFactory(which);
+    let res = null;
+    const method = FOLLOW_METHODS[which];
+    if (feed.follows) {
+      const e = api.withEndpoint(feed.follows);
+      if (fn(get(e, method))) {
+        try {
+          res = await e[method]({ userId, count, cursor, includePromotedContent: false });
+        } catch (err) {
+          throw new Error(xError(err).message);
+        }
+      }
+    }
+    if (res === null) {
+      const op = feed.followsOps[which];
+      const http = fn(get(api, 'getHttpClient')) ? api.getHttpClient() : null;
+      if (!op || !http || !fn(get(http, 'graphQL'))) throw new Error(`X changed: the ${FOLLOW_OPS[which][1]} endpoint was not found`);
+      try {
+        res = await http.graphQL(op, { userId, count, cursor, includePromotedContent: false });
+      } catch (err) {
+        throw new Error(xError(err).message);
+      }
+    }
+    return get(get(get(get(res, 'user'), 'result'), 'timeline'), 'timeline') || get(res, 'timeline') || res;
+  }
+  /** One page of Following, Followers or FollowersYouKnow (`which`), as X's Network tabs ask for it. */
+  async function followsRead(cmd) {
+    if (!/^\d{1,25}$/.test(String(cmd.user))) throw new Error('not a user id');
+    if (cmd.which !== 'following' && cmd.which !== 'followers' && cmd.which !== 'mutuals') throw new Error('not a follow list');
+    if (cmd.cursor !== undefined && (typeof cmd.cursor !== 'string' || !cmd.cursor || cmd.cursor.length > 2000)) throw new Error('not a cursor');
+    const count = Math.min(Math.max(Math.floor(Number(cmd.count)) || 20, 1), 100);
+    const res = await callFollows(cmd.which, { userId: String(cmd.user), count, cursor: cmd.cursor || undefined });
+    feed.lastFollows = res;
+    return { timeline: copyFeed(res, 'follows') };
+  }
+
   // ------------------------------------------------------- deleting a post
   // X's "No status found with that ID.": the post is gone already, which is what deleting it asks for.
   const GONE = 144;
@@ -3777,7 +3903,7 @@
       }
       if (Array.isArray(x)) {
         const xs = x.slice(0, 500);
-        if (kind === 'detail' || kind === 'home' || kind === 'likes') xs.sort((a, b) => isCursorEntry(b) - isCursorEntry(a));
+        if (kind === 'detail' || kind === 'home' || kind === 'likes' || kind === 'follows') xs.sort((a, b) => isCursorEntry(b) - isCursorEntry(a));
         return xs.map((y) => walk(y, depth + 1));
       }
       const out = {};
@@ -3863,13 +3989,14 @@
       actions: feed.actions ? { keys: (() => { try { return Object.keys(feed.api.withEndpoint(feed.actions)).slice(0, 80).sort(); } catch (e) { return null; } })() } : { marked: (marked.actions || []).length },
       // Home: the factory's method names (fetchHome, fetchHomeLatest) and the chunk loaded, or the loaders' home chunks.
       home: feed.home ? { keys: (() => { try { return Object.keys(feed.api.withEndpoint(feed.home)).slice(0, 40).sort(); } catch (e) { return null; } })(), chunk: feed.homeChunk } : { chunks: feed.homeChunks || null, marked: (marked.home || []).length },
+      follows: feed.follows || Object.keys(feed.followsOps).length ? { keys: feed.follows ? (() => { try { return Object.keys(feed.api.withEndpoint(feed.follows)).slice(0, 40).sort(); } catch (e) { return null; } })() : null, ops: Object.keys(feed.followsOps).sort(), chunk: feed.followsChunk } : { chunks: feed.followsChunks || null, marked: (marked.follows || []).length },
       // The uploader: the module's export names, the one used and how many arguments it takes, the chunk loaded; else
       // the lazy components' names seen and how many modules had the upload words.
       upload: feed.upload ? { keys: feed.uploadKeys, key: feed.uploadKey, arity: feed.upload.length, chunk: feed.uploadChunk } : feed.media ? { via: 'store', keys: feed.uploadKeys, drop: !!feed.media.drop, where: typeTag(feed.media.where), chunk: feed.uploadChunk, add: feed.lastMediaAdd, up: feed.lastMediaUpload } : { loaders: feed.uploadLoaders || null, chunks: feed.uploadChunks || null, tried: feed.uploadTried || null, words: feed.uploadWords || null, named: loaders.filter((l) => l.name).length, marked: (marked.upload || []).length },
       kinds: { home: kindCounts(feed.lastHome), detail: kindCounts(feed.lastDetail), tweets: kindCounts(feed.lastTweets), likes: kindCounts(feed.lastLikes), notifications: kindCounts(feed.lastNotifications) },
       people: feed.people ? { keys: (() => { try { return Object.keys(feed.api.withEndpoint(feed.people)).slice(0, 40).sort(); } catch (e) { return null; } })() } : { marked: (marked.people || []).length },
       cards: (marked.cards || []).map((id) => { try { const ex = feed.req(id); return Object.fromEntries(Object.keys(ex).slice(0, 12).map((k) => [k, ex[k] && typeof ex[k] === 'object' ? Object.keys(ex[k]).slice(0, 60).sort() : typeof ex[k]])); } catch (e) { return null; } }),
-      responses: { relation: jsonShape(feed.lastRelation, 4), notifications: jsonShape(feed.lastNotifications, 12), user: jsonShape(feed.lastUser, 6), tweets: jsonShape(feed.lastTweets, 12), detail: jsonShape(feed.lastDetail, 12), act: jsonShape(feed.lastAct, 8), created: jsonShape(feed.lastCreated, 6), reactors: jsonShape(feed.lastReactors, 12), home: jsonShape(feed.lastHome, 12), likes: jsonShape(feed.lastLikes, 12), deleted: jsonShape(feed.lastDeleted, 6), upload: jsonShape(feed.lastUpload, 3) },
+      responses: { relation: jsonShape(feed.lastRelation, 4), notifications: jsonShape(feed.lastNotifications, 12), user: jsonShape(feed.lastUser, 6), tweets: jsonShape(feed.lastTweets, 12), detail: jsonShape(feed.lastDetail, 12), act: jsonShape(feed.lastAct, 8), created: jsonShape(feed.lastCreated, 6), reactors: jsonShape(feed.lastReactors, 12), home: jsonShape(feed.lastHome, 12), likes: jsonShape(feed.lastLikes, 12), follows: jsonShape(feed.lastFollows, 12), deleted: jsonShape(feed.lastDeleted, 6), upload: jsonShape(feed.lastUpload, 3) },
     };
   }
 
@@ -3905,6 +4032,8 @@
         return feedRead(cmd);
       case 'profile':
         return profileRead(cmd);
+      case 'follows':
+        return followsRead(cmd);
       case 'post':
         return postRead(cmd);
       case 'postAct':

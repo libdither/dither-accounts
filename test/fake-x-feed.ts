@@ -36,7 +36,7 @@
  * `{ op: 'notifications.seen' }`).
  */
 import { join } from 'node:path';
-import { ANN, CARA, createRetweetResponse, deleteTweetResponse, homeResponse, homeWorld, likesResponse, likesWorld, createTweetResponse, cursorEntry, deleteRetweetResponse, DEV, EMI, favoriteResponse, favoritersResponse, FINN, gardenThread, ME, notificationEntry, reactorsTimeline, retweetersResponse, tweetResultResponse, unfavoriteResponse, xErrorResponse, notificationsResponse, notificationsTimeline, type Person, tweet, tweetDetailResponse, tweetEntry, userByRestIdResponse, userNew, userOld, userTweetsResponse, userTweetsTimeline, withVisibility, bookmarkResponse, unbookmarkResponse, cardRest, pollCard, userFlat, HAL, IDA } from '../extractors/x/test/feed-fixtures.ts';
+import { ANN, CARA, createRetweetResponse, deleteTweetResponse, followsResponse, homeResponse, homeWorld, likesResponse, likesWorld, createTweetResponse, cursorEntry, deleteRetweetResponse, DEV, EMI, favoriteResponse, favoritersResponse, FINN, gardenThread, ME, notificationEntry, reactorsTimeline, retweetersResponse, tweetResultResponse, unfavoriteResponse, xErrorResponse, notificationsResponse, notificationsTimeline, type Person, tweet, tweetDetailResponse, tweetEntry, userByRestIdResponse, userNew, userOld, userTweetsResponse, userTweetsTimeline, withVisibility, bookmarkResponse, unbookmarkResponse, cardRest, pollCard, userFlat, HAL, IDA } from '../extractors/x/test/feed-fixtures.ts';
 
 export { ANN, CARA, DEV, EMI, FINN, HAL, IDA };
 const PAGE = join(import.meta.dir, '../extractors/x/test/fake-page');
@@ -130,7 +130,7 @@ export async function startFeedFake(self: Person = ME): Promise<FeedFake> {
 
   // Profiles: Cara's has a pinned post, a picture, a repost and a quote; everyone else one post.
   // Hal and Ida are copies: a follow or a block changes them here, never the fixtures other tests read.
-  const people = new Map([CARA, DEV, EMI, FINN, { ...HAL }, { ...IDA }].map((p) => [p.id, p]));
+  const people = new Map([self, CARA, DEV, EMI, FINN, ANN, { ...HAL }, { ...IDA }].map((p) => [p.id, p]));
   const caraPinned = tweet({ id: '1856000000000000500', by: CARA, text: 'Pinned: my garden diary https://t.co/d1ary', ts: now - 100 * DAY, urls: [{ url: 'https://t.co/d1ary', expanded: 'https://cara.example/diary', display: 'cara.example/diary' }] });
   const profilePosts = (p: Person) =>
     p.id === CARA.id
@@ -212,6 +212,7 @@ export async function startFeedFake(self: Person = ME): Promise<FeedFake> {
   files.set(`${RW}/shared~bundle.Compose~bundle.HomeTimeline~bundle.LoggedInMain.f4ke9006c0ffeebca.js`, chunk('9006', 'rw-home.js'));
   files.set(`${RW}/bundle.HomeTimeline.f4ke9007c0ffeedea.js`, chunk('9007', 'rw-home.js'));
   files.set(`${RW}/bundle.Compose.f4ke9010c0ffeef0a.js`, chunk('9010', 'rw-compose.js'));
+  files.set(`${RW}/bundle.Network.f4ke9011c0ffee02a.js`, chunk('9011', 'rw-network.js'));
 
   const home = homeWorld(now);
   for (const t of [home.plain, home.reposted, home.okra1, home.okra2, home.okra3, home.older, home.balcony, home.mulch, home.rain, home.frost]) know(t);
@@ -497,6 +498,25 @@ export async function startFeedFake(self: Person = ME): Promise<FeedFake> {
           const page = reactorsPage(likes ? likers : reposters, variables.cursor, name);
           if (!page) return json({ errors: [{ message: 'bad cursor' }] }, 400);
           return json(likes ? favoritersResponse(page) : retweetersResponse(page));
+        }
+        case 'FollowersYouKnow': {
+          // People you follow who also follow this user: Cara has Ann and Finn; others have none.
+          const uid = String(variables.userId);
+          const list = uid === CARA.id ? [userNew(ANN), userOld(FINN)] : [];
+          return json(followsResponse(reactorsTimeline(list, '0|0')));
+        }
+        case 'Following': {
+          // Your Following list across two pages (Cara & Ann are mutuals; Finn is one-way following).
+          if (String(variables.userId) !== self.id) return json(followsResponse(reactorsTimeline([], '0|0')));
+          const page1 = [userNew(CARA), userNew(ANN)];
+          const page2 = [userOld(FINN)];
+          if (!variables.cursor) return json(followsResponse(reactorsTimeline(page1, 'DAAHfollowing-2')));
+          if (variables.cursor === 'DAAHfollowing-2') return json(followsResponse(reactorsTimeline(page2, '0|0')));
+          return json({ errors: [{ message: 'bad cursor' }] }, 400);
+        }
+        case 'Followers': {
+          if (String(variables.userId) !== self.id) return json(followsResponse(reactorsTimeline([], '0|0')));
+          return json(followsResponse(reactorsTimeline([userNew(CARA), userOld(DEV), userNew(ANN)], '0|0')));
         }
         default:
           return json({ errors: [{ message: `no such query ${m[2]}` }] }, 404);

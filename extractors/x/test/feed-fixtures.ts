@@ -703,3 +703,8 @@ export function likesWorld(now: number) {
   ];
   return { song, talk, pic, ad, old, odd, pages, cursors: c };
 }
+
+// ------------------------------------------------------------------ follow lists
+/** The whole GraphQL answer of Following, Followers or FollowersYouKnow: a user timeline of TimelineUser items. */
+export const followsResponse = (timeline: any) => ({ data: { user: { result: { __typename: 'User', timeline: { timeline } } } } });
+

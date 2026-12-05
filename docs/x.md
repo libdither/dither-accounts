@@ -309,6 +309,7 @@ missing one takes only the feed, `profile`, `posts` or answering on X away.
 | `reactors` | the factory whose source has `fetchLikedBy:(` (`fetchLikedBy`: Favoriters, `fetchRetweetedBy`: Retweeters, `fetchEditHistory`). Its chunk is lazy: `shared~bundle.QuoteTweetActivity~bundle.TweetActivity` (also `bundle.TweetEditHistory`). At the first `postReactors` the route table's loader with a chunk named `bundle.TweetActivity` by `require.u` (else `bundle.TweetEditHistory`) is run as opening a post's likes would: its chunks, then its module (`loader`); found already loaded when someone opened a post's likes in the page (`module`). `pending` until then, and `postReactors` is offered while pending | no `postReactors` |
 | `home` | the factory whose source has `fetchHomeLatest(` and `home_timeline_urt` (`fetchHome`: HomeTimeline, For you; `fetchHomeLatest`: HomeLatestTimeline, Following). Its chunk is lazy: `shared~bundle.Compose~bundle.HomeTimeline~bundle.LoggedInMain` (the same module is also in `loader.WideLayout` and others). Found loaded (`module`: Home or the wide layout was opened in the page); else at the first `home` the route table's loader with a chunk named `bundle.HomeTimeline` by `require.u` (else one sharing a chunk with it, `…~bundle.HomeTimeline~…`) is run as opening Home would (`loader`). `pending` until then, and `home` is offered while pending | no `home` |
 | `upload` | the composer's media uploader. Since 2026-11 x.com's composer uploads through its store: in the module that says `Media has no uploader`, an export adding files as media items (arity 2, its source has `withDimensionsAndOrientation` and `Promise.all`: `MR` in the bundle read, `(files, { location })`), one uploading items by id (its source has `Media has no uploader`: `o7`), and one dropping them (arity 1, short, `.dispose()` and `abort()`: `m9`); the location `Tweet` comes from the media kinds' module (the one with `TweetImage:"tweet_image"`, export `rz`). The older shape, an `upload(file, options)` export in a module with `imageCategory` and `withMediaUploadMetrics`, is still taken where a page has it. Found loaded (`module`: a composer was opened in the page); else at the first post with media a lazy component loader is run as the composer would be (`loader`): one named for composing (x.com named it `TweetReplyInlineComposer` until its names were minified), else the loaders whose chunks are the composer's own by their file names (`bundle.Compose`, `bundle.ComposeMedia`, then `bundle\|ondemand\|loader.…Compos…`), at most 8. `pending` until then, and `postMedia` is offered while pending | no `postMedia` |
+| `follows` | the follow-lists endpoint factory (`fetchFollowersYouKnow`, `fetchFollowing`, `fetchFollowers`) or their GraphQL query descriptor modules (`operationName: "FollowersYouKnow" \| "Following" \| "Followers"`, run through `api.getHttpClient().graphQL`). Lazy: loaded on the first `profile` (for another user) or `action: 'syncFollowing'` from a route loader holding `bundle.Network`, `bundle.ConnectTab`, `bundle.UserFollow` or `bundle.Profile` (`loader`), or already present (`module`). `pending` until then; optional so a missing chunk never fails `profile` | no `mutualFriends` on profiles, no `syncFollowing` |
 The notifications module also exports `updateLastSeenCursor`, the thunk that marks notifications seen on X. It is
 never called; reading the timeline does not mark anything seen (the tab calls that thunk separately).
 
@@ -367,12 +368,32 @@ some notification rows). Never posts.
 
 Capability `profile` when `store`, `endpoints` and `profiles` are found. Only on request (someone opened the profile),
 never on a timer, at the reading pace. The hook calls the page's `fetchOneUser({ user_id })` (UserByRestId; the page
-normalizes it to `{ entities: { users: { <id>: user } }, result }`) and `fetchUserTweets({ count: 20, userId })`
-(UserTweets, the Posts tab; `isPaymentsEnrolled` is left out, which the page sets from its state), a moment apart as
-opening a profile does. The reply is the `PersonAbout` above plus `posts`: up to 20, the pinned one first with
-`pinned: true` (from the timeline's `TimelinePinEntry`), then newest first, reposts as the reposter's post with
-`repostOf` and empty text, quotes with `quoteOf`, promoted posts left out. Identity facts for every author named come
-first. An unknown or suspended user fails with "X did not give this profile".
+normalizes it to `{ entities: { users: { <id>: user } }, result }`), `fetchUserTweets({ count: 20, userId })`
+(UserTweets, the Posts tab; `isPaymentsEnrolled` is left out, which the page sets from its state), and — for another
+person's profile — one page of `FollowersYouKnow` (`count: 20`, never paginated further), spaced slightly apart as
+opening a profile does. If the `follows` chunk is missing or `FollowersYouKnow` fails, `profile` still succeeds without
+`mutualFriends`. The reply is the `PersonAbout` above plus `posts` (up to 20, the pinned one first with `pinned: true`
+from `TimelinePinEntry`, then newest first, reposts as the reposter's post with `repostOf` and empty text, quotes with
+`quoteOf`, promoted posts left out), `mutualFriends` (for others, from `FollowersYouKnow`: people you follow who follow
+them), and `friends` (for your own profile, your mutuals from the last `syncFollowing` pass). Identity facts for every
+author and mutual named come first. An unknown or suspended user fails with "X did not give this profile".
+
+### Follow lists and mutuals (`syncFollowing`)
+
+On-demand action `{ action: 'syncFollowing', args?: { maxPages?: number, pageDelayMs?: number } }` (never run on a
+background timer). Walks the account's own `Following` timeline (`count: 20` to match x.com's own page size, default `maxPages: 50`, 4–8 s jittered
+pause between pages on top of `readPace`). Because each user entry in X's `Following` response already carries both
+`following` and `followed_by` plus full bio/links, one slow pass finds everyone you follow and all of your mutuals
+without crawling `/followers`. Emits `identity` and `personAbout` events for every followed user, persists only user ids
+and timestamp (`following`, `mutuals`, `followingAt`) in `x-state.json`, and — only when a walk reaches the end cleanly
+(`complete: true`) — emits a full `relationships` event and advertises the `relationships` capability (leaving
+dither-chat's `profileFollows` fallback intact until then). Any error or rate limit stops immediately without emitting a
+partial `relationships` list.
+
+Not verified live yet: the exact signed-in chunk name (`bundle.Network`, `bundle.ConnectTab`, `bundle.UserFollow` or
+`bundle.Profile`) and factory method names (`fetchFollowersYouKnow`, `fetchFollowing`, `fetchFollowers`); `action
+diagnose` records `page.feed.follows` (loaded chunk, factory keys, found GraphQL ops, or candidate chunk names) and
+`responses.follows` (shape only) for live verification.
 
 ### `post`
 

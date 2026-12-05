@@ -62,6 +62,8 @@ interface Kept {
   legacyChats?: string[];
   /** Person id → when getUsers was last asked for them (lookup.ts). */
   lookedUp?: Record<string, number>;
+  /** Partiful mutual guest ids discovered via getMutualGuests on opened events. */
+  mutuals?: string[];
 }
 function readKept(): Kept {
   try {
@@ -79,6 +81,7 @@ const ctx = M.newCtx(drops, testOrigin);
 for (const [sid, pid] of Object.entries(kept.streamIds ?? {})) if (typeof pid === 'string' && M.isId(pid)) ctx.streamIds.set(sid, pid);
 /** Chats the hub was told of before they were filed by Partiful id: their people get named `stream:` aliases. */
 const legacyChats = new Set<string>(kept.v === undefined ? Object.keys(kept.convs ?? {}).filter((c) => c.startsWith('chat:')) : (kept.legacyChats ?? []));
+const knownMutuals = new Set<string>((Array.isArray(kept.mutuals) ? kept.mutuals : []).filter((x): x is string => M.isId(x)));
 let display: FreeDisplay | null = null;
 let vncSocket: string | null = null;
 let sandbox: Sandbox | null = null;
@@ -237,7 +240,7 @@ let keepTimer: Timer | undefined;
 function writeKept() {
   try {
     while (announced.size > 3000) announced.delete(announced.values().next().value!);
-    const state: Kept = { v: 2, newestNotice: noticeNewest, ids: [...announced], convs: Object.fromEntries(convNewest), streamIds: Object.fromEntries(ctx.streamIds), legacyChats: [...legacyChats], lookedUp: lookedUp.toJSON(Date.now()) };
+    const state: Kept = { v: 2, newestNotice: noticeNewest, ids: [...announced], convs: Object.fromEntries(convNewest), streamIds: Object.fromEntries(ctx.streamIds), legacyChats: [...legacyChats], lookedUp: lookedUp.toJSON(Date.now()), mutuals: [...knownMutuals].slice(-2000) };
     writeFileSync(STATE_FILE, JSON.stringify(state), { mode: 0o600 });
   } catch {}
 }
@@ -698,7 +701,15 @@ async function thread(postId: string, cursor?: string): Promise<P.PostThread> {
       guests = M.guestsOf(ev, pages, ctx);
       if (page?.state === 'ready') {
         const mu = await read<{ data: unknown }>({ kind: 'mutualGuests', id: postId }).catch(() => ({ data: null }));
-        for (const id of M.mutualsOf(ev, mu.data, ctx)) if (!guests.includes(id)) guests.push(id);
+        let addedMutual = false;
+        for (const id of M.mutualsOf(ev, mu.data, ctx)) {
+          if (!guests.includes(id)) guests.push(id);
+          if (id !== ctx.selfId && !knownMutuals.has(id)) {
+            knownMutuals.add(id);
+            addedMutual = true;
+          }
+        }
+        if (addedMutual) keepSoon();
       }
     }
     // Hosts by name: the page's own getUsers for those it named only by id.
@@ -729,9 +740,15 @@ async function profile(who: string): Promise<P.PersonAbout> {
     const r = await read<{ data: unknown }>({ kind: 'users', ids: [who] });
     const u = (Array.isArray(r.data) ? r.data : []).map((x) => M.userOf(x, ctx)).find((x) => x?.id === who);
     if (!u) throw new Error('Partiful did not give this profile');
-    const about = M.personAbout(u);
+    const base = M.personAbout(u);
+    const about: P.PersonAbout = {
+      ...base,
+      ...(who === ctx.selfId && knownMutuals.size ? { friends: [...knownMutuals] } : {}),
+      ...(who !== ctx.selfId && knownMutuals.has(who) ? { relationship: 'friend' as const } : {}),
+    };
     aboutSent.set(who, JSON.stringify(about));
     people();
+    if (who === ctx.selfId && knownMutuals.size) stubs([...knownMutuals]);
     hub.emit({ t: 'personAbout', who, about, ts: Date.now() });
     return about;
   });

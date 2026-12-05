@@ -1502,6 +1502,44 @@ export class FeedTracker {
     }
   }
 
+  /**
+   * Passively emit `personAbout` for users already present in a Home timeline (authors, quoted authors) without extra
+   * network requests, throttled to once per `ABOUT_EVERY_MS` per user.
+   */
+  passiveAbouts(users: Iterable<XUser>, opts: { selfId: string | null; now: number }): P.AdapterEvent[] {
+    const out: P.AdapterEvent[] = [];
+    for (const u of users) {
+      if (u.id === opts.selfId) continue;
+      if (!u.bio && !u.website && u.followers === null && u.followsYou === null) continue;
+      if (opts.now - (this.aboutAt.get(u.id) ?? 0) < ABOUT_EVERY_MS) continue;
+      this.aboutAt.set(u.id, opts.now);
+      this.abouts++;
+      out.push({ t: 'personAbout', who: u.id, about: personAbout(u), ts: opts.now });
+    }
+    return out;
+  }
+
+  /**
+   * Seed following and mutuals from an official X Data Archive (`following.js`, optional `follower.js`) with zero
+   * network requests, emitting bare identity stubs and the authoritative `relationships` snapshot.
+   */
+  importArchive(followingIds: string[], followerIds: string[] | null, opts: { selfId: string | null; now: number }): { events: P.AdapterEvent[]; following: number; mutuals: number } {
+    const following = [...new Set(followingIds.filter((id) => XID.test(id) && id !== opts.selfId))].slice(0, KEEP_FOLLOWS);
+    let mutuals: string[];
+    if (followerIds) {
+      const followers = new Set(followerIds.filter((id) => XID.test(id) && id !== opts.selfId));
+      mutuals = following.filter((id) => followers.has(id)).slice(0, KEEP_FOLLOWS);
+    } else {
+      const fset = new Set(following);
+      mutuals = this.mutuals.filter((id) => fset.has(id));
+    }
+    this.following = following;
+    this.mutuals = mutuals;
+    this.followingAt = opts.now;
+    const events: P.AdapterEvent[] = [...this.stubs(following, opts.selfId), ...this.relationshipsEvent()];
+    return { events, following: following.length, mutuals: mutuals.length };
+  }
+
   kept(): FeedKept {
     return {
       ...(this.top ? { top: this.top } : {}),
@@ -1511,4 +1549,29 @@ export class FeedTracker {
       ...(this.followingAt !== null ? { following: this.following, followingAt: this.followingAt } : {}),
     };
   }
+}
+
+/**
+ * Parse an official X Data Archive `data/following.js` or `data/follower.js` file
+ * (`window.YTD.following.part0 = [ { "following": { "accountId": "..." } }, ... ]`) into valid numeric user ids.
+ */
+export function parseArchiveJs(text: string): string[] {
+  const idx = text.indexOf('[');
+  if (idx < 0) throw new Error('archive file does not contain a JSON array');
+  const trimmed = text.slice(idx).trim().replace(/;+\s*$/, '');
+  const parsed = JSON.parse(trimmed);
+  if (!Array.isArray(parsed)) throw new Error('archive file root is not an array');
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const row of parsed) {
+    if (!isObj(row)) continue;
+    const inner = isObj(row.following) ? row.following : isObj(row.follower) ? row.follower : row;
+    const id = xid(inner.accountId ?? inner.id);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+      if (out.length >= KEEP_FOLLOWS) break;
+    }
+  }
+  return out;
 }

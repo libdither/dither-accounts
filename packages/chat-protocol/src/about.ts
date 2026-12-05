@@ -621,7 +621,20 @@ export interface PersonAbout {
   counts?: { followers?: number; following?: number; posts?: number };
   /** They follow you (X). */
   followsYou?: boolean;
+  /**
+   * The network permanently reports this account gone (deleted, suspended, or not found): stop background retries
+   * while keeping prior cached metadata visible.
+   */
+  gone?: PersonGone;
+  /**
+   * Transient backoff requested by the adapter (rate limit, challenge, or user active in live view): ms before
+   * background profile reads should ask this account again. Never persisted in the `about` table.
+   */
+  deferMs?: number;
 }
+
+/** Permanent account-gone states returned by a `profile` command. */
+export type PersonGone = 'deleted' | 'suspended' | 'not_found';
 
 /** What `setProfile` may change: the bio, the profile name, the emoji by the bio, the picture, the username, pronouns, the banner and its colour. */
 export type ProfileField = 'bio' | 'name' | 'emoji' | 'avatar' | 'username' | 'pronouns' | 'banner' | 'accent';

@@ -150,15 +150,37 @@ export function socialLinks(u: LumaUser): NonNullable<P.PersonAbout['links']> {
   return out;
 }
 
-export function personAbout(u: LumaUser, posts: P.PostFact[] = []): P.PersonAbout {
+export function personAbout(
+  u: LumaUser,
+  posts: P.PostFact[] = [],
+  extra: { mutualSpaces?: P.PersonAbout['mutualSpaces'] } = {},
+): P.PersonAbout {
   return {
     ...(u.name ? { displayName: u.name } : {}),
     ...(u.username ? { handle: u.username, username: { name: u.username, link: profileUrl(u) } } : {}),
     ...(u.avatar ? { avatar: u.avatar } : {}),
     ...(u.bio ? { bio: u.bio } : {}),
     links: socialLinks(u),
+    ...(extra.mutualSpaces?.length ? { mutualSpaces: extra.mutualSpaces } : {}),
     ...(posts.length ? { posts } : {}),
   };
+}
+
+/** Shared events from Luma's `/user/profile/events` (`events_together`) as `PersonAbout.mutualSpaces`. */
+export function mutualSpacesOf(ev: unknown, ctx: Ctx): NonNullable<P.PersonAbout['mutualSpaces']> {
+  const list = arr(obj(ev)?.events_together);
+  const seen = new Set<string>();
+  const out: NonNullable<P.PersonAbout['mutualSpaces']> = [];
+  for (const item of list) {
+    const o = obj(item);
+    const e = obj(o?.event) ?? o;
+    const id = str(e?.api_id) ?? str(o?.api_id);
+    if (!id || !isEventId(id) || seen.has(id)) continue;
+    seen.add(id);
+    if (o) eventPost(o, ctx);
+    out.push({ id });
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ events

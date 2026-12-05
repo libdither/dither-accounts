@@ -299,3 +299,22 @@ test('an entry built for the fixtures is the shape the map reads (a guard on the
   expect(e.featured_guests).toEqual([]);
   expect(e.guest_count).toBe(0);
 });
+
+test('mutualSpacesOf extracts shared events from events_together for PersonAbout', () => {
+  const ctx = M.newCtx();
+  const shared = M.mutualSpacesOf(
+    {
+      events_together: [
+        entry({ id: 'evt-Shared00000001', name: 'Dinner', start: NOW, hosts: [ANN], showGuests: true }),
+        { event: { api_id: 'evt-Shared00000001' } },
+        { api_id: 'evt-Shared00000002' },
+        { api_id: 'bad-id' },
+      ],
+    },
+    ctx,
+  );
+  expect(shared).toEqual([{ id: 'evt-Shared00000001' }, { id: 'evt-Shared00000002' }]);
+  const u = M.userOf(ANN, ctx)!;
+  const about = M.personAbout(u, [], { mutualSpaces: shared });
+  expect(about.mutualSpaces).toEqual([{ id: 'evt-Shared00000001' }, { id: 'evt-Shared00000002' }]);
+});

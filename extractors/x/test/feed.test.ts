@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { articleMarkdown, FeedTracker, feedConvId, HOME_ABOVE, idTime, LIVE_MS, parseCard, parseFollows, parseHome, parseLikes, parseNotifications, parsePost, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUser, parseUserTweets, personAbout, postMediaProblem, postPollProblem, REPLY_CONTROL, unavailablePost, X_ACTOR, xDate } from '../src/feed.ts';
+import { articleMarkdown, FeedTracker, feedConvId, HOME_ABOVE, idTime, LIVE_MS, parseArchiveJs, parseCard, parseFollows, parseHome, parseLikes, parseNotifications, parsePost, parseProfileUser, parsePublished, parseReactors, parseTweetDetail, parseUser, parseUserTweets, personAbout, postMediaProblem, postPollProblem, REPLY_CONTROL, unavailablePost, X_ACTOR, xDate } from '../src/feed.ts';
 import { Drops } from '../src/validate.ts';
 import { ANN, articleOf, block, CARA, communityNote, communityOf, followsResponse, linkCard, pollCard, tombstone, followedByContext, homeConversation, homeResponse, homeTimeline, homeTweetEntry, homeWorld, likesResponse, likesWorld, likedContext, topicContext, favoritersResponse, normalizedTweet, reactorsTimeline, retweetersResponse, tweetResultResponse, conversationModule, cursorEntry, DEV, detailCursorEntry, detailTweetEntry, EMI, FINN, gardenThread, ME, notificationEntry, notificationsResponse, notificationsTimeline, tweet, tweetDetailResponse, tweetDetailTimeline, tweetEntry, userByRestIdResponse, userFlat, userNew, userOld, userTweetsResponse, userTweetsTimeline, withVisibility, xDateStr } from './feed-fixtures.ts';
 
@@ -791,5 +791,52 @@ describe('follow lists and mutuals (FollowersYouKnow, Following)', () => {
         ],
       },
     ]);
+  });
+
+  test('parseArchiveJs and importArchive seed following and mutuals from an X Data Archive with zero network calls', () => {
+    const followingJs = `window.YTD.following.part0 = [
+      { "following": { "accountId": "${CARA.id}", "userLink": "https://twitter.com/intent/user?user_id=${CARA.id}" } },
+      { "following": { "accountId": "${ANN.id}" } },
+      { "following": { "accountId": "${ME.id}" } },
+      { "following": { "accountId": "bad-id" } },
+      { "following": { "accountId": "${CARA.id}" } }
+    ];`;
+    const followerJs = `window.YTD.follower.part0 = [
+      { "follower": { "accountId": "${ANN.id}" } },
+      { "follower": { "accountId": "${DEV.id}" } }
+    ]`;
+    expect(parseArchiveJs(followingJs)).toEqual([CARA.id, ANN.id, ME.id]);
+    expect(parseArchiveJs(followerJs)).toEqual([ANN.id, DEV.id]);
+
+    const t = new FeedTracker();
+    const res = t.importArchive(parseArchiveJs(followingJs), parseArchiveJs(followerJs), { selfId: ME.id, now: NOW });
+    expect(res.following).toBe(2);
+    expect(res.mutuals).toBe(1);
+    expect(t.following).toEqual([CARA.id, ANN.id]);
+    expect(t.mutuals).toEqual([ANN.id]);
+    expect(t.followingAt).toBe(NOW);
+    expect(res.events.filter((e) => e.t === 'identity')).toEqual([
+      { t: 'identity', identity: { nativeId: CARA.id } },
+      { t: 'identity', identity: { nativeId: ANN.id } },
+    ]);
+    expect(res.events.at(-1)).toEqual({
+      t: 'relationships',
+      list: [
+        { identity: CARA.id, relationship: 'following' },
+        { identity: ANN.id, relationship: 'following' },
+      ],
+    });
+  });
+
+  test('passiveAbouts emits personAbout for Home authors with metadata at most once per day', () => {
+    const t = new FeedTracker();
+    const users = [parseUser(userNew(CARA), new Drops())!, parseUser(userNew(ME), new Drops())!];
+    const first = t.passiveAbouts(users, { selfId: ME.id, now: NOW });
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ t: 'personAbout', who: CARA.id, ts: NOW });
+    // Second call within 24 h emits nothing.
+    expect(t.passiveAbouts(users, { selfId: ME.id, now: NOW + 60_000 })).toEqual([]);
+    // After 24 h emits again.
+    expect(t.passiveAbouts(users, { selfId: ME.id, now: NOW + 25 * H })).toHaveLength(1);
   });
 });

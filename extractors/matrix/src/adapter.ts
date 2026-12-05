@@ -1726,11 +1726,16 @@ export class MatrixAdapter {
    * extended fields (MSC4133). Someone with a direct chat counts as a contact; for you, those are your friends.
    */
   private async profile(who: string): Promise<P.PersonAbout> {
+    let gone: P.PersonGone | undefined;
     const p = await this.api()
       .request<Record<string, unknown>>('GET', `/_matrix/client/v3/profile/${encodeURIComponent(who)}`, { retries: 1 })
-      .catch((): Record<string, unknown> => ({}));
+      .catch((e: unknown): Record<string, unknown> => {
+        if (e instanceof MatrixError && (e.status === 404 || e.errcode === 'M_NOT_FOUND')) gone = 'not_found';
+        return {};
+      });
     const direct = JSON.parse(this.db.get('m.direct') ?? '{}') as Record<string, string[]>;
     const out: P.PersonAbout = { links: [{ label: 'Matrix', value: who, url: `https://matrix.to/#/${encodeURIComponent(who)}` }] };
+    if (gone) out.gone = gone;
     if (typeof p.displayname === 'string') out.displayName = p.displayname;
     if (typeof p.avatar_url === 'string') out.avatar = p.avatar_url;
     const pronouns = (p['m.pronouns'] ?? p['io.fsky.nyx.pronouns']) as { summary?: string }[] | undefined;

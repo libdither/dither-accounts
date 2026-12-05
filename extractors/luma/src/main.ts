@@ -477,7 +477,7 @@ async function onCommand(cmd: P.AdapterCommand): Promise<unknown> {
     case 'post':
       return thread(cmd.post);
     case 'profile':
-      return profile(cmd.who);
+      return profile(cmd.who, { light: cmd.light });
     case 'history':
       return history(cmd.conversation, cmd.cursor);
     case 'send':
@@ -608,8 +608,8 @@ async function thread(id: string): Promise<P.PostThread> {
   });
 }
 
-/** Someone's profile: who they are, their socials, and the events they host. Only when asked. */
-async function profile(who: string): Promise<P.PersonAbout> {
+/** Someone's profile: who they are, their socials, and (unless light) shared/hosted events. Only when asked. */
+async function profile(who: string, opts: { light?: boolean } = {}): Promise<P.PersonAbout> {
   if (!M.isUserId(who)) throw new Error('not a Luma user id (usr-…)');
   need(false);
   return run('profile', async () => {
@@ -617,19 +617,24 @@ async function profile(who: string): Promise<P.PersonAbout> {
     const u = M.userOf(r?.user, ctx);
     if (!u || u.id !== who) throw new Error('Luma did not give this profile');
     let posts: P.PostFact[] = [];
-    try {
-      const ev = await read<any>({ kind: 'profileEvents', id: who });
-      const list = [...(Array.isArray(ev?.events_hosting) ? ev.events_hosting : []), ...(Array.isArray(ev?.events_past) ? ev.events_past : [])];
-      posts = list
-        .map((x) => M.eventPost(x, ctx))
-        .filter((x): x is NonNullable<typeof x> => !!x)
-        .map((x) => x.post)
-        .slice(0, 20);
-    } catch (e) {
-      log('debug', 'profile events not read', { error: String((e as Error).message ?? e).slice(0, 120) });
+    let mutualSpaces: P.PersonAbout['mutualSpaces'];
+    if (!opts.light) {
+      try {
+        const ev = await read<any>({ kind: 'profileEvents', id: who });
+        const list = [...(Array.isArray(ev?.events_hosting) ? ev.events_hosting : []), ...(Array.isArray(ev?.events_past) ? ev.events_past : [])];
+        posts = list
+          .map((x) => M.eventPost(x, ctx))
+          .filter((x): x is NonNullable<typeof x> => !!x)
+          .map((x) => x.post)
+          .slice(0, 20);
+        const shared = M.mutualSpacesOf(ev, ctx);
+        if (shared.length) mutualSpaces = shared;
+      } catch (e) {
+        log('debug', 'profile events not read', { error: String((e as Error).message ?? e).slice(0, 120) });
+      }
     }
     emit(people());
-    const about = M.personAbout(ctx.users.get(who)!, posts);
+    const about = M.personAbout(ctx.users.get(who)!, posts, { mutualSpaces });
     emit([{ t: 'personAbout', who, about, ts: Date.now() }]);
     return about;
   });

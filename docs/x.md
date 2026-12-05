@@ -396,29 +396,35 @@ some notification rows). Never posts.
 
 ### `profile`
 
-Capability `profile` when `store`, `endpoints` and `profiles` are found. Only on request (someone opened the profile),
-never on a timer, at the reading pace. The hook calls the page's `fetchOneUser({ user_id })` (UserByRestId; the page
-normalizes it to `{ entities: { users: { <id>: user } }, result }`), `fetchUserTweets({ count: 20, userId })`
-(UserTweets, the Posts tab; `isPaymentsEnrolled` is left out, which the page sets from its state), and — for another
-person's profile — one page of `FollowersYouKnow` (`count: 20`, never paginated further), spaced slightly apart as
-opening a profile does. If the `follows` chunk is missing or `FollowersYouKnow` fails, `profile` still succeeds without
-`mutualFriends`. The reply is the `PersonAbout` above plus `posts` (up to 20, the pinned one first with `pinned: true`
-from `TimelinePinEntry`, then newest first, reposts as the reposter's post with `repostOf` and empty text, quotes with
-`quoteOf`, promoted posts left out), `mutualFriends` (for others, from `FollowersYouKnow`: people you follow who follow
-them), and `friends` (for your own profile, your mutuals from the last `syncFollowing` pass). Identity facts for every
-author and mutual named come first. An unknown or suspended user fails with "X did not give this profile".
+Capability `profile` when `store`, `endpoints` and `profiles` are found. Only on request (someone opened the profile,
+or background validation with `light: true`), at the reading pace. The hook calls the page's `fetchOneUser({ user_id })`
+(UserByRestId; the page normalizes it to `{ entities: { users: { <id>: user } }, result }`), and unless `light: true`,
+`fetchUserTweets({ count: 20, userId })` (UserTweets, the Posts tab; `isPaymentsEnrolled` is left out, which the page
+sets from its state). For another person's profile, when `mutuals` is requested (default on full reads; only when
+`mutuals: true` on `light: true` reads), it also fetches one page of `FollowersYouKnow` (`count: 20`, never paginated
+further), spaced slightly apart as opening a profile does. If the `follows` chunk is missing or `FollowersYouKnow` fails,
+`profile` still succeeds without `mutualFriends`. A rate limit (429 / code 88) or challenge (code 326) returns
+`{ deferMs }` so the hub pauses background reads without wiping cached metadata; a suspended or missing user returns
+`{ gone: 'suspended' | 'not_found' }`. The reply is the `PersonAbout` above plus `posts` (on full reads, up to 20, the
+pinned one first with `pinned: true` from `TimelinePinEntry`, then newest first, reposts as the reposter's post with
+`repostOf` and empty text, quotes with `quoteOf`, promoted posts left out), `mutualFriends` (for others, from
+`FollowersYouKnow`: people you follow who follow them), and `friends` (for your own profile, your mutuals from the last
+`syncFollowing` or `importArchive` pass). Identity facts for every author and mutual named come first.
 
-### Follow lists and mutuals (`syncFollowing`)
+### Follow lists and mutuals (`syncFollowing` and `importArchive`)
 
-On-demand action `{ action: 'syncFollowing', args?: { maxPages?: number, pageDelayMs?: number } }` (never run on a
-background timer). Walks the account's own `Following` timeline (`count: 20` to match x.com's own page size, default `maxPages: 50`, 4–8 s jittered
-pause between pages on top of `readPace`). Because each user entry in X's `Following` response already carries both
-`following` and `followed_by` plus full bio/links, one slow pass finds everyone you follow and all of your mutuals
-without crawling `/followers`. Emits `identity` and `personAbout` events for every followed user, persists only user ids
-and timestamp (`following`, `mutuals`, `followingAt`) in `x-state.json`, and — only when a walk reaches the end cleanly
-(`complete: true`) — emits a full `relationships` event and advertises the `relationships` capability (leaving
-dither-chat's `profileFollows` fallback intact until then). Any error or rate limit stops immediately without emitting a
-partial `relationships` list.
+- **On-demand live walk (`syncFollowing`)**: `{ action: 'syncFollowing', args?: { maxPages?: number, pageDelayMs?: number } }` (never run on a
+  background timer). Walks the account's own `Following` timeline (`count: 20` to match x.com's own page size, default `maxPages: 50`, 4–8 s jittered
+  pause between pages on top of `readPace`). Because each user entry in X's `Following` response already carries both
+  `following` and `followed_by` plus full bio/links, one slow pass finds everyone you follow and all of your mutuals
+  without crawling `/followers`. Emits `identity` and `personAbout` events for every followed user, persists only user ids
+  and timestamp (`following`, `mutuals`, `followingAt`) in `x-state.json`, and — only when a walk reaches the end cleanly
+  (`complete: true`) — emits a full `relationships` event and advertises the `relationships` capability (leaving
+  dither-chat's `profileFollows` fallback intact until then). Any error or rate limit stops immediately without emitting a
+  partial `relationships` list.
+- **Zero-network archive import (`importArchive`)**: `{ action: 'importArchive', args: { path } }` reads an unzipped
+  official X Data Archive (`data/following.js` and optional `data/follower.js`), computes following + mutuals locally
+  with zero network requests, persists the ids in `x-state.json`, and emits `relationships`.
 
 Not verified live yet: the exact signed-in chunk name (`bundle.Network`, `bundle.ConnectTab`, `bundle.UserFollow` or
 `bundle.Profile`) and factory method names (`fetchFollowersYouKnow`, `fetchFollowing`, `fetchFollowers`); `action

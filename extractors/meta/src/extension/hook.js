@@ -424,7 +424,7 @@
       req: ['threadKey', 'threadType'],
       cols: { threadKey: 'id', threadType: 'n', threadName: 's', threadPictureUrl: 's', lastActivityTimestampMs: 'n', lastReadWatermarkTimestampMs: 'n', muteExpireTimeMs: 'n', folderName: 's', parentThreadKey: 'id', unreadMessageCount: 'n', isHidden: 'b', threadDescription: 's' },
     },
-    contacts: { req: ['id'], cols: { id: 'id', name: 's', firstName: 's', username: 's', profilePictureUrl: 's', contactType: 'n' } },
+    contacts: { req: ['id'], cols: { id: 'id', name: 's', firstName: 's', username: 's', profilePictureUrl: 's', contactType: 'n', friendshipStatus: 'n', blockedByViewerStatus: 'n' } },
     participants: { req: ['threadKey', 'contactId'], cols: { threadKey: 'id', contactId: 'id', readWatermarkTimestampMs: 'n', deliveredWatermarkTimestampMs: 'n', nickname: 's', isAdmin: 'b' } },
     messages: {
       req: ['threadKey', 'messageId', 'timestampMs', 'senderId'],
@@ -585,7 +585,9 @@
     const mids = new Set(messages.map((m) => m.messageId));
     const people = new Set(participants.map((p) => p.contactId));
     for (const m of messages) people.add(m.senderId);
-    const contacts = lsPickAll('contacts', await lsRows('contacts', { limit: 100000 })).filter((c) => people.has(c.id));
+    const contacts = lsPickAll('contacts', await lsRows('contacts', { limit: 100000 })).filter(
+      (c) => people.has(c.id) || c.friendshipStatus === 2 || c.friendshipStatus === 3 || (c.blockedByViewerStatus && c.blockedByViewerStatus > 0),
+    );
     return {
       threads,
       contacts,

@@ -259,4 +259,35 @@ describe('helpers', () => {
     expect(typingTime('x'.repeat(10))).toBe(300);
     expect(typingTime('x'.repeat(1000))).toBe(4000);
   });
+
+  test('LightSpeed contacts emit relationships snapshot and live updates when friendship/block fields are present', () => {
+    const m = new Mapper('messenger', () => 1_700_000_000_000);
+    const snap = m.lsSnapshot(
+      {
+        threads: [],
+        participants: [],
+        messages: [],
+        reactions: [],
+        attachments: [],
+        contacts: [
+          { id: '1', name: 'Me', friendshipStatus: 0 },
+          { id: '2', name: 'Ann Lee', friendshipStatus: 2 },
+          { id: '3', name: 'Bob', friendshipStatus: 3 },
+          { id: '4', name: 'Spam', blockedByViewerStatus: 1 },
+          { id: '5', name: 'Stranger', friendshipStatus: 1 },
+        ],
+      },
+      { id: '1' },
+    );
+    expect(m.hasRelationships()).toBe(true);
+    const rels = snap.find((e) => e.t === 'relationships') as any;
+    expect(rels?.list).toEqual([
+      { identity: '2', relationship: 'friend' },
+      { identity: '3', relationship: 'requested' },
+      { identity: '4', relationship: 'blocked' },
+    ]);
+    // Live contact row update emits incremental relationship event.
+    const live = m.lsChanges([{ table: 'contacts', op: 'put', row: { id: '2', name: 'Ann Lee', friendshipStatus: 1 } }]);
+    expect(live.find((e) => e.t === 'relationship')).toEqual({ t: 'relationship', fact: { identity: '2', relationship: 'stranger' } });
+  });
 });

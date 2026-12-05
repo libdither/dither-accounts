@@ -192,6 +192,7 @@ export function channelVariant(c: RawChannel, guild?: RawGuild): Variant | undef
 export function mapGuildChannel(c: RawChannel, guild?: RawGuild, mute?: NativeMute): ConversationFact {
   // A channel sits under its category if it has one, else directly under the guild.
   const parentSpace = c.parent_id ?? c.guild_id ?? undefined;
+  const lastMessageAt = c.last_message_id ? snowflakeToMs(c.last_message_id) || undefined : undefined;
   return withThreadFacts(
     {
       nativeId: c.id,
@@ -200,6 +201,7 @@ export function mapGuildChannel(c: RawChannel, guild?: RawGuild, mute?: NativeMu
       name: c.name ?? undefined,
       topic: c.topic ?? undefined,
       spaces: parentSpace ? [{ nativeId: parentSpace, position: pos(c.position) }] : undefined,
+      ...(lastMessageAt ? { lastMessageAt } : {}),
       ...(mute ? { mute } : {}),
     },
     c,
@@ -207,6 +209,7 @@ export function mapGuildChannel(c: RawChannel, guild?: RawGuild, mute?: NativeMu
 }
 
 export function mapThread(c: RawChannel, mute?: NativeMute): ConversationFact {
+  const lastMessageAt = c.last_message_id ? snowflakeToMs(c.last_message_id) || undefined : undefined;
   return withThreadFacts(
     {
       nativeId: c.id,
@@ -216,6 +219,7 @@ export function mapThread(c: RawChannel, mute?: NativeMute): ConversationFact {
       parentConversation: c.parent_id ?? undefined,
       // Said both ways when the client said it, so a thread opened again is shown again.
       archived: c.thread_metadata ? !!c.thread_metadata.archived : undefined,
+      ...(lastMessageAt ? { lastMessageAt } : {}),
       ...(mute ? { mute } : {}),
     },
     c,
@@ -231,6 +235,7 @@ export function groupIconUrl(c: RawChannel): string | undefined {
 export function mapPrivateChannel(c: RawChannel, selfId: string, mute?: NativeMute): ConversationFact {
   const recipients = c.recipients ?? [];
   const participants = [selfId, ...recipients.map((r) => r.id)];
+  const lastMessageAt = c.last_message_id ? snowflakeToMs(c.last_message_id) || undefined : undefined;
   if (c.type === CHANNEL_TYPE.GROUP_DM || c.type === CHANNEL_TYPE.LOBBY) {
     const name = c.name?.trim() || recipients.map(userDisplayName).join(', ') || 'Group';
     return {
@@ -239,6 +244,7 @@ export function mapPrivateChannel(c: RawChannel, selfId: string, mute?: NativeMu
       name,
       participants,
       avatarUrl: groupIconUrl(c),
+      ...(lastMessageAt ? { lastMessageAt } : {}),
       ...(mute ? { mute } : {}),
     };
   }
@@ -247,6 +253,7 @@ export function mapPrivateChannel(c: RawChannel, selfId: string, mute?: NativeMu
     nativeId: c.id,
     shape: 'direct',
     participants,
+    ...(lastMessageAt ? { lastMessageAt } : {}),
     ...(mute ? { mute } : {}),
   };
 }

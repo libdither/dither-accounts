@@ -108,7 +108,9 @@ test('signing in: the handle resolved to its server, an app password, the sessio
   const online = await until(() => lastStatus(id)?.status === 'online' && lastStatus(id), 10_000, 'online');
   expect(online.self).toMatchObject({ nativeId: SELF, handle: '@quinn.example', displayName: 'Quinn' });
   expect(online.attention).toBeNull();
-  expect(evs(id, 'hello')[0]).toMatchObject({ network: 'bluesky', capabilities: ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia'] });
+  expect(evs(id, 'hello')[0]).toMatchObject({ network: 'bluesky', capabilities: ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia', 'relationships'] });
+  const rels = await until(() => evs(id, 'relationships').at(-1), 5_000, 'relationships');
+  expect(rels.list).toContainEqual({ identity: ALICE, relationship: 'friend' });
   expect(fake.calls.find((c) => c.nsid === 'com.atproto.identity.resolveHandle')!.params.get('handle')).toBe('quinn.example');
   const session = fake.calls.find((c) => c.nsid === 'com.atproto.server.createSession')!;
   expect(session.body).toEqual({ identifier: 'quinn.example', password: PASSWORD });
@@ -278,7 +280,13 @@ test('profiles: by handle or DID, with counts, standing and recent posts', async
   expect(a).toMatchObject({ displayName: 'Alice Chen', handle: '@alice.example', bio: 'Rust and tea', relationship: 'following', followsYou: true, counts: { followers: 3, following: 4, posts: 5 } });
   expect(a.posts.map((p: any) => p.id)).toEqual([pid(ALICE, 'p15'), pid(ALICE, 'p13'), pid(ALICE, 'p11')]);
   const b = await call('profile', { who: BOB });
-  expect(b).toMatchObject({ displayName: 'Bob', handle: '@bob.example' });
+  expect(b).toMatchObject({ displayName: 'Bob', handle: '@bob.example', mutualFriends: [ALICE] });
+  const beforeFeed = fake.calls.filter((c) => c.nsid === 'app.bsky.feed.getAuthorFeed').length;
+  const light = await call('profile', { who: BOB, light: true, mutuals: false });
+  expect(light).toMatchObject({ displayName: 'Bob', handle: '@bob.example' });
+  expect(light.posts).toBeUndefined();
+  expect(light.mutualFriends).toBeUndefined();
+  expect(fake.calls.filter((c) => c.nsid === 'app.bsky.feed.getAuthorFeed').length).toBe(beforeFeed);
   await expect(call('profile', { who: 'nobody.example' })).rejects.toThrow('not found');
 });
 

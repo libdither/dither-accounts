@@ -124,6 +124,7 @@ export const chat = iface({
   events: {
     hello: ev('The extractor started: network, version, capabilities', fact('hello'), true),
     status: ev("The account's state: connecting, online, needs attention; its own identity", fact('status'), true),
+    gap: ev('Messages may have been missed over a window (unresumed reconnect or truncated poll)', fact('gap')),
     identity: ev('A person on the network', fact('identity')),
     space: ev('A server, space or community', fact('space')),
     conversation: ev('A DM, group, channel or thread', fact('conversation')),

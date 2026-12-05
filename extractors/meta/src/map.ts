@@ -14,10 +14,12 @@ import {
   canonicalReactionKey,
   type ConversationFact,
   type IdentityFact,
+  type LinkRelationship,
   type MessageFact,
   type NativeMute,
   type Network,
   type ReactionFact,
+  type RelationshipFact,
 } from '@dither-chat/protocol';
 import {
   check,
@@ -276,12 +278,38 @@ export class Mapper {
   }
 
   // =========================================================== LightSpeed
-  private lsContact(c: LSContact, out: Ev[]) {
+  private lsRel = new Map<string, LinkRelationship>();
+  private lsRelKnown = false;
+
+  hasRelationships(): boolean {
+    return this.lsRelKnown;
+  }
+
+  private lsRelationshipOf(c: LSContact): LinkRelationship | null {
+    if (c.blockedByViewerStatus && c.blockedByViewerStatus > 0) return 'blocked';
+    if (c.friendshipStatus === 2) return 'friend';
+    if (c.friendshipStatus === 3) return 'requested';
+    return null;
+  }
+
+  private lsContact(c: LSContact, out: Ev[], emitRel = false) {
+    const rel = this.lsRelationshipOf(c);
     const f: IdentityFact = { nativeId: c.id };
     if (c.name || c.firstName) f.displayName = c.name || c.firstName;
     if (c.username) f.handle = c.username;
     if (c.profilePictureUrl) f.avatarUrl = picture(c.profilePictureUrl);
+    if (rel === 'friend') f.contact = true;
     this.identity(f, out);
+    if (c.id === this.self.id) return;
+    if (c.friendshipStatus !== undefined || c.blockedByViewerStatus !== undefined) {
+      this.lsRelKnown = true;
+      const prev = this.lsRel.get(c.id) ?? null;
+      if (rel) this.lsRel.set(c.id, rel);
+      else this.lsRel.delete(c.id);
+      if (emitRel && prev !== rel) {
+        out.push({ t: 'relationship', fact: { identity: c.id, relationship: rel ?? 'stranger' } });
+      }
+    }
   }
   private lsThread(t: LSThread, out: Ev[]) {
     this.types.set(t.threadKey, t.threadType);
@@ -357,7 +385,15 @@ export class Mapper {
     const messages = checkAll<LSMessage>('ls.message', s.messages, this.drops);
     const reactions = checkAll<LSReaction>('ls.reaction', s.reactions, this.drops);
     const attachments = checkAll<LSAttachment>('ls.attachment', s.attachments, this.drops);
-    for (const c of contacts) this.lsContact(c, out);
+    this.lsRel.clear();
+    this.lsRelKnown = false;
+    for (const c of contacts) this.lsContact(c, out, false);
+    if (this.lsRelKnown) {
+      const list: RelationshipFact[] = [...this.lsRel.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([identity, relationship]) => ({ identity, relationship }));
+      out.push({ t: 'relationships', list });
+    }
     for (const p of parts) this.members.set(p.threadKey, new Set([...(this.members.get(p.threadKey) ?? []), p.contactId]));
     for (const t of threads) this.lsThread(t, out);
     for (const a of attachments) {
@@ -438,7 +474,7 @@ export class Mapper {
   private lsChange(table: string, op: LSChange['op'], row: any, out: Ev[]) {
     switch (table) {
       case 'contacts':
-        if (op !== 'delete') this.lsContact(row as LSContact, out);
+        if (op !== 'delete') this.lsContact(row as LSContact, out, true);
         return;
       case 'participants': {
         const p = row as LSParticipant;

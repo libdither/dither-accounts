@@ -82,6 +82,7 @@ let lastPage: PageState = 'loading';
 let lastFinders: Record<string, boolean> = {};
 let gotFinders = false;
 let snapshotReceived = false;
+let lastLiveAt = 0;
 /** Commands sent while the client is still starting wait for its first snapshot, for at most this long (startup.ts). */
 const STARTUP_WAIT_MS = 15_000;
 const startup = new StartupGate(Date.now() + STARTUP_WAIT_MS);
@@ -384,6 +385,7 @@ function handleBridge(msg: BridgeUp) {
       for (const u of msg.users) hub.emit({ t: 'identity', identity: mapUser(u, { contact: st.friends.has(u.id) }) });
       break;
     case 'dispatch':
+      lastLiveAt = Date.now();
       // Calls ringing you and voice channels (calls.ts) first: they are the hook's own events, not the gateway's.
       if (CALL_EVENTS.has(msg.event)) {
         emitFacts(callEvents(msg.event, msg.data, callMem, st.selfId));
@@ -507,7 +509,11 @@ function evaluateHealth(): boolean {
 
 // ------------------------------------------------------------------- snapshot
 function ingestSnapshot(data: Parameters<typeof translateSnapshot>[0]) {
+  const wasOnline = snapshotReceived;
+  const gapFrom = lastLiveAt;
+  const now = Date.now();
   snapshotReceived = true;
+  lastLiveAt = now;
   startup.open();
   if (data.self) selfUser = data.self;
   const { events, backfillTargets, newest } = translateSnapshot(data, st);
@@ -520,6 +526,9 @@ function ingestSnapshot(data: Parameters<typeof translateSnapshot>[0]) {
   emitFacts(snapshotRequests(data, st));
   emitFacts(snapshotRelationships(data, st));
   setStatus('online', null);
+  if (wasOnline && gapFrom > 0 && now > gapFrom) {
+    hub.emit({ t: 'gap', from: gapFrom, to: now, note: 'Discord reconnected without resuming' });
+  }
   log('info', 'snapshot ingested', { guilds: st.guilds.size, conversations: st.known.size, friends: st.friends.size });
   void startupBackfill(backfillTargets, newest);
 }

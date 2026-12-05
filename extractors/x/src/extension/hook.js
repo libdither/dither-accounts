@@ -3007,27 +3007,100 @@
     feed.lastNotifications = res;
     return { timeline: copyFeed(res, 'notifications') };
   }
-  /** Someone's profile and Posts tab, as opening their profile asks for them (plus FollowersYouKnow for others). */
+  /** Extract a transient circuit-breaker backoff (ms) from a rate-limit (429 / code 88) or Arkose/lock challenge (code 326). */
+  function xDeferMs(e) {
+    const x = xError(e);
+    const status = numOf(get(e, 'status')) ?? numOf(get(get(e, 'response'), 'status'));
+    const headers = get(e, 'headers') || get(get(e, 'response'), 'headers');
+    const hdr = (name) => {
+      if (!headers) return null;
+      try {
+        if (fn(headers.get)) return headers.get(name);
+        for (const k of Object.keys(headers)) if (k.toLowerCase() === name) return headers[k];
+      } catch (err) {}
+      return null;
+    };
+    const rem = hdr('x-rate-limit-remaining');
+    const reset = hdr('x-rate-limit-reset');
+    const retryAfter = hdr('retry-after');
+    if (x.code === 326 || /arkose|captcha|challenge|temporarily locked|verify your/i.test(x.message)) {
+      return 4 * 3600_000;
+    }
+    if (status === 429 || x.code === 88 || rem === '0' || /rate.?limit|too many requests/i.test(x.message)) {
+      const now = Date.now();
+      let ms = 30 * 60_000;
+      const ra = Number(retryAfter);
+      const rs = Number(reset);
+      if (Number.isFinite(ra) && ra > 0) ms = ra * 1000;
+      else if (Number.isFinite(rs) && rs > 0) ms = Math.max(60_000, rs * 1000 - now);
+      return Math.min(Math.max(ms, 60_000), 4 * 3600_000);
+    }
+    return null;
+  }
+  /** Detect permanent account-gone states from a UserByRestId reply or error. */
+  function xGoneOf(u, e) {
+    const res = get(get(u, 'user'), 'result') || get(u, 'result') || u;
+    if (res && get(res, '__typename') === 'UserUnavailable') {
+      const why = String(get(res, 'reason') || get(res, 'message') || '');
+      return /suspend/i.test(why) ? 'suspended' : 'not_found';
+    }
+    if (e) {
+      const x = xError(e);
+      if (x.code === 63 || /suspended/i.test(x.message)) return 'suspended';
+      if (x.code === 50 || /GenericUserNotFound|UserNotFound|UserUnavailable/i.test(x.message)) return 'not_found';
+    }
+    return null;
+  }
+  /** Someone's profile and (unless light) Posts tab and (selectively) FollowersYouKnow. */
   async function profileRead(cmd) {
     const api = feedApi();
-    if (!feed.users || !feed.tweets) throw new Error("X changed: the profile endpoints were not found");
+    if (!feed.users || (!cmd.light && !feed.tweets)) throw new Error("X changed: the profile endpoints were not found");
     if (!/^\d{1,25}$/.test(String(cmd.user))) throw new Error('not a user id');
     const users = api.withEndpoint(feed.users);
-    const tweets = api.withEndpoint(feed.tweets);
-    const [u, t] = await Promise.all([users.fetchOneUser({ user_id: cmd.user }), sleep(human(80, 300)).then(() => tweets.fetchUserTweets({ count: 20, cursor: undefined, userId: cmd.user }))]);
+    let u;
+    try {
+      u = await users.fetchOneUser({ user_id: cmd.user });
+    } catch (e) {
+      const deferMs = xDeferMs(e);
+      if (deferMs) return { deferMs };
+      const gone = xGoneOf(null, e);
+      if (gone) return { gone };
+      throw new Error(xError(e).message);
+    }
+    const gone = xGoneOf(u, null);
+    if (gone) return { gone };
     feed.lastUser = u;
-    feed.lastTweets = t;
+    let t = null;
+    if (!cmd.light) {
+      const tweets = api.withEndpoint(feed.tweets);
+      try {
+        await sleep(human(80, 300));
+        t = await tweets.fetchUserTweets({ count: 20, cursor: undefined, userId: cmd.user });
+        feed.lastTweets = t;
+      } catch (e) {
+        const deferMs = xDeferMs(e);
+        if (deferMs) return { deferMs };
+        throw new Error(xError(e).message);
+      }
+    }
     let mutuals = null;
-    if (!cmd.self) {
+    const wantMutuals = !cmd.self && (cmd.light ? cmd.mutuals === true : cmd.mutuals !== false);
+    if (wantMutuals) {
       try {
         await sleep(human(150, 400));
         mutuals = await callFollows('mutuals', { userId: String(cmd.user), count: 20 });
         feed.lastFollows = mutuals;
       } catch (e) {
+        const deferMs = xDeferMs(e);
+        if (deferMs) return { deferMs };
         log('debug', 'profile mutuals skipped: ' + xError(e).message);
       }
     }
-    return { user: copyFeed(u, 'user'), tweets: copyFeed(t, 'tweets'), ...(mutuals ? { mutuals: copyFeed(mutuals, 'follows') } : {}) };
+    return {
+      user: copyFeed(u, 'user'),
+      ...(t ? { tweets: copyFeed(t, 'tweets') } : {}),
+      ...(mutuals ? { mutuals: copyFeed(mutuals, 'follows') } : {}),
+    };
   }
   /** One person as their profile's head asks for them, by id or by handle: nothing else is read, nobody is told. */
   async function userRead(cmd) {
@@ -3613,7 +3686,14 @@
     if (cmd.which !== 'following' && cmd.which !== 'followers' && cmd.which !== 'mutuals') throw new Error('not a follow list');
     if (cmd.cursor !== undefined && (typeof cmd.cursor !== 'string' || !cmd.cursor || cmd.cursor.length > 2000)) throw new Error('not a cursor');
     const count = Math.min(Math.max(Math.floor(Number(cmd.count)) || 20, 1), 100);
-    const res = await callFollows(cmd.which, { userId: String(cmd.user), count, cursor: cmd.cursor || undefined });
+    let res;
+    try {
+      res = await callFollows(cmd.which, { userId: String(cmd.user), count, cursor: cmd.cursor || undefined });
+    } catch (e) {
+      const deferMs = xDeferMs(e);
+      if (deferMs) return { deferMs };
+      throw e;
+    }
     feed.lastFollows = res;
     return { timeline: copyFeed(res, 'follows') };
   }

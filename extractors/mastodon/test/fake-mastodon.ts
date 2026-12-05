@@ -232,7 +232,18 @@ export function startFakeMastodon(opts: { self: string; selfToken?: string } = {
       const id = u.searchParams.get('id[]');
       return json([{ id, following: id === '2', followed_by: id === '2', requested: false, blocking: false }]);
     }
-    let m = p.match(/^\/api\/v1\/accounts\/(\w+)\/statuses$/);
+    if (p === '/api/v1/accounts/familiar_followers') {
+      const id = u.searchParams.get('id[]') ?? '';
+      const fam = [...accounts.values()].filter((x) => x.id !== viewer && x.id !== id && x.id === '2').map((x) => accountJson(x.id));
+      return json([{ id, accounts: fam }]);
+    }
+    if (p === '/api/v1/blocks') return json([]);
+    let m = p.match(/^\/api\/v1\/accounts\/(\w+)\/following$/);
+    if (m) {
+      const list = [...accounts.values()].filter((x) => x.id === '2').map((x) => accountJson(x.id));
+      return json(list);
+    }
+    m = p.match(/^\/api\/v1\/accounts\/(\w+)\/statuses$/);
     if (m) {
       const id = m[1];
       const list = [...statuses.values()].filter((s) => s.account === id).sort((a, b) => Number(b.id) - Number(a.id));

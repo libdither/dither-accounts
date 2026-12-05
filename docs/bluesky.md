@@ -56,9 +56,9 @@ the app password; the sign-in steps above stay the same apart from step 2.
 | `publish` | An `app.bsky.feed.post` record. Its length is checked first as Bluesky counts it: 300 graphemes. Links, `@handles` (each resolved to its DID; one that resolves to nobody stays words) and `#tags` become facets, by UTF-8 byte offsets. A reply carries `reply.root` and `reply.parent` (each a uri and cid; the root is the parent's root). `quote`: an `app.bsky.embed.record` (refused when its author turned quoting off); `media`: up to 4 pictures (JPEG, PNG, WebP, GIF; 1 MB each, not resized), each through `com.atproto.repo.uploadBlob`, as `app.bsky.embed.images`, or `recordWithMedia` with a quote. `replies` `following` or `mentioned` adds a thread gate (`app.bsky.feed.threadgate`, same rkey) on a new post; `verified` is refused. `title`, `place`, `warning` and videos are refused. Bluesky takes no idempotency key: the same command id twice in one run makes one post. |
 | `unpublish` | `deleteRecord` of your own post (and its thread gate); already gone counts as deleted; someone else's is refused. |
 | `postReactors` | `app.bsky.feed.getLikes` or `getRepostedBy`, 50 a page, `more` Bluesky's cursor, with whether you follow each and they follow you. |
-| `profile` | `app.bsky.actor.getProfile` by handle or DID, and `app.bsky.feed.getAuthorFeed` (posts and their own threads, a pinned post first): bio, counts, whether you follow each other, the DID as a fact. |
+| `profile` | `app.bsky.actor.getProfile` by handle or DID, plus (unless `light: true`) `app.bsky.feed.getAuthorFeed` (posts and their own threads, a pinned post first) and (unless `mutuals: false`) `app.bsky.graph.getKnownFollowers`: bio, counts, whether you follow each other, mutual friends, the DID as a fact. |
 
-Capabilities: `history`, `profile`, `posts`, `postActions`, `publish`, `postReactors`, `home`, `unpublish`, `postMedia`.
+Capabilities: `history`, `profile`, `posts`, `postActions`, `publish`, `postReactors`, `home`, `unpublish`, `postMedia`, `relationships` (synced on start from `app.bsky.graph.getFollows` and `app.bsky.graph.getBlocks`).
 
 ## Facts and ids
 

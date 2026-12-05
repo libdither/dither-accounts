@@ -289,13 +289,16 @@ export interface FeedReply {
 }
 /** A profile read's answer: the user lookup's result, the Posts tab's timeline, and (for others) FollowersYouKnow, whitelisted. */
 export interface ProfileReply {
-  user: unknown;
-  tweets: unknown;
+  user?: unknown;
+  tweets?: unknown;
   mutuals?: unknown;
+  deferMs?: number;
+  gone?: 'deleted' | 'suspended' | 'not_found';
 }
 /** One page of Following, Followers or FollowersYouKnow, whitelisted. */
 export interface FollowsReply {
-  timeline: unknown;
+  timeline?: unknown;
+  deferMs?: number;
 }
 /** A post read's answer: the post page's (TweetDetail) conversation timeline, whitelisted. */
 export interface PostReply {
@@ -349,7 +352,7 @@ export type ReplyControl = 'my_network' | 'by_invitation' | 'verified';
 
 export type Down =
   | { kind: 'feed'; count: number; cursor?: string }
-  | { kind: 'profile'; user: string; self?: boolean }
+  | { kind: 'profile'; user: string; self?: boolean; light?: boolean; mutuals?: boolean }
   | { kind: 'follows'; user: string; which: 'following' | 'followers' | 'mutuals'; count: number; cursor?: string }
   | { kind: 'post'; post: string; cursor?: string }
   | { kind: 'postAct'; post: string; act: 'like' | 'unlike' | 'repost' | 'unrepost' | 'bookmark' | 'unbookmark' }

@@ -308,6 +308,14 @@ it(
     const me = await call('profile', { who: SELF.id });
     expect(me.friends).toEqual([CARA.id, ANN.id]);
     expect(me.mutualFriends).toBeUndefined();
+    // Light profile read: skips UserTweets and (with mutuals: false) FollowersYouKnow; unknown user returns gone tombstone.
+    const beforeLight = fake.calls.filter((c) => c.op === 'graphql' && (c.name === 'UserTweets' || c.name === 'FollowersYouKnow')).length;
+    const light = await call('profile', { who: CARA.id, light: true, mutuals: false });
+    expect(light).toMatchObject({ displayName: CARA.name, handle: CARA.handle });
+    expect(light.posts).toBeUndefined();
+    expect(light.mutualFriends).toBeUndefined();
+    expect(fake.calls.filter((c) => c.op === 'graphql' && (c.name === 'UserTweets' || c.name === 'FollowersYouKnow')).length).toBe(beforeLight);
+    expect(await call('profile', { who: '9999', light: true })).toEqual({ gone: 'not_found' });
     await expect(call('profile', { who: '9999' })).rejects.toThrow();
     expect(fake.calls.filter((c) => c.op === 'notifications.seen')).toEqual([]);
   },

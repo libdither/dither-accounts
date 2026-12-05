@@ -27,6 +27,8 @@ export interface LSContact {
   username?: string;
   profilePictureUrl?: string;
   contactType?: number;
+  friendshipStatus?: number;
+  blockedByViewerStatus?: number;
 }
 export interface LSParticipant {
   threadKey: string;
@@ -226,7 +228,7 @@ export const SPECS = {
     req: { threadKey: 'string', threadType: 'number' },
     opt: { threadName: 'string', threadPictureUrl: 'string', lastActivityTimestampMs: 'number', lastReadWatermarkTimestampMs: 'number', muteExpireTimeMs: 'number', folderName: 'string', parentThreadKey: 'string', unreadMessageCount: 'number', isHidden: 'boolean', threadDescription: 'string' },
   },
-  'ls.contact': { req: { id: 'string' }, opt: { name: 'string', firstName: 'string', username: 'string', profilePictureUrl: 'string', contactType: 'number' } },
+  'ls.contact': { req: { id: 'string' }, opt: { name: 'string', firstName: 'string', username: 'string', profilePictureUrl: 'string', contactType: 'number', friendshipStatus: 'number', blockedByViewerStatus: 'number' } },
   'ls.participant': { req: { threadKey: 'string', contactId: 'string' }, opt: { readWatermarkTimestampMs: 'number', deliveredWatermarkTimestampMs: 'number', nickname: 'string', isAdmin: 'boolean' } },
   'ls.message': {
     req: { threadKey: 'string', messageId: 'string', timestampMs: 'number', senderId: 'string' },

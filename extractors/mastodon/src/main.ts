@@ -34,7 +34,7 @@ const PAGE = 40;
 const MAX_PAGES = 10;
 const OOB = 'urn:ietf:wg:oauth:2.0:oob';
 const SCOPES = 'read write follow';
-const CAPABILITIES: P.Capability[] = ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia', 'postBookmarks'];
+const CAPABILITIES: P.Capability[] = ['history', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'home', 'unpublish', 'postMedia', 'postBookmarks', 'relationships'];
 
 type Phase = 'starting' | 'signin' | 'unreachable' | 'online';
 interface Secret {
@@ -58,12 +58,16 @@ let timer: Timer | undefined;
 let failures = 0;
 let polls = 0;
 let lastPollAt: number | null = null;
+let syncedLinks: P.RelationshipFact[] | null = null;
 
 const link = linkHub({
   onConnect: () => {
     link.emit({ t: 'hello', network: 'mastodon', version: '1', capabilities: CAPABILITIES });
     status();
-    if (phase === 'online') link.emit({ t: 'conversation', conversation: feedConversation(ctx.self) });
+    if (phase === 'online') {
+      link.emit({ t: 'conversation', conversation: feedConversation(ctx.self) });
+      if (syncedLinks) link.emit({ t: 'relationships', list: syncedLinks });
+    }
   },
   onCommand: (cmd) => command(cmd),
   onShutdown: () => save(),
@@ -227,6 +231,7 @@ async function check(my: number) {
     setPhase('online');
     link.emit({ t: 'identity', identity: identityOf(me, ctx) });
     link.emit({ t: 'conversation', conversation: feedConversation(ctx.self) });
+    void syncRelationships(my);
     void tick(my);
   } catch (e) {
     if (my !== gen) return;
@@ -362,7 +367,7 @@ async function command(cmd: P.AdapterCommand): Promise<unknown> {
     case 'postReactors':
       return ask(() => reactors(cmd.post, cmd.kind, cmd.cursor));
     case 'profile':
-      return ask(() => profile(cmd.who));
+      return ask(() => profile(cmd.who, { light: cmd.light, mutuals: cmd.mutuals }));
     default:
       throw new RefusalError(`A Mastodon account does not do ${cmd.t}`, 400);
   }
@@ -557,32 +562,105 @@ async function reactors(post: string, kind: 'like' | 'repost', cursor?: string):
   return { who, more: list.length && next ? next : null };
 }
 
-async function profile(who: string): Promise<P.PersonAbout> {
+/** Sync the account's following and block lists via Mastodon's official REST API (capped at 30 pages). */
+async function syncRelationships(my: number) {
+  if (!me?.id) return;
+  const byId = new Map<string, P.LinkRelationship>();
+  const people = new Map<string, P.IdentityFact>();
+  let followingOk = false;
+  let maxId: string | null = null;
+  for (let page = 0; page < 30; page++) {
+    if (my !== gen) return;
+    let r: { body: any; headers: Headers };
+    try {
+      r = await api.req('GET', `/api/v1/accounts/${me.id}/following`, { query: { limit: 80, ...(maxId ? { max_id: maxId } : {}) } });
+    } catch {
+      return;
+    }
+    followingOk = true;
+    const list: any[] = Array.isArray(r.body) ? r.body : [];
+    for (const a of list) {
+      const ident = identityOf(a, ctx);
+      if (ident.nativeId === ctx.self) continue;
+      people.set(ident.nativeId, ident);
+      byId.set(ident.nativeId, 'following');
+    }
+    maxId = list.length ? queryParam(parseLink(r.headers.get('link')).next, 'max_id') : null;
+    if (!maxId) break;
+  }
+  if (!followingOk || my !== gen) return;
+  let bMax: string | null = null;
+  for (let page = 0; page < 10; page++) {
+    if (my !== gen) return;
+    const r: { body: any; headers: Headers } | null = await api.req('GET', '/api/v1/blocks', { query: { limit: 80, ...(bMax ? { max_id: bMax } : {}) } }).catch(() => null);
+    if (!r) break;
+    const list: any[] = Array.isArray(r.body) ? r.body : [];
+    for (const a of list) {
+      const ident = identityOf(a, ctx);
+      if (ident.nativeId === ctx.self) continue;
+      people.set(ident.nativeId, ident);
+      byId.set(ident.nativeId, 'blocked');
+    }
+    bMax = list.length ? queryParam(parseLink(r.headers.get('link')).next, 'max_id') : null;
+    if (!bMax) break;
+  }
+  if (my !== gen) return;
+  emitPeople(people);
+  syncedLinks = [...byId.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([identity, relationship]) => ({ identity, relationship }));
+  link.emit({ t: 'relationships', list: syncedLinks });
+}
+
+async function profile(who: string, opts: { light?: boolean; mutuals?: boolean } = {}): Promise<P.PersonAbout> {
   const at = who.replace(/^@/, '');
   const [user, domain] = [at.slice(0, at.lastIndexOf('@')), at.slice(at.lastIndexOf('@') + 1)];
   let a: any;
   try {
     a = (await api.req('GET', '/api/v1/accounts/lookup', { query: { acct: domain === ctx.domain && user ? user : at } })).body;
   } catch (e) {
+    if (e instanceof ApiError && e.failure === 'rate') return { deferMs: e.retryAt ? Math.max(60_000, e.retryAt - Date.now()) : 15 * 60_000 };
     if (!(e instanceof ApiError && e.failure === 'missing')) throw e;
     // Someone the server has not heard of yet: asked by address, it fetches them.
     const s = (await api.req('GET', '/api/v2/search', { query: { q: `@${at}`, type: 'accounts', resolve: true, limit: 1 } })).body;
     a = s?.accounts?.[0];
-    if (!a) throw new RefusalError(`${ctx.host} cannot find @${at}`, 404);
+    if (!a) {
+      if (opts.light) return { gone: 'not_found' };
+      throw new RefusalError(`${ctx.host} cannot find @${at}`, 404);
+    }
   }
-  const [rel, pinned, recent] = await Promise.all([
-    acctOf(a, ctx) === ctx.self ? Promise.resolve(null) : api.req('GET', '/api/v1/accounts/relationships', { query: { 'id[]': [String(a.id)] } }).then((r) => r.body?.[0] ?? null, () => null),
-    api.req('GET', `/api/v1/accounts/${a.id}/statuses`, { query: { pinned: true, limit: 5 } }).then((r) => (Array.isArray(r.body) ? r.body : []), () => []),
-    api.req('GET', `/api/v1/accounts/${a.id}/statuses`, { query: { limit: 20 } }).then((r) => (Array.isArray(r.body) ? r.body : []), () => []),
+  const isSelf = acctOf(a, ctx) === ctx.self;
+  const [rel, fam, pinned, recent] = await Promise.all([
+    isSelf ? Promise.resolve(null) : api.req('GET', '/api/v1/accounts/relationships', { query: { 'id[]': [String(a.id)] } }).then((r) => r.body?.[0] ?? null, () => null),
+    !isSelf && opts.mutuals !== false
+      ? api.req('GET', '/api/v1/accounts/familiar_followers', { query: { 'id[]': [String(a.id)] } }).then((r) => r.body?.[0]?.accounts ?? [], () => [])
+      : Promise.resolve([]),
+    opts.light ? Promise.resolve(null) : api.req('GET', `/api/v1/accounts/${a.id}/statuses`, { query: { pinned: true, limit: 5 } }).then((r) => (Array.isArray(r.body) ? r.body : []), () => []),
+    opts.light ? Promise.resolve(null) : api.req('GET', `/api/v1/accounts/${a.id}/statuses`, { query: { limit: 20 } }).then((r) => (Array.isArray(r.body) ? r.body : []), () => []),
   ]);
   const people = new Map<string, P.IdentityFact>();
   const ident = identityOf(a, ctx);
   people.set(ident.nativeId, ident);
-  const pins = pinned.map((s: any) => ({ ...postOf(s, ctx, people), pinned: true }));
-  const pinnedIds = new Set(pins.map((p: P.PostFact) => p.id));
-  const posts = [...pins, ...recent.map((s: any) => postOf(s, ctx, people)).filter((p: P.PostFact) => !pinnedIds.has(p.id))].slice(0, 20);
+  const mutualFriends: string[] = [];
+  for (const f of Array.isArray(fam) ? fam : []) {
+    const fi = identityOf(f, ctx);
+    if (fi.nativeId === ctx.self || fi.nativeId === ident.nativeId) continue;
+    people.set(fi.nativeId, fi);
+    if (!mutualFriends.includes(fi.nativeId)) mutualFriends.push(fi.nativeId);
+  }
+  let posts: P.PostFact[] | undefined;
+  if (!opts.light && pinned !== null && recent !== null) {
+    const pins = pinned.map((s: any) => ({ ...postOf(s, ctx, people), pinned: true }));
+    const pinnedIds = new Set(pins.map((p: P.PostFact) => p.id));
+    posts = [...pins, ...recent.map((s: any) => postOf(s, ctx, people)).filter((p: P.PostFact) => !pinnedIds.has(p.id))].slice(0, 20);
+  }
+  const friends = isSelf && syncedLinks ? syncedLinks.filter((l) => l.relationship === 'following').map((l) => l.identity) : undefined;
   emitPeople(people);
-  return { ...personAbout(a, ctx, rel), posts };
+  return {
+    ...personAbout(a, ctx, rel),
+    ...(a.suspended ? { gone: 'suspended' as const } : {}),
+    ...(mutualFriends.length ? { mutualFriends } : {}),
+    ...(friends?.length ? { friends } : {}),
+    ...(posts !== undefined ? { posts } : {}),
+  };
 }
 
 process.on('unhandledRejection', (e) => link.log('error', `unhandled rejection: ${String((e as any)?.stack ?? e)}`));

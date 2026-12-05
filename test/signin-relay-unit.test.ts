@@ -78,7 +78,7 @@ function registry() {
   const store = new Store(':memory:');
   const kinds = new Map<string, Kind>([
     ['luma', kindOf({ kind: 'luma', name: 'Luma', interfaces: [], entry: '', signIn: { sites: ['https://luma.com'] } }, '')],
-    ['cloudflare', kindOf({ kind: 'cloudflare', name: 'Cloudflare', interfaces: [], entry: '', signIn: { sites: ['https://dash.cloudflare.com', 'https://one.dash.cloudflare.com', 'https://sso.cloudflare.com', 'https://api.cloudflare.com'] } }, '')],
+    ['cloudflare', kindOf({ kind: 'cloudflare', name: 'Cloudflare', interfaces: [], entry: '', signIn: { sites: ['https://dash.cloudflare.com', 'https://one.dash.cloudflare.com', 'https://sso.cloudflare.com', 'https://api.cloudflare.com', 'https://oidc.iam.cfapi.net'] } }, '')],
     ['google', kindOf({ kind: 'google', name: 'Google', interfaces: [], entry: '', signsIn: ['google'] }, '')],
     ['github-web', kindOf({ kind: 'github-web', name: 'GitHub (browser)', interfaces: [], entry: '', signsIn: ['github'] }, '')],
     ['imap', kindOf({ kind: 'imap', name: 'IMAP', interfaces: [], entry: '' }, '')],
@@ -244,7 +244,8 @@ test('GitHub sign-in relay: Cloudflare sites match, github-web answers, and cros
     });
     expect(c.choices).toEqual([{ id: 'acc-gh1', label: 'github-web acc-gh1', who: 'octocat', online: true }]);
 
-    // Other Cloudflare origins also match; unrelated sites do not.
+    // Other Cloudflare origins (including its OIDC callback host) also match; unrelated sites do not.
+    expect(r.relays.choices('acc-cf', { url: link({ ...CF_GH, redirect_uri: 'https://oidc.iam.cfapi.net/cb' }, GH_BASE) }).site).toBe('https://oidc.iam.cfapi.net');
     expect(r.relays.choices('acc-cf', { url: link({ ...CF_GH, redirect_uri: 'https://sso.cloudflare.com/cb' }, GH_BASE) }).site).toBe('https://sso.cloudflare.com');
     expect(() => r.relays.choices('acc-cf', { url: link({ ...CF_GH, redirect_uri: 'https://evil.example.com/cb' }, GH_BASE) })).toThrow('not for this account');
 

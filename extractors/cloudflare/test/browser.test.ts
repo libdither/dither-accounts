@@ -29,6 +29,7 @@ test('manifest and extension permissions cover Cloudflare Dashboard and Zero Tru
       'https://one.dash.cloudflare.com',
       'https://sso.cloudflare.com',
       'https://api.cloudflare.com',
+      'https://oidc.iam.cfapi.net',
     ],
   });
   expect(manifest.add?.blurb).toContain('Cloudflare');

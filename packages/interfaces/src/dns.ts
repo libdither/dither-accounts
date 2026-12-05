@@ -1,6 +1,7 @@
 /**
  * `dns`: a DNS host's zones and their records (docs/njalla.md). Read lists them; write adds, changes and removes
- * records. Nothing here registers, renews or transfers a domain, changes its name servers, or makes API tokens.
+ * records; manage changes a domain's authoritative nameservers. Nothing here registers, renews or transfers a domain,
+ * or makes API tokens.
  *
  * Names are relative to the zone, as DNS hosts' panels show them: `@` is the zone itself, `www` is www.<zone>. A full
  * name (www.example.com, or with its final dot) is taken too and made relative. Types are upper case (A, AAAA, CNAME,
@@ -46,6 +47,7 @@ export const dns = iface({
   levels: {
     read: 'See your domains and their DNS records',
     write: "Add, change and remove your domains' DNS records",
+    manage: "Change a domain's authoritative nameservers",
   },
   ops: {
     'dns.zones': op('read', 'Your domains (the ones the account may touch)', s.object({}), s.typed<{ zones: DnsZone[] }>()),
@@ -64,10 +66,16 @@ export const dns = iface({
       s.object(record),
       s.typed<{ record: DnsRecord; changed: boolean; removed: string[] }>(),
     ),
+    'dns.nameservers': op(
+      'manage',
+      "Set a domain's authoritative nameservers (an empty list resets to the host's default nameservers)",
+      s.object({ zone: s.string, nameservers: s.array(s.string) }),
+      s.typed<{ zone: string; nameservers: string[] }>(),
+    ),
   },
   events: {
     hello: ev('The extractor started', s.typed<Record<string, unknown>>(), true),
     status: ev("The account's state", s.typed<Record<string, unknown>>(), true),
-    'dns.changed': ev("A domain's records were changed through this account", s.typed<{ zone: string }>()),
+    'dns.changed': ev("A domain's records or nameservers were changed through this account", s.typed<{ zone: string }>()),
   },
 });

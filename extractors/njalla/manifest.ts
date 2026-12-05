@@ -9,8 +9,8 @@ export default {
   add: {
     blurb:
       "Your Njalla domains' DNS records, for apps (and the command line's scripts/dns.ts) to read and change. It needs an API token: " +
-      'njal.la → Settings → API → Add token. Restrict it there to the domains it may touch if you like. It only lists, adds, changes ' +
-      'and removes records: it never registers, renews or transfers a domain, and never makes tokens.',
+      'njal.la → Settings → API → Add token. Restrict it there to the domains it may touch if you like. It lists, adds, changes ' +
+      'and removes records (and, at manage level, sets nameservers): it never registers, renews or transfers a domain, and never makes tokens.',
     fields: [
       {
         key: 'token',

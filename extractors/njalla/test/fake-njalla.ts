@@ -1,7 +1,7 @@
 /**
- * A stand-in for Njalla's JSON-RPC API (https://njal.la/api/1/): tokens, domains and their records, and the five
- * record methods the njalla kind sends. Errors come the way Njalla sends them: HTTP 200 with `{ error: { code,
- * message } }`. Every request is kept (method, params, token) so tests can see what went out.
+ * A stand-in for Njalla's JSON-RPC API (https://njal.la/api/1/): tokens, domains and their records and nameservers,
+ * and the record + `edit-domain` methods the njalla kind sends. Errors come the way Njalla sends them: HTTP 200 with
+ * `{ error: { code, message } }`. Every request is kept (method, params, token) so tests can see what went out.
  */
 export interface FakeRecord {
   id: string;
@@ -19,6 +19,7 @@ export interface FakeNjalla {
   revoke(token: string): void;
   addDomain(name: string, records?: Omit<FakeRecord, 'id'>[]): void;
   records(domain: string): FakeRecord[];
+  nameservers(domain: string): string[];
   calls: { method: string; params: Record<string, any>; token: string | null }[];
   /** The next answers are this HTTP status instead. */
   failNext(status: number, times?: number): void;
@@ -30,6 +31,7 @@ const TTLS = [60, 300, 900, 3600, 10800, 21600, 86400];
 export function startFakeNjalla(): FakeNjalla {
   const tokens = new Map<string, string[] | null>();
   const domains = new Map<string, FakeRecord[]>();
+  const ns = new Map<string, string[]>();
   const calls: FakeNjalla['calls'] = [];
   let nextId = 1000;
   let fail: { status: number; times: number } | null = null;
@@ -100,6 +102,15 @@ export function startFakeNjalla(): FakeNjalla {
           r.splice(i, 1);
           return ok({});
         }
+        case 'edit-domain': {
+          const r = recs();
+          if (r === 'denied') return err(403, 'Permission denied');
+          if (!r) return err(404, 'Domain not found');
+          if (!Array.isArray(p.nameservers)) return err(400, 'Invalid nameservers');
+          const list = p.nameservers.map((x: unknown) => String(x));
+          ns.set(domain, list);
+          return ok({ domain, nameservers: list });
+        }
         default:
           return err(400, `Unknown method ${method}`);
       }
@@ -110,8 +121,12 @@ export function startFakeNjalla(): FakeNjalla {
     url: `http://127.0.0.1:${server.port}/api/1/`,
     addToken: (t, d) => tokens.set(t, d ?? null),
     revoke: (t) => tokens.delete(t),
-    addDomain: (name, records = []) => domains.set(name, records.map((r) => ({ ...r, id: String(nextId++) }))),
+    addDomain: (name, records = []) => {
+      domains.set(name, records.map((r) => ({ ...r, id: String(nextId++) })));
+      ns.set(name, []);
+    },
     records: (d) => domains.get(d) ?? [],
+    nameservers: (d) => ns.get(d) ?? [],
     calls,
     failNext: (status, times = 1) => (fail = { status, times }),
     stop: () => server.stop(true),

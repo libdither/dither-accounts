@@ -7,6 +7,8 @@
  *   bun scripts/dns.ts add <zone> <name> <type> <content> [--ttl N] [--prio N]
  *   bun scripts/dns.ts edit <zone> <id> [--content X] [--ttl N] [--prio N]
  *   bun scripts/dns.ts remove <zone> <id>
+ *   bun scripts/dns.ts nameservers <zone> <ns1> <ns2>…                          set authoritative nameservers (manage)
+ *   bun scripts/dns.ts nameservers <zone> --reset                               reset to host's default nameservers (manage)
  *   bun scripts/dns.ts wait <fqdn> <type> [content] [--timeout S]               until public DNS (1.1.1.1 over HTTPS) answers so
  *   bun scripts/dns.ts status                                                    this tool's grant and requests
  *
@@ -17,7 +19,8 @@
  * It is an app like any other, named "dns-cli": the first run registers it with a request for `dns` at write and keeps
  * its token in ~/.config/dither-accounts/dns-cli.json (0600; $DITHER_DNS_CLI_FILE to put it elsewhere). The request
  * waits on the manager's page (Apps), or `bun packages/manager/src/cli.ts approve <request>`; until it is approved
- * every command says so and exits 2. Names are relative to the zone (`@`, `www`), or full names.
+ * every command says so and exits 2. `nameservers` needs a `manage` grant (raise dns-cli's grant on the manager page).
+ * Names are relative to the zone (`@`, `www`), or full names.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -43,7 +46,7 @@ const die = (msg: string, code = 1): never => {
   console.error(msg);
   process.exit(code);
 };
-const usage = () => die(readFileSync(import.meta.path, 'utf8').split('\n').slice(1, 22).map((l) => l.replace(/^ \* ?/, '')).join('\n'));
+const usage = () => die(readFileSync(import.meta.path, 'utf8').split('\n').slice(1, 25).map((l) => l.replace(/^ \* ?/, '')).join('\n'));
 
 interface Creds {
   url: string;
@@ -170,12 +173,35 @@ async function main() {
         out = await client.call(dns, acc!.id, 'dns.remove', { zone: z, id: args[1] });
         if (!json) console.log(`removed ${args[1]}`);
         break;
+      case 'nameservers': {
+        need(1);
+        let nameservers: string[];
+        if (flag('reset')) {
+          if (args.length > 1) die('nameservers: --reset takes only the zone, no nameservers');
+          nameservers = [];
+        } else {
+          need(2);
+          nameservers = args.slice(1);
+        }
+        out = await client.call(dns, acc!.id, 'dns.nameservers', { zone: z, nameservers });
+        if (!json) {
+          const o = out as { zone: string; nameservers: string[] };
+          console.log(o.nameservers.length ? `nameservers for ${o.zone}: ${o.nameservers.join(', ')}` : `nameservers for ${o.zone}: reset to defaults`);
+        }
+        break;
+      }
       default:
         usage();
     }
     if (json) console.log(JSON.stringify(out, null, 2));
   } catch (e) {
-    if (e instanceof CallFailed) die(`${cmd}: ${e.message} (${e.code}${e.status ? ` ${e.status}` : ''})`);
+    if (e instanceof CallFailed) {
+      const hint =
+        cmd === 'nameservers' && e.code === 'denied'
+          ? "\n(changing nameservers needs a dns grant at 'manage'; raise dns-cli's grant on the manager page)"
+          : '';
+      die(`${cmd}: ${e.message} (${e.code}${e.status ? ` ${e.status}` : ''})${hint}`);
+    }
     throw e;
   } finally {
     client.close();

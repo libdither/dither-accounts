@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AdapterEvent, Capability } from '@dither-chat/protocol';
 import { type AdapterHost, CAPABILITIES, SignalAdapter } from '../src/adapter.ts';
-import type { CallsHost, DesktopApp, DesktopOptions, HookEvent } from '../src/desktop/desktop.ts';
+import { type CallsHost, type DesktopApp, type DesktopOptions, type HookEvent, SignalDesktop } from '../src/desktop/desktop.ts';
 import { fakeLog } from './fake-log.ts';
 
 const FAKE = join(import.meta.dir, 'fake-signal-cli.ts');
@@ -393,6 +393,28 @@ describe('a calls-only account (the call lab): Signal Desktop alone, no signal-c
       expect(w2.desk!.callActiveLog.at(-1)).toBe(false);
     } finally {
       await done(w2);
+    }
+  });
+
+  test('SignalDesktop keeps freezing off by default and opts in via config or DITHER_SIGNAL_FREEZE', () => {
+    const prev = process.env.DITHER_SIGNAL_FREEZE;
+    const make = (freezeIdleMs?: number) =>
+      new SignalDesktop({ accountDir: dir, log: () => {}, onEvent: () => {}, onChange: () => {}, ...(freezeIdleMs !== undefined ? { freezeIdleMs } : {}) }) as unknown as {
+        freezeIdleMs: number;
+      };
+    try {
+      delete process.env.DITHER_SIGNAL_FREEZE;
+      expect(make().freezeIdleMs).toBe(0);
+      expect(make(90_000).freezeIdleMs).toBe(90_000);
+      process.env.DITHER_SIGNAL_FREEZE = '1';
+      expect(make().freezeIdleMs).toBe(120_000);
+      process.env.DITHER_SIGNAL_FREEZE = '45';
+      expect(make().freezeIdleMs).toBe(45_000);
+      process.env.DITHER_SIGNAL_FREEZE = '0';
+      expect(make().freezeIdleMs).toBe(0);
+    } finally {
+      if (prev === undefined) delete process.env.DITHER_SIGNAL_FREEZE;
+      else process.env.DITHER_SIGNAL_FREEZE = prev;
     }
   });
 });

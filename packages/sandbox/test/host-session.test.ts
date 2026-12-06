@@ -28,7 +28,7 @@ import { rfbBanner } from '../../browser/test/inet.ts';
 
 process.env.DITHER_DISPLAY_CLAIMS ??= mkdtempSync(join(tmpdir(), 'display-claims-sbx-session-'));
 
-const base = why('the native-app sandbox with PulseAudio', sandbox && !!tryBin(BINS.pulseaudio, () => {}));
+const base = why('the native-app sandbox with PipeWire', sandbox && !!tryBin(BINS.pipewire, () => {}) && !!tryBin(BINS.wireplumber, () => {}) && !!tryBin(BINS.pulseaudio, () => {}));
 const BACKENDS = (['x11', 'tigervnc', 'kasmvnc', 'wayland', 'wayland-tigervnc'] as const satisfies readonly DisplayBackend[]).filter((b) => base && (b === 'x11' || why(`${b}'s server`, hasBackend(b))));
 
 const AUDIO: AudioDevices = { sinks: [{ name: 'speakers', description: 'Speakers' }], sources: [{ name: 'mic', from: 'speakers', description: 'Microphone' }], defaultSink: 'speakers', defaultSource: 'mic' };
@@ -214,7 +214,7 @@ describe.skipIf(!base)("a native-app sandbox and the machine's session", () => {
           // Everything started outside bubblewrap: the sandbox's own runtime directory, none of the stand-in's addresses.
           const procs = (sb as unknown as { procs: { name: string; proc: Subprocess }[] }).procs.filter((p) => p.proc.exitCode === null);
           const names = procs.map((p) => p.name);
-          expect(names).toEqual(expect.arrayContaining(['app', 'dbus-daemon', 'pulseaudio', ...sb.screen!.procNames]));
+          expect(names).toEqual(expect.arrayContaining(['app', 'dbus-daemon', 'pipewire', 'wireplumber', 'pipewire-pulse', ...sb.screen!.procNames]));
           const own = [sb.run, sb.screen!.runtimeDir!];
           for (const p of procs) {
             // pasta's own environment cannot be read (it makes itself undumpable): the app's is then that of

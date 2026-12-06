@@ -119,15 +119,36 @@ export interface AudioDevices {
   defaultSource?: string;
 }
 
-/** The PulseAudio script for a sandbox's audio devices (no default.pa: nothing of the machine's own sound). */
+/** Safe identifier alphabet for audio device names and descriptions. */
+const safeAudioName = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, '_');
+
+/** The PulseAudio script for a sandbox's audio devices (kept for compatibility). */
 export function pulseScript(a: AudioDevices, socket: string): string {
-  const q = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, '_');
   const lines = [`load-module module-native-protocol-unix socket=${socket} auth-anonymous=1`];
-  for (const k of a.sinks) lines.push(`load-module module-null-sink sink_name=${q(k.name)} rate=48000 sink_properties=device.description=${q(k.description)}`);
-  for (const s of a.sources) lines.push(`load-module module-remap-source source_name=${q(s.name)} master=${q(s.from)}.monitor source_properties=device.description=${q(s.description)}`);
-  if (a.defaultSink) lines.push(`set-default-sink ${q(a.defaultSink)}`);
-  if (a.defaultSource) lines.push(`set-default-source ${q(a.defaultSource)}`);
+  for (const k of a.sinks) lines.push(`load-module module-null-sink sink_name=${safeAudioName(k.name)} rate=48000 sink_properties=device.description=${safeAudioName(k.description)}`);
+  for (const s of a.sources) lines.push(`load-module module-remap-source source_name=${safeAudioName(s.name)} master=${safeAudioName(s.from)}.monitor source_properties=device.description=${safeAudioName(s.description)}`);
+  if (a.defaultSink) lines.push(`set-default-sink ${safeAudioName(a.defaultSink)}`);
+  if (a.defaultSource) lines.push(`set-default-source ${safeAudioName(a.defaultSource)}`);
   return `${lines.join('\n')}\n`;
+}
+
+/** WirePlumber profile for a sandbox's private PipeWire: every host hardware monitor and session hook off. */
+export function wireplumberAudioConf(): string {
+  const off = ['monitor.alsa', 'monitor.alsa-midi', 'monitor.bluez', 'monitor.bluez.midi', 'monitor.bluez-midi', 'monitor.v4l2', 'monitor.libcamera', 'support.reserve-device', 'support.logind'];
+  return `wireplumber.profiles = {\n  main = {\n${off.map((k) => `    ${k} = disabled`).join('\n')}\n  }\n}\n`;
+}
+
+/** pipewire-pulse drop-in for a sandbox's virtual sinks and monitor-remapped sources (no host devices, no client module loading). */
+export function pipewirePulseConf(a: AudioDevices, socket: string): string {
+  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const cmds: string[] = [];
+  for (const k of a.sinks) {
+    cmds.push(`  { cmd = "load-module" args = "module-null-sink sink_name=${safeAudioName(k.name)} rate=48000 sink_properties=device.description=${safeAudioName(k.description)}" }`);
+  }
+  for (const s of a.sources) {
+    cmds.push(`  { cmd = "load-module" args = "module-remap-source source_name=${safeAudioName(s.name)} master=${safeAudioName(s.from)}.monitor source_properties=device.description=${safeAudioName(s.description)}" }`);
+  }
+  return `pulse.properties = {\n  server.address = [ "unix:${esc(socket)}" ]\n  pulse.allow-module-loading = false\n  pulse.cmd.always-sink = false\n  pulse.cmd.device-manager = false\n  pulse.cmd.device-restore = false\n  pulse.cmd.stream-restore = false\n}\npulse.cmd = [\n${cmds.join('\n')}\n]\n`;
 }
 
 const HOME = '/home/user';
@@ -195,7 +216,7 @@ export class AppSandbox {
 
   async start() {
     this.killStale();
-    this.bins = sandboxBins(this.o.log, { pasta: this.network === 'pasta', pulseaudio: !!this.o.audio });
+    this.bins = sandboxBins(this.o.log, { pasta: this.network === 'pasta', audio: !!this.o.audio });
     if (this.network === 'pasta' && !this.bins.pasta) {
       this.network = 'host';
       this.o.log('warn', 'pasta is not available: the app shares the host network (and its abstract sockets)');
@@ -276,21 +297,54 @@ export class AppSandbox {
   }
 
   private async startAudio(a: AudioDevices) {
-    const dir = join(this.run, 'pulse');
-    mkdirSync(join(dir, 'home'), { recursive: true, mode: 0o700 });
-    mkdirSync(join(dir, 'rt'), { recursive: true, mode: 0o700 });
-    const script = join(dir, 'devices.pa');
-    writeFileSync(script, pulseScript(a, this.pulseSocket));
+    const dir = join(this.run, 'audio');
+    const rt = join(dir, 'rt');
+    for (const sub of ['home', 'rt', 'config/pipewire/pipewire-pulse.conf.d', 'config/wireplumber/wireplumber.conf.d', 'data', 'state', 'cache']) {
+      mkdirSync(join(dir, sub), { recursive: true, mode: 0o700 });
+    }
+    writeFileSync(join(dir, 'config/wireplumber/wireplumber.conf.d/90-sandbox.conf'), wireplumberAudioConf());
+    writeFileSync(join(dir, 'config/pipewire/pipewire-pulse.conf.d/90-sandbox.conf'), pipewirePulseConf(a, this.pulseSocket));
     rmSync(this.pulseSocket, { force: true });
-    const pa = this.spawn(
-      'pulseaudio',
-      [this.bins.pulseaudio!, '-n', '--daemonize=no', '--system=no', '--use-pid-file=no', '--exit-idle-time=-1', '--disallow-module-loading', '--log-target=stderr', '--log-level=1', '-F', script],
-      script,
-      undefined,
-      // Its own home and runtime dir: no cookie, config or socket of the machine's own sound server.
-      { HOME: join(dir, 'home'), XDG_RUNTIME_DIR: join(dir, 'rt'), XDG_CONFIG_HOME: join(dir, 'home') },
-    );
-    await this.waitFor(this.pulseSocket, pa, 8000, 'pulseaudio');
+    // Own home, runtime, and config dirs: nothing of the machine's PipeWire, PulseAudio, or D-Bus session.
+    const audioEnv: Record<string, string | undefined> = {
+      HOME: join(dir, 'home'),
+      XDG_RUNTIME_DIR: rt,
+      PIPEWIRE_RUNTIME_DIR: rt,
+      XDG_CONFIG_HOME: join(dir, 'config'),
+      XDG_DATA_HOME: join(dir, 'data'),
+      XDG_STATE_HOME: join(dir, 'state'),
+      XDG_CACHE_HOME: join(dir, 'cache'),
+      XDG_CONFIG_DIRS: undefined,
+    };
+    const pw = this.spawn('pipewire', [this.bins.pipewire!], dir, undefined, audioEnv);
+    await this.waitFor(join(rt, 'pipewire-0'), pw, 8000, 'pipewire');
+    this.spawn('wireplumber', [this.bins.wireplumber!], dir, undefined, audioEnv);
+    const pwp = this.spawn('pipewire-pulse', [this.bins.pipewirePulse!], dir, undefined, audioEnv);
+    await this.waitFor(this.pulseSocket, pwp, 8000, 'pipewire-pulse');
+    if (a.defaultSink || a.defaultSource) {
+      await this.setAudioDefaults(a, audioEnv);
+    }
+  }
+
+  /** Set default sink/source in WirePlumber's `default` metadata once WirePlumber publishes it. */
+  private async setAudioDefaults(a: AudioDevices, audioEnv: Record<string, string | undefined>) {
+    const env = cleanEnv({ ...noHostSession(this.run), ...audioEnv });
+    const entries: [string, string][] = [];
+    if (a.defaultSink) entries.push(['default.configured.audio.sink', JSON.stringify({ name: safeAudioName(a.defaultSink) })]);
+    if (a.defaultSource) entries.push(['default.configured.audio.source', JSON.stringify({ name: safeAudioName(a.defaultSource) })]);
+    const deadline = Date.now() + 8000;
+    for (const [key, val] of entries) {
+      let ok = false;
+      while (Date.now() < deadline && !this.stopped) {
+        const res = Bun.spawnSync([this.bins.pwMetadata!, '-n', 'default', '0', key, val, 'Spa:String:JSON'], { env, stdout: 'ignore', stderr: 'ignore' });
+        if (res.exitCode === 0) {
+          ok = true;
+          break;
+        }
+        await Bun.sleep(50);
+      }
+      if (!ok) this.o.log('warn', `could not set PipeWire ${key}=${val}`);
+    }
   }
 
   private appScopePrefix(): string[] {
@@ -413,7 +467,7 @@ exec "$@"
     await this.screen_?.stop().catch((e) => this.o.log('warn', `stopping the screen: ${(e as Error).message}`));
     const cg = this.appCgroup();
     if (cg) await thawCgroup(cg).catch(() => {});
-    for (const name of ['app', 'dbus-daemon', 'pulseaudio', ...(this.screen_?.procNames ?? [])]) {
+    for (const name of ['app', 'dbus-daemon', 'pipewire-pulse', 'wireplumber', 'pipewire', ...(this.screen_?.procNames ?? [])]) {
       for (const p of this.procs.filter((x) => x.name === name)) {
         try {
           p.proc.kill('SIGTERM');

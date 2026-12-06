@@ -4,6 +4,7 @@
  * socket, and the names its extensions leave in pages, made per install.
  */
 export { BinNotPrepared, BINS_ENV, type BinSpec, cleanEnv, DISPLAY_BINS, noHostSession, preparedBin, resolveBin, tryBin } from './bins.ts';
+export { CACHE_DIR_ENV, type CacheCleanup, chromiumCacheDir, clearProfileCaches, prepareCacheDir, PROFILE_CACHE_DIRS } from './cache.ts';
 export { BridgeServer, type BridgeReply, type BridgeResend, type BridgeServerOpts, type BridgeSilence, RESEND_MAX, RESEND_MS, type Reached } from './bridge.ts';
 export { DIAGNOSE_MS, diagnoseSilence, pathTemplate, type SilenceOpts } from './silence.ts';
 export { MEMORY_DISABLED_FEATURES, mergeFeatureFlags } from './flags.ts';

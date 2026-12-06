@@ -16,6 +16,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { dirname, join } from 'node:path';
 import type { Subprocess } from 'bun';
 import { type BinSpec, cleanEnv, DISPLAY_BINS, type Log, noHostSession, resolveBin } from './bins.ts';
+import { chromiumCacheDir, clearProfileCaches, prepareCacheDir } from './cache.ts';
 import type { FreeDisplay } from './display.ts';
 import { gpuFlags, MEMORY_DISABLED_FEATURES, mergeFeatureFlags } from './flags.ts';
 import { markerKey, stampExtension } from './markers.ts';
@@ -62,6 +63,8 @@ export interface SandboxOptions {
   onScreenHealth?: (h: ScreenHealth) => void;
   /** The Chromium to run; default the pinned one (resolveChromium). Tests give a stand-in. */
   chromium?: string;
+  /** Where Chromium puts its HTTP and code caches (`--disk-cache-dir`). Default: `chromiumCacheDir(accountDir)`; `null` keeps them in the profile. */
+  cacheDir?: string | null;
   log: Log;
 }
 
@@ -100,6 +103,8 @@ export class Sandbox {
   private noise = new ChromiumNoise();
   readonly profileDir: string;
   readonly extensionDir: string;
+  /** Where Chromium's `--disk-cache-dir` points, or `null` when caches stay inside the profile. */
+  readonly cacheDir: string | null;
   /** The live view: the VNC server's Unix socket, for the status's liveView.vncSocket. */
   readonly vncSocket: string;
   private screen_: Screen | null = null;
@@ -108,6 +113,7 @@ export class Sandbox {
   constructor(private opts: SandboxOptions) {
     this.profileDir = join(opts.accountDir, 'profile');
     this.extensionDir = join(opts.accountDir, 'extension');
+    this.cacheDir = opts.cacheDir !== undefined ? opts.cacheDir : chromiumCacheDir(opts.accountDir);
     this.vncSocket = opts.vncSocket ?? vncSocketPath(opts.accountDir);
   }
 
@@ -202,6 +208,12 @@ export class Sandbox {
     const worker = refreshWorker(this.opts.accountDir, this.profileDir, this.extensionDir);
     if (worker === 'cleared') this.opts.log('info', "the extension's worker is new to this profile: cleared its service workers so Chromium runs it");
     else if (worker === 'busy') this.opts.log('warn', "a browser still holds the profile: its service workers were left as they are");
+    if (this.cacheDir) {
+      prepareCacheDir(this.cacheDir);
+      const cleared = clearProfileCaches(this.profileDir, this.cacheDir);
+      if (cleared === 'removed') this.opts.log('info', 'removed stale Chromium disk caches from profile');
+      else if (cleared === 'busy') this.opts.log('warn', 'a browser still holds the profile: stale disk caches were left as they are');
+    }
     const { width, height } = this.opts;
 
     // 1. The screen and its live view: on the account's own Unix socket and no TCP port, no password (the manager
@@ -227,6 +239,7 @@ export class Sandbox {
     // 2. The browser: an ordinary window, persistent profile, our extension.
     const flags = [
       `--user-data-dir=${this.profileDir}`,
+      ...(this.cacheDir ? [`--disk-cache-dir=${this.cacheDir}`] : []),
       `--load-extension=${this.extensionDir}`,
       // newer Chromium gates --load-extension behind this feature switch
       '--disable-features=DisableLoadExtensionCommandLineSwitch',

@@ -338,6 +338,16 @@ Without it a program is looked for in its `*_BIN` override and on PATH, and one 
 once, saying how to prepare it (nix/README.md). The native apps (Signal Desktop, Telegram Desktop, Haveno) are the
 machine's own install, not pinned (nix/README.md "What is not pinned").
 
+**Disk cache.** Each browser sandbox passes `--disk-cache-dir` (`packages/browser/src/cache.ts`) pointing at
+`$XDG_CACHE_HOME/dither-accounts/chromium/<account>` (falling back to `~/.cache/dither-accounts/chromium/<account>`,
+or `DITHER_ACCOUNTS_CACHE_DIR/chromium/<account>`; set `DITHER_ACCOUNTS_CACHE_DIR=off` to keep caches inside the
+profile). That moves Chromium's HTTP `Cache` and V8 `Code Cache` out of `<account>/profile`, keeping rebuildable
+cache churn out of snapshots and backups of the data directory while leaving cookies, Local Storage and IndexedDB in
+the profile. On start, any stale `Default/Cache` and `Default/Code Cache` left in the profile from before relocation
+are removed once no live Chromium holds `SingletonLock`. Throwaway sandboxes whose account directory lives under the
+system temp directory keep their caches inside the profile unless `DITHER_ACCOUNTS_CACHE_DIR` or a temp
+`XDG_CACHE_HOME` is set.
+
 **Limits.** Discord's extension port is picked free on wayland (on x11 it comes from the display number). No
 clipboard tool is used on either backend. An extractor killed outright leaves its compositor's directory (its config
 and wayvnc's control socket); the next start on that account empties it.

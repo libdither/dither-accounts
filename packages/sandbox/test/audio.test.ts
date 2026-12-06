@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pickFreeDisplay } from '@dither-accounts/browser';
 import { sandbox, why } from '../../../test/needs.ts';
-import { BINS, resolveBin } from '../src/bins.ts';
-import { type AudioDevices, AppSandbox, pulseScript } from '../src/sandbox.ts';
+import { BINS, resolveBin, tryBin } from '../src/bins.ts';
+import { type AudioDevices, AppSandbox, pipewirePulseConf, pulseScript, wireplumberAudioConf } from '../src/sandbox.ts';
 
 const AUDIO: AudioDevices = {
   sinks: [
@@ -33,7 +33,21 @@ test('the audio script loads only the sinks and sources asked for, and names no 
   expect(s).not.toContain('.include');
 });
 
-const ok = why('the native-app sandbox with PulseAudio', sandbox);
+test('the PipeWire audio configs disable host hardware monitors and load only the asked-for devices', () => {
+  const wp = wireplumberAudioConf();
+  expect(wp).toContain('monitor.alsa = disabled');
+  expect(wp).toContain('monitor.bluez = disabled');
+  expect(wp).toContain('support.logind = disabled');
+  const pw = pipewirePulseConf({ ...AUDIO, sinks: [...AUDIO.sinks, { name: 'odd name;rm', description: 'A b' }] }, '/run/x/pulse.sock');
+  expect(pw).toContain('server.address = [ "unix:/run/x/pulse.sock" ]');
+  expect(pw).toContain('pulse.allow-module-loading = false');
+  expect(pw).toContain('load-module" args = "module-null-sink sink_name=call_out rate=48000 sink_properties=device.description=Call"');
+  expect(pw).toContain('load-module" args = "module-remap-source source_name=device_mic master=mic_in.monitor source_properties=device.description=Microphone"');
+  expect(pw).toContain('sink_name=odd_name_rm');
+  expect(pw).toContain('device.description=A_b');
+});
+
+const ok = why('the native-app sandbox with PipeWire', sandbox && !!tryBin(BINS.pipewire, () => {}) && !!tryBin(BINS.wireplumber, () => {}) && !!tryBin(BINS.pulseaudio, () => {}));
 const it = test.skipIf(!ok);
 
 const root = mkdtempSync(join(tmpdir(), 'dacc-sbx-audio-'));
@@ -51,6 +65,7 @@ beforeAll(async () => {
     `out="$HOME/report.txt"
 {
   echo "server=$PULSE_SERVER"
+  ${pactl} info | while IFS=: read -r k v; do [ "$k" = "Server Name" ] && echo "serverName=$v"; done
   echo "sinks=$(${pactl} list short sinks | cut -f2 | tr '\\n' ' ')"
   echo "sources=$(${pactl} list short sources | cut -f2 | tr '\\n' ' ')"
   echo "default=$(${pactl} get-default-sink) $(${pactl} get-default-source)"
@@ -93,6 +108,7 @@ it('the app sees its own audio server, with only its devices, and cannot load mo
       .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1).trim()]),
   );
   expect(r.server).toBe(`unix:/run/user/${process.getuid!()}/pulse/native`);
+  expect(r.serverName).toContain('PipeWire');
   expect(r.sinks.split(' ').sort()).toEqual(['call_out', 'mic_in']);
   expect(r.sources.split(' ').sort()).toEqual(['call_out.monitor', 'device_mic', 'mic_in.monitor']);
   expect(r.default).toBe('call_out device_mic');

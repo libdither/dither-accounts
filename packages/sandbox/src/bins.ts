@@ -17,6 +17,8 @@ export const BINS = {
   dbusDaemon: { name: 'dbus-daemon', env: 'DBUS_DAEMON_BIN', nix: 'dbus', candidates: ['/run/current-system/sw/bin/dbus-daemon'], pinned: true },
   xdotool: DISPLAY_BINS.xdotool,
   pulseaudio: { name: 'pulseaudio', env: 'PULSEAUDIO_BIN', nix: 'pulseaudio', pinned: true },
+  pipewire: { name: 'pipewire', env: 'PIPEWIRE_BIN', nix: 'pipewire', pinned: true },
+  wireplumber: { name: 'wireplumber', env: 'WIREPLUMBER_BIN', nix: 'wireplumber', pinned: true },
   sh: { name: 'sh', env: 'SANDBOX_SH_BIN', nix: 'bash', candidates: ['/bin/sh'], pinned: true },
   env: { name: 'env', env: 'SANDBOX_COREUTILS_ENV', nix: 'coreutils', candidates: ['/usr/bin/env'], pinned: true },
   /** X apps on the wayland backend: an Xwayland of the app's own, inside its sandbox (AppSandboxOptions.x11App). */
@@ -32,12 +34,15 @@ export interface SandboxBins {
   /** coreutils' bin directory: the sandbox's PATH after the shims. */
   coreutils: string;
   pasta: string | null;
-  /** Only when the sandbox has audio devices (AppSandboxOptions.audio). */
-  pulseaudio: string | null;
+  /** Only when the sandbox has audio devices (AppSandboxOptions.audio): PipeWire + pipewire-pulse + WirePlumber. */
+  pipewire: string | null;
+  pipewirePulse: string | null;
+  pwMetadata: string | null;
+  wireplumber: string | null;
 }
 
 /** What every native-app sandbox runs besides its screen (screen.ts resolves the display backend's own programs). */
-export function sandboxBins(log: Log, want: { pasta: boolean; pulseaudio?: boolean }): SandboxBins {
+export function sandboxBins(log: Log, want: { pasta: boolean; audio?: boolean; pulseaudio?: boolean }): SandboxBins {
   const dbusDaemon = resolveBin(BINS.dbusDaemon, log);
   const dbusSend = join(dirname(dbusDaemon), 'dbus-send');
   if (!existsSync(dbusSend)) throw new Error(`${dirname(dbusDaemon)} has dbus-daemon but no dbus-send`);
@@ -46,6 +51,24 @@ export function sandboxBins(log: Log, want: { pasta: boolean; pulseaudio?: boole
   for (const [name, p] of Object.entries({ 'dbus-daemon': dbusDaemon, sh, env })) {
     if (!p.startsWith('/nix/store/')) throw new Error(`${name} is ${p}, outside /nix/store, so the sandbox cannot run it`);
   }
+  const wantAudio = !!(want.audio ?? want.pulseaudio);
+  let pipewire: string | null = null;
+  let pipewirePulse: string | null = null;
+  let pwMetadata: string | null = null;
+  let wireplumber: string | null = null;
+  if (wantAudio) {
+    pipewire = resolveBin(BINS.pipewire, log);
+    const pwDir = dirname(pipewire);
+    pipewirePulse = join(pwDir, 'pipewire-pulse');
+    pwMetadata = join(pwDir, 'pw-metadata');
+    for (const [name, p] of [
+      ['pipewire-pulse', pipewirePulse],
+      ['pw-metadata', pwMetadata],
+    ] as const) {
+      if (!existsSync(p)) throw new Error(`${pwDir} has pipewire but no ${name}`);
+    }
+    wireplumber = resolveBin(BINS.wireplumber, log);
+  }
   return {
     bwrap: resolveBin(BINS.bwrap, log),
     dbusDaemon,
@@ -53,6 +76,9 @@ export function sandboxBins(log: Log, want: { pasta: boolean; pulseaudio?: boole
     sh,
     coreutils: dirname(env),
     pasta: want.pasta ? tryBin(BINS.pasta, log) : null,
-    pulseaudio: want.pulseaudio ? resolveBin(BINS.pulseaudio, log) : null,
+    pipewire,
+    pipewirePulse,
+    pwMetadata,
+    wireplumber,
   };
 }

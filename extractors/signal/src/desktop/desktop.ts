@@ -71,7 +71,8 @@ export interface DesktopOptions {
   /**
    * Idle time (ms) after which a signed-in Signal Desktop with no active call and no live view viewer is frozen via
    * cgroup v2 (`cgroup.freeze = 1`) and its RAM reclaimed to swap/zram (`memory.reclaim`), thawing in <1 ms on a call,
-   * incoming ring, or live view. Default 120 s (0 disables freezing).
+   * incoming ring, or live view. Default 0 (disabled: freezing lets Signal's server queue build up while paused,
+   * delaying incoming/outgoing calls while Desktop drains envelopes on thaw).
    */
   freezeIdleMs?: number;
 }
@@ -135,8 +136,13 @@ export class SignalDesktop implements CallsHost {
 
   private get freezeIdleMs(): number {
     if (this.o.freezeIdleMs !== undefined) return Math.max(0, this.o.freezeIdleMs);
-    if (process.env.DITHER_SIGNAL_FREEZE === '0') return 0;
-    return 120_000;
+    const env = process.env.DITHER_SIGNAL_FREEZE;
+    if (env !== undefined && env !== '' && env !== '0') {
+      if (env === '1' || env === 'true') return 120_000;
+      const s = Number(env);
+      if (Number.isFinite(s) && s > 0) return s * 1000;
+    }
+    return 0;
   }
 
   get frozen() {

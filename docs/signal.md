@@ -319,13 +319,15 @@ sandbox, one JSON object per line.
 
 In the sandbox the hook allows Signal's own microphone and camera settings, since there they always mean the device's.
 
-**Frozen on standby (`desktopFreezeIdleSeconds`, default 120).** Because Signal Desktop is only needed during calls
-(and uses ~350–600 MiB while idle), its Electron app runs in its own delegated systemd user scope (`appScope`). Once
-signed in with no active call and no live view open for `desktopFreezeIdleSeconds` (set to `0` or
-`DITHER_SIGNAL_FREEZE=0` to keep it unfrozen; off for `callsOnly` lab accounts), the extractor freezes that scope
-(`cgroup.freeze = 1`) and reclaims its RAM to swap/zram (`memory.reclaim`), leaving `signal-cli` awake. Capabilities
-stay advertised; thawing takes <1 ms and happens automatically on any outgoing call/decline, on opening live view, and
-immediately when `signal-cli` receives an incoming 1:1 call offer so Desktop is already awake before you answer.
+**Optional freeze on standby (`desktopFreezeIdleSeconds`, default 0 / off).** Signal Desktop stays awake by default so
+it keeps draining envelopes in real time; freezing it lets Signal's server queue build up while paused, which delays
+calls by tens of seconds on thaw while Desktop catches up. To trade call-connect speed for lower idle RAM (~350–600
+MiB), set `desktopFreezeIdleSeconds` to a positive number of seconds (or `DITHER_SIGNAL_FREEZE=120` / `=1` for 120 s;
+always off for `callsOnly` lab accounts): its Electron app then runs in its own delegated systemd user scope
+(`appScope`), freezes (`cgroup.freeze = 1`) and reclaims RAM to swap/zram (`memory.reclaim`) when signed in with no
+active call and no live view open, leaving `signal-cli` awake. Capabilities stay advertised; thawing takes <1 ms and
+happens automatically on any outgoing call/decline, on opening live view, and immediately when `signal-cli` receives an
+incoming 1:1 call offer.
 
 **When Desktop's window fails.** A crashed renderer is loaded again by `main.cjs`. A window that hangs first has its main
 thread paused once through Electron's debugger, and where it stood (function names, files and lines; never a value) is

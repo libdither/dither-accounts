@@ -135,19 +135,32 @@ test.skipIf(!bins)(
     const src = join(acc, 'src');
     const worker = (tag: string) => `fetch(chrome.runtime.getURL('config.json')).then((r) => r.json()).then((c) => fetch(c.origin + '/report?who=worker&tag=${tag}'));`;
     const logs: string[] = [];
-    /** Until Chromium has written the page's cookie into the profile's cookie store (it commits within 30 s). */
+    /**
+     * Until Chromium has written the page's cookie into the profile's cookie store (it commits within 30 s).
+     * Reads the file bytes into an in-memory SQLite handle instead of opening Chromium's live Cookies DB directly:
+     * a direct readonly open takes a POSIX SHARED lock, which can race Chromium's 30 s rollback-journal commit
+     * (busy_timeout = 0) and cause Chromium to abort the commit with SQLITE_BUSY.
+     */
     async function cookieOnDisk() {
       const file = join(acc, 'profile', 'Default', 'Cookies');
       const end = Date.now() + 90_000;
+      let lastStamp = '';
       for (;;) {
         try {
-          const db = new Database(file, { readonly: true });
-          try {
-            if ((db.query("SELECT count(*) AS n FROM cookies WHERE name = 'probe'").get() as { n: number }).n > 0) return;
-          } finally {
-            db.close();
+          const st = statSync(file);
+          const stamp = `${st.mtimeMs}:${st.size}`;
+          if (stamp !== lastStamp) {
+            lastStamp = stamp;
+            const db = Database.deserialize(readFileSync(file), { readonly: true });
+            try {
+              if ((db.query("SELECT count(*) AS n FROM cookies WHERE name = 'probe'").get() as { n: number }).n > 0) return;
+            } finally {
+              db.close();
+            }
           }
-        } catch {}
+        } catch {
+          lastStamp = '';
+        }
         if (Date.now() > end) throw new Error("Chromium never wrote the page's cookie to the profile");
         await Bun.sleep(250);
       }

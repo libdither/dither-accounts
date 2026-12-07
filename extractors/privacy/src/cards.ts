@@ -53,9 +53,9 @@ export function normalizeCard(raw: Record<string, unknown>): PrivacyCard {
   const spendLimitDuration = str(raw.spend_limit_duration) ?? str(raw.spendLimitDuration) ?? null;
   const hostname = str(raw.hostname) ?? null;
   const createdAt = str(raw.created) ?? str(raw.createdAt) ?? str(raw.dateCreated) ?? null;
-  const fundingId = str(funding?.token) ?? str(funding?.uuid) ?? str(funding?.bankAccountUuid) ?? str(raw.funding_token) ?? str(raw.bankAccountUuid) ?? null;
-  const fundingName = str(funding?.nickname) ?? str(funding?.account_name) ?? str(funding?.accountName) ?? str(funding?.name) ?? null;
-  const fundingLastFour = str(funding?.last_four) ?? str(funding?.lastFour) ?? null;
+  const fundingId = str(funding?.token) ?? str(funding?.fundingSourceUuid) ?? str(funding?.uuid) ?? str(funding?.bankAccountUuid) ?? str(raw.funding_token) ?? str(raw.bankAccountUuid) ?? null;
+  const fundingName = str(funding?.nickname) ?? str(funding?.account_name) ?? str(funding?.accountName) ?? str(funding?.name) ?? str(raw.fundingBank) ?? str(raw.fundingAccount) ?? null;
+  const fundingLastFour = str(funding?.last_four) ?? str(funding?.lastFour) ?? str(funding?.number) ?? null;
   return {
     id,
     memo,
@@ -75,8 +75,8 @@ export function normalizeCard(raw: Record<string, unknown>): PrivacyCard {
 /** Extracts full PAN/CVV/expiry from a card object, only for explicitly approved create/reveal calls. */
 export function extractSecret(raw: Record<string, unknown>, fallbackCardId?: string): PrivacyCardSecret | null {
   const cardId = str(raw.token) ?? str(raw.cardUuid) ?? str(raw.card_token) ?? str(raw.uuid) ?? str(raw.id) ?? fallbackCardId ?? '';
-  const pan = str(raw.pan) ?? str(raw.cardNumber) ?? str(raw.card_number);
-  const cvv = str(raw.cvv) ?? str(raw.securityCode) ?? str(raw.cvc);
+  const pan = str(raw.pan) ?? str(raw.PAN) ?? str(raw.cardNumber) ?? str(raw.card_number);
+  const cvv = str(raw.cvv) ?? str(raw.CVV) ?? str(raw.securityCode) ?? str(raw.cvc);
   const expMonth = str(raw.exp_month) ?? str(raw.expMonth) ?? (typeof raw.exp_month === 'number' ? String(raw.exp_month).padStart(2, '0') : null) ?? (typeof raw.expMonth === 'number' ? String(raw.expMonth).padStart(2, '0') : null);
   const expYear = str(raw.exp_year) ?? str(raw.expYear) ?? (typeof raw.exp_year === 'number' ? String(raw.exp_year) : null) ?? (typeof raw.expYear === 'number' ? String(raw.expYear) : null);
   if (!cardId || !pan || !cvv || !expMonth || !expYear) return null;
@@ -86,12 +86,12 @@ export function extractSecret(raw: Record<string, unknown>, fallbackCardId?: str
 /** Normalizes a funding source from either official API or web app responses. */
 export function normalizeFunding(raw: Record<string, unknown>): PrivacyFundingSource {
   return {
-    id: str(raw.token) ?? str(raw.bankAccountUuid) ?? str(raw.uuid) ?? str(raw.id) ?? '',
-    type: str(raw.type) ?? str(raw.bankType) ?? 'UNKNOWN',
+    id: str(raw.token) ?? str(raw.fundingSourceUuid) ?? str(raw.bankAccountUuid) ?? str(raw.uuid) ?? str(raw.id) ?? '',
+    type: str(raw.type) ?? str(raw.fundingType) ?? str(raw.bankType) ?? 'UNKNOWN',
     state: str(raw.state) ?? 'UNKNOWN',
     nickname: str(raw.nickname) ?? str(raw.name) ?? null,
-    accountName: str(raw.account_name) ?? str(raw.accountName) ?? null,
-    lastFour: str(raw.last_four) ?? str(raw.lastFour) ?? null,
+    accountName: str(raw.account_name) ?? str(raw.accountName) ?? str(raw.institution) ?? null,
+    lastFour: str(raw.last_four) ?? str(raw.lastFour) ?? str(raw.number) ?? null,
   };
 }
 
@@ -122,11 +122,13 @@ function cardObjectOf(parsed: unknown): Record<string, unknown> | null {
   return o;
 }
 
+export type BrowserMethod = 'GET' | 'POST' | 'PUT' | 'PATCH';
+
 export interface CardsDeps {
   accountId: string;
   apiKey: () => string;
   apiOrigin?: () => string;
-  browserReq: (method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown) => Promise<[number, string]>;
+  browserReq: (method: BrowserMethod, path: string, body?: unknown) => Promise<[number, string]>;
   approverKeys: () => Promise<ApprovalDevice[]>;
   usedApprovals: () => Record<string, number>;
   markUsed: (id: string, expires: number) => void;
@@ -159,12 +161,19 @@ export class CardsController {
     return [r.status, await r.text()];
   }
 
-  private async browserTry(method: 'GET' | 'POST' | 'PUT', paths: string[], body?: unknown): Promise<[number, string]> {
+  private async browserTry(method: BrowserMethod, paths: string[], body?: unknown): Promise<[number, string]> {
+    return this.browserTryReqs(
+      paths.map((p) => [method, p] as [BrowserMethod, string]),
+      body,
+    );
+  }
+
+  private async browserTryReqs(reqs: [BrowserMethod, string][], body?: unknown): Promise<[number, string]> {
     let last: [number, string] = [404, ''];
-    for (const p of paths) {
-      const res = await this.deps.browserReq(method, p, body);
+    for (const [m, p] of reqs) {
+      const res = await this.deps.browserReq(m, p, body);
       last = res;
-      if (res[0] !== 404) return res;
+      if (res[0] !== 404 && res[0] !== 405) return res;
     }
     return last;
   }
@@ -251,7 +260,7 @@ export class CardsController {
         page++;
       }
     } else {
-      const [status, text] = await this.browserTry('GET', ['/api/v1/card', '/api/v1/cards']);
+      const [status, text] = await this.browserTry('GET', ['/api/v2/cards?cardStates=OPEN&cardStates=PAUSED&limit=100', '/api/v2/cards', '/api/v1/card', '/api/v1/cards']);
       const parsed = this.checkHttp(status, text, 'privacy.cards.list');
       for (const r of listOf(parsed)) {
         const c = normalizeCard(r);
@@ -266,7 +275,7 @@ export class CardsController {
     const [status, text] =
       mode === 'api'
         ? await this.apiReq('GET', '/v1/fundingsource')
-        : await this.browserTry('GET', ['/api/v1/fundingsource', '/api/v1/funding']);
+        : await this.browserTry('GET', ['/api/v2/funding', '/api/v1/fundingsource', '/api/v1/funding']);
     const parsed = this.checkHttp(status, text, 'privacy.cards.funding');
     const funding = listOf(parsed).map(normalizeFunding).filter((f) => !!f.id);
     return { funding, mode };
@@ -313,10 +322,11 @@ export class CardsController {
         body.spend_limit_duration = limitDuration;
       }
       if (funding) {
+        body.fundingSourceUuid = funding;
         body.fundingAccountUuid = funding;
         body.funding_token = funding;
       }
-      const [status, text] = await this.browserTry('POST', ['/api/v1/card', '/api/v1/cards'], body);
+      const [status, text] = await this.browserTry('POST', ['/api/v2/cards', '/api/v1/card', '/api/v1/cards'], body);
       parsed = this.checkHttp(status, text, 'privacy.cards.create');
     }
 
@@ -362,7 +372,16 @@ export class CardsController {
         body.spendLimitDuration = limitDuration;
         body.spend_limit_duration = limitDuration;
       }
-      const [status, text] = await this.browserTry('PUT', ['/api/v1/card', '/api/v1/cards'], body);
+      const [status, text] = await this.browserTryReqs(
+        [
+          ['PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+          ['PUT', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+          ['PUT', '/api/v2/cards'],
+          ['PUT', '/api/v1/card'],
+          ['PUT', '/api/v1/cards'],
+        ],
+        body,
+      );
       parsed = this.checkHttp(status, text, 'privacy.cards.update');
     }
 
@@ -385,7 +404,16 @@ export class CardsController {
     const [status, text] =
       mode === 'api'
         ? await this.apiReq('PUT', '/v1/cards', { card_token: cardId, state: cmd.state })
-        : await this.browserTry('PUT', ['/api/v1/card', '/api/v1/cards'], { cardUuid: cardId, card_token: cardId, state: cmd.state });
+        : await this.browserTryReqs(
+            [
+              ['PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+              ['PUT', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+              ['PUT', '/api/v2/cards'],
+              ['PUT', '/api/v1/card'],
+              ['PUT', '/api/v1/cards'],
+            ],
+            { cardUuid: cardId, card_token: cardId, state: cmd.state },
+          );
     const parsed = this.checkHttp(status, text, 'privacy.cards.state');
     const raw = cardObjectOf(parsed);
     if (!raw) throw new StatusError('privacy.cards.state: unexpected response shape', 502);
@@ -402,7 +430,16 @@ export class CardsController {
     const [status, text] =
       mode === 'api'
         ? await this.apiReq('PUT', '/v1/cards', { card_token: cardId, state: 'CLOSED' })
-        : await this.browserTry('PUT', ['/api/v1/card', '/api/v1/cards'], { cardUuid: cardId, card_token: cardId, state: 'CLOSED' });
+        : await this.browserTryReqs(
+            [
+              ['PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+              ['PUT', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+              ['PUT', '/api/v2/cards'],
+              ['PUT', '/api/v1/card'],
+              ['PUT', '/api/v1/cards'],
+            ],
+            { cardUuid: cardId, card_token: cardId, state: 'CLOSED' },
+          );
     const parsed = this.checkHttp(status, text, 'privacy.cards.close');
     const raw = cardObjectOf(parsed);
     if (!raw) throw new StatusError('privacy.cards.close: unexpected response shape', 502);
@@ -423,11 +460,15 @@ export class CardsController {
       const items = listOf(parsed);
       raw = items.find((r) => normalizeCard(r).id === cardId) ?? items[0] ?? cardObjectOf(parsed);
     } else {
-      const [status, text] = await this.browserTry('GET', [`/api/v1/card/${encodeURIComponent(cardId)}`, `/api/v1/cards/${encodeURIComponent(cardId)}`]);
+      const [status, text] = await this.browserTry('GET', [
+        `/api/v2/cards/${encodeURIComponent(cardId)}`,
+        `/api/v1/card/${encodeURIComponent(cardId)}`,
+        `/api/v1/cards/${encodeURIComponent(cardId)}`,
+      ]);
       if (status >= 200 && status <= 299) {
         raw = cardObjectOf(parseJson(text, 'privacy.cards.reveal'));
       } else if (status === 404) {
-        const [ls, lt] = await this.browserTry('GET', ['/api/v1/card', '/api/v1/cards']);
+        const [ls, lt] = await this.browserTry('GET', ['/api/v2/cards?cardStates=OPEN&cardStates=PAUSED&limit=100', '/api/v2/cards', '/api/v1/card', '/api/v1/cards']);
         const parsed = this.checkHttp(ls, lt, 'privacy.cards.reveal');
         raw = listOf(parsed).find((r) => normalizeCard(r).id === cardId) ?? null;
       } else {

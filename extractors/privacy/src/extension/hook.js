@@ -218,7 +218,7 @@
         return { ready: !!(apiAuth || txnReq), hasAuth: !!(apiAuth && apiAuth.hasAuth) };
       case 'api.req': {
         const method = String(c.method || 'GET').toUpperCase();
-        if (method !== 'GET' && method !== 'POST' && method !== 'PUT') throw new Error('unsupported api.req method');
+        if (method !== 'GET' && method !== 'POST' && method !== 'PUT' && method !== 'PATCH') throw new Error('unsupported api.req method');
         const u = apiUrl(c.path);
         if (!u) throw new Error('api.req only allows same-origin /api/ paths');
         const baseHeaders = (apiAuth && apiAuth.headers) || (txnReq && txnReq.headers) || {};

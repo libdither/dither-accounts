@@ -57,7 +57,7 @@ type Down =
   | { kind: 'tab.go'; url: string }
   | { kind: 'page.state' | 'page.passkey' | 'txn.request' | 'api.ready' }
   | { kind: 'txn.get'; url: string }
-  | { kind: 'api.req'; method: 'GET' | 'POST' | 'PUT'; path: string; body?: unknown };
+  | { kind: 'api.req'; method: 'GET' | 'POST' | 'PUT' | 'PATCH'; path: string; body?: unknown };
 
 const link = linkManager({ onConnect, onCommand, onShutdown: () => cleanup() });
 const log = (level: 'debug' | 'info' | 'warn' | 'error', msg: string, data?: unknown) => link.log(level, msg, data);
@@ -499,23 +499,24 @@ async function pull(why: Why): Promise<PullOutcome> {
   return { saved: 1 };
 }
 
-/** Make sure the browser page has captured the app's session API headers before a browser-mode card request. */
+/** Make sure the browser page is up, signed in, and has captured the app's session API headers. */
 async function ensureBrowserApiReady(): Promise<void> {
+  if (!bridge.connected) await until(() => bridge.connected, 30_000);
   await ensureSignedIn('refresh');
   const ready = await page<{ ready: boolean; hasAuth: boolean }>({ kind: 'api.ready' }).catch(() => ({ ready: false, hasAuth: false }));
-  if (ready.hasAuth) return;
-  if (await goTo('/transactions')) {
-    const end = Date.now() + 20_000;
+  if (ready.ready) return;
+  if (await goTo('/home')) {
+    const end = Date.now() + 12_000;
     while (Date.now() < end) {
       if (kind === 'signin') break;
       const r = await page<{ ready: boolean; hasAuth: boolean }>({ kind: 'api.ready' }).catch(() => ({ ready: false, hasAuth: false }));
-      if (r.hasAuth) return;
+      if (r.ready) return;
       await sleep(300);
     }
   }
 }
 
-async function browserApiReq(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<[number, string]> {
+async function browserApiReq(method: 'GET' | 'POST' | 'PUT' | 'PATCH', path: string, body?: unknown): Promise<[number, string]> {
   await ensureBrowserApiReady();
   const run = async () => {
     const r = await page<[number, string]>({ kind: 'api.req', method, path, body }, 30_000);
@@ -523,7 +524,7 @@ async function browserApiReq(method: 'GET' | 'POST' | 'PUT', path: string, body?
     return r;
   };
   let res = await run();
-  // Safe retry once on expired session for idempotent GET only; never auto-retry POST/PUT.
+  // Safe retry once on expired session for idempotent GET only; never auto-retry POST/PUT/PATCH.
   if (res[0] === 401 && method === 'GET') {
     appSince = 0;
     signedIn = false;

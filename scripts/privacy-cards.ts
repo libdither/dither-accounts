@@ -96,7 +96,7 @@ async function pending(c: Creds): Promise<string> {
 
 async function connect(c: Creds): Promise<{ client: AccountsClient; accounts: AccountView[] }> {
   let got: AccountView[] | null = null;
-  const client = new AccountsClient({ url, app: c.app, token: c.token, onAccounts: (a) => (got = a) });
+  const client = new AccountsClient({ url, app: c.app, token: c.token, timeoutMs: 120_000, onAccounts: (a) => (got = a) });
   const end = Date.now() + 8000;
   while (!(client.connected && got) && Date.now() < end) await Bun.sleep(50);
   if (!client.connected || !got) {
@@ -163,6 +163,10 @@ async function getApproval(p: {
   const askCmd = findDitherAsk();
   const waitSec = opt('wait') ?? '300';
   const askArgs = [...askCmd, 'card', '--account', p.account, '--op', p.op, '--wait', waitSec];
+  const cardTokenFile = join(homedir(), '.config/dither-ask/card-token');
+  if (!process.env.DITHER_ASK_TOKEN_FILE && existsSync(cardTokenFile)) {
+    askArgs.push('--token-file', cardTokenFile);
+  }
   if (p.cardId) askArgs.push('--card-id', p.cardId);
   if (p.memo) askArgs.push('--memo', p.memo);
   if (p.type) askArgs.push('--type', p.type);
@@ -199,8 +203,8 @@ async function main() {
   if (cmd === 'status') {
     const me = await self(url, c.app, c.token);
     if (json) return console.log(JSON.stringify(me, null, 2));
-    console.log(`app ${me.app} (${me.name}) on ${url}`);
-    for (const g of me.grants ?? []) console.log(`  grant   ${g.account}  ${g.interface} (${g.level})`);
+    console.log(`app ${me.id ?? c.app} (${me.name}) on ${url}`);
+    for (const g of me.grants ?? []) console.log(`  grant   ${JSON.stringify(g.accounts)}  ${g.interface} (${g.level})`);
     for (const r of me.requests ?? []) console.log(`  request ${r.id}  ${r.interface} (${r.level}) — ${r.state}`);
     return;
   }

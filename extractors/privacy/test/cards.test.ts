@@ -431,4 +431,85 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
     });
     expect(revealed.secret).toEqual({ cardId: 'web_card_1', pan: '4000000000008888', cvv: '777', expMonth: '05', expYear: '2029' });
   });
+
+  test('browser-session mode handles real Privacy v2 web API shape (uppercase PAN/CVV, fundingSourceUuid, PATCH)', async () => {
+    const { pair, device } = await makeApprover();
+    let used: Record<string, number> = {};
+    const v2Card: Record<string, any> = {
+      cardUuid: 'v2_card_1',
+      memo: 'Storage Box',
+      lastFour: '1234',
+      type: 'MERCHANT_LOCKED',
+      state: 'OPEN',
+      spendLimit: 500,
+      spendLimitDuration: 'MONTHLY',
+      PAN: '4222222222221234',
+      CVV: '909',
+      expMonth: '08',
+      expYear: '2030',
+      bankAccountUuid: 'fsrc_1',
+      fundingBank: 'Demo Bank',
+      fundingAccount: 'Checking',
+    };
+
+    const ctrl = new CardsController({
+      accountId: ACCOUNT,
+      apiKey: () => '',
+      browserReq: async (method, path, body) => {
+        if (method === 'GET' && path.startsWith('/api/v2/cards?')) return [200, JSON.stringify({ total: 1, data: [v2Card] })];
+        if (method === 'GET' && path === '/api/v2/funding') {
+          return [
+            200,
+            JSON.stringify({
+              total: 1,
+              data: [{ fundingSourceUuid: 'fsrc_1', fundingType: 'DEPOSITORY_CHECKING', state: 'ENABLED', name: 'Checking', institution: 'Demo Bank', number: '4321' }],
+            }),
+          ];
+        }
+        if (method === 'PATCH' && path === '/api/v2/cards/v2_card_1') {
+          const b = body as Record<string, any>;
+          if (b.state) v2Card.state = b.state;
+          return [200, JSON.stringify({ data: v2Card })];
+        }
+        return [404, '{}'];
+      },
+      approverKeys: async () => [device],
+      usedApprovals: () => used,
+      markUsed: (id, exp) => {
+        used = recordUsedApproval(used, id, exp);
+      },
+      emitChanged: () => {},
+      log: () => {},
+    });
+
+    const listed = await ctrl.list();
+    expect(listed.cards[0]).toMatchObject({ id: 'v2_card_1', memo: 'Storage Box', fundingId: 'fsrc_1', fundingName: 'Demo Bank' });
+    expect(JSON.stringify(listed)).not.toContain('4222222222221234');
+
+    const fund = await ctrl.funding();
+    expect(fund.funding[0]).toEqual({
+      id: 'fsrc_1',
+      type: 'DEPOSITORY_CHECKING',
+      state: 'ENABLED',
+      nickname: 'Checking',
+      accountName: 'Demo Bank',
+      lastFour: '4321',
+    });
+
+    const paused = await ctrl.setState({
+      t: 'privacy.cards.state',
+      cardId: 'v2_card_1',
+      state: 'PAUSED',
+      approval: await sign({ account: ACCOUNT, op: 'pause', cardId: 'v2_card_1' }, pair, device.id),
+    });
+    expect(paused.card.state).toBe('PAUSED');
+
+    // Reveal falls back cleanly to listing v2 cards when /api/v2/cards/:id is 404, extracting uppercase PAN/CVV
+    const rev = await ctrl.reveal({
+      t: 'privacy.cards.reveal',
+      cardId: 'v2_card_1',
+      approval: await sign({ account: ACCOUNT, op: 'reveal', cardId: 'v2_card_1' }, pair, device.id),
+    });
+    expect(rev.secret).toEqual({ cardId: 'v2_card_1', pan: '4222222222221234', cvv: '909', expMonth: '08', expYear: '2030' });
+  });
 });

@@ -18,11 +18,13 @@ adb install app/build/outputs/apk/debug/app-debug.apk        # an emulator or a 
 
 A debug build may talk plain http to the emulator's host (10.0.2.2) and localhost, for `tools/fake-manager.ts`; a
 release build talks https only (the network security config and the link parser both say so). Releases come from
-CI: a tag `approver-v<version>` builds an APK signed with the release key from the repository secrets
-`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, and publishes it as
-a GitHub release (.github/workflows/android.yml). Without those secrets the release job stops with an error naming
-the missing ones; it never publishes a release signed with a debug key. Every PR and push to master touching
-apps/android runs the unit tests and a debug build (job `apk`).
+CI (`.github/workflows/android.yml`): every push to `master` touching `apps/android/**` (as well as manual
+`approver-v<version>` tags or workflow dispatch) automatically builds an APK signed with the release key from the
+repository secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
+and publishes it as a GitHub release (`approver-v0.2.<run_number>` on `master`, with a monotonically rising
+`versionCode` so Android and Obtainium update in place). Without those secrets the release job stops with an error
+naming the missing ones; it never publishes a release signed with a debug key. Every PR touching `apps/android` runs
+the unit tests and a debug build (job `apk`).
 
 ## Pairing
 

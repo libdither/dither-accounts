@@ -1,6 +1,7 @@
-# dither-approver, the Android app (apps/android, docs/approver.md). Every push to master and pull request that
-# touches it runs its unit tests and builds a debug APK (job `apk`). A tag `approver-v<version>` builds a release
-# signed with the release key from the repository's secrets and publishes it as a GitHub release.
+# dither-approver, the Android app (apps/android, docs/approver.md).
+# - Pull requests touching apps/android run unit tests and a debug build (job `apk`).
+# - Pushes to master touching apps/android (or this workflow), manual `approver-v*` tags, and workflow_dispatch
+#   automatically build an APK signed with the release key from repository secrets and publish a GitHub release.
 name: Android
 
 on:
@@ -12,7 +13,7 @@ on:
     paths: ['apps/android/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
-# Read-only by default: only the release job, on a tag, may write (create the GitHub release).
+# Read-only by default: only the release job may write (create the GitHub release and tag).
 permissions:
   contents: read
 
@@ -53,12 +54,17 @@ jobs:
           path: apps/android/app/build/outputs/apk/debug/app-debug.apk
 
   release-apk:
-    if: startsWith(github.ref, 'refs/tags/approver-v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/approver-v') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+      github.event_name == 'workflow_dispatch'
     needs: apk
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.name }}
+      tag: ${{ steps.version.outputs.tag }}
+      summary: ${{ steps.version.outputs.summary }}
     defaults:
       run:
         working-directory: apps/android
@@ -77,9 +83,20 @@ jobs:
       - name: Version
         id: version
         run: |
-          v="${GITHUB_REF#refs/tags/approver-v}"
+          if [[ "$GITHUB_REF" == refs/tags/approver-v* ]]; then
+            v="${GITHUB_REF#refs/tags/approver-v}"
+            tag="$GITHUB_REF_NAME"
+          else
+            # Base minor version from build.gradle.kts (e.g. "0.2.0" -> "0.2") + monotonically rising run number.
+            base="$(grep -oE 'versionName = .*?"[0-9]+\.[0-9]+' app/build.gradle.kts | grep -oE '[0-9]+\.[0-9]+$' | head -n1)"
+            v="${base:-0.2}.${GITHUB_RUN_NUMBER}"
+            tag="approver-v$v"
+          fi
+          summary="$(git log -1 --pretty=%s | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
           echo "APPROVER_VERSION_NAME=$v" >> "$GITHUB_ENV"
           echo "name=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
           # Above any local build's code, and rising with every run.
           echo "APPROVER_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
 
@@ -122,7 +139,10 @@ jobs:
 
   release:
     needs: release-apk
-    if: startsWith(github.ref, 'refs/tags/approver-v')
+    if: >-
+      startsWith(github.ref, 'refs/tags/approver-v') ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -136,7 +156,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.release-apk.outputs.version }}
+          TAG: ${{ needs.release-apk.outputs.tag }}
+          SUMMARY: ${{ needs.release-apk.outputs.summary }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "dist/dither-approver-$VERSION.apk" --repo "$GITHUB_REPOSITORY" \
+          gh release create "$TAG" "dist/dither-approver-$VERSION.apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --title "dither-approver $VERSION" \
-            --notes "dither-approver, the Android app that holds your site passkeys and approves sign-ins. See apps/android/README.md."
+            --notes "$SUMMARY
+
+          dither-approver, the Android app that holds your site passkeys and signs approvals. See apps/android/README.md."

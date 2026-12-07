@@ -17,7 +17,7 @@ android {
         targetSdk = 36
         // CI sets these from the release tag and run number (.github/workflows/android.yml).
         versionCode = (System.getenv("APPROVER_VERSION_CODE") ?: "1").toInt()
-        versionName = System.getenv("APPROVER_VERSION_NAME") ?: "0.1.0"
+        versionName = System.getenv("APPROVER_VERSION_NAME") ?: "0.2.0"
     }
     buildFeatures {
         buildConfig = true

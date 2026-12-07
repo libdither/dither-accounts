@@ -28,11 +28,13 @@
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ApprovalDevice } from '@dither-accounts/approval';
 import { BridgeServer, displayName, type FreeDisplay, pickFreeDisplay, Sandbox } from '@dither-accounts/browser';
 import type { PrivacySession } from '@dither-accounts/interfaces';
 import { type Command, linkManager, StatusError } from '@dither-accounts/link';
 import { NeedsYou, type PullOutcome, StatementsRunner, type Why, writeWhole } from '@dither-accounts/statements-common';
 import { ALG_NAMES, approverVia, Authenticator, PasskeySignIn, refusalNote, respond, secretStore, type Trigger, type Try as SignInTry, type WebauthnUp } from '@dither-accounts/passkey';
+import { CardsController, recordUsedApproval } from './cards.ts';
 import { compareWithSeed, parseQsl, type PrivacyState, privacyFile, pullTransactions } from './pcom.ts';
 import { challengeOf, details, layers, type PageKind, pageKind, type PageState, SETTLE_MS, state, statementsBlocked, type View } from './status.ts';
 
@@ -53,15 +55,18 @@ type Up =
 type Down =
   | { kind: 'webauthn.answer'; sid: string; ok: boolean; result?: unknown; error?: string; code?: string }
   | { kind: 'tab.go'; url: string }
-  | { kind: 'page.state' | 'page.passkey' | 'txn.request' }
-  | { kind: 'txn.get'; url: string };
+  | { kind: 'page.state' | 'page.passkey' | 'txn.request' | 'api.ready' }
+  | { kind: 'txn.get'; url: string }
+  | { kind: 'api.req'; method: 'GET' | 'POST' | 'PUT'; path: string; body?: unknown };
 
 const link = linkManager({ onConnect, onCommand, onShutdown: () => cleanup() });
 const log = (level: 'debug' | 'info' | 'warn' | 'error', msg: string, data?: unknown) => link.log(level, msg, data);
 
 const cfg = link.config;
 const testOrigin: string | null = typeof cfg.testOrigin === 'string' && cfg.testOrigin ? cfg.testOrigin.replace(/\/$/, '') : null;
+const apiOrigin: string | null = typeof cfg.apiOrigin === 'string' && cfg.apiOrigin ? cfg.apiOrigin.replace(/\/$/, '') : null;
 const appOrigin = testOrigin ?? 'https://app.privacy.com';
+const apiKey = () => String(link.secret<{ apiKey?: string }>().apiKey ?? '').trim();
 /** The relying party domains the passkey answers for: privacy.com (and, in tests, the fake's host). */
 const DOMAINS = testOrigin ? ['privacy.com', new URL(testOrigin).hostname] : ['privacy.com'];
 const STARTED = Date.now();
@@ -170,6 +175,7 @@ function status(force = false) {
   const s = state(v);
   const d = {
     ...details(v, counts),
+    cardsMode: apiKey() ? 'api' : 'browser',
     autoSignInsThisRun: signin.tries,
     approval: signin.refusal ? refusalNote(signin.refusal) : null,
     lastPullTransactions: stState().lastPull?.transactions ?? null,
@@ -324,6 +330,8 @@ async function onCommand(cmd: Command): Promise<unknown> {
     case 'privacy.session':
       return session();
     default: {
+      const cardRes = cards.handle(cmd);
+      if (cardRes !== undefined) return cardRes;
       const r = statements.handle(cmd);
       if (r !== undefined) return r;
     }
@@ -491,6 +499,58 @@ async function pull(why: Why): Promise<PullOutcome> {
   return { saved: 1 };
 }
 
+/** Make sure the browser page has captured the app's session API headers before a browser-mode card request. */
+async function ensureBrowserApiReady(): Promise<void> {
+  await ensureSignedIn('refresh');
+  const ready = await page<{ ready: boolean; hasAuth: boolean }>({ kind: 'api.ready' }).catch(() => ({ ready: false, hasAuth: false }));
+  if (ready.hasAuth) return;
+  if (await goTo('/transactions')) {
+    const end = Date.now() + 20_000;
+    while (Date.now() < end) {
+      if (kind === 'signin') break;
+      const r = await page<{ ready: boolean; hasAuth: boolean }>({ kind: 'api.ready' }).catch(() => ({ ready: false, hasAuth: false }));
+      if (r.hasAuth) return;
+      await sleep(300);
+    }
+  }
+}
+
+async function browserApiReq(method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<[number, string]> {
+  await ensureBrowserApiReady();
+  const run = async () => {
+    const r = await page<[number, string]>({ kind: 'api.req', method, path, body }, 30_000);
+    if (!Array.isArray(r) || typeof r[0] !== 'number' || typeof r[1] !== 'string') throw new StatusError('no answer from the Privacy page', 502);
+    return r;
+  };
+  let res = await run();
+  // Safe retry once on expired session for idempotent GET only; never auto-retry POST/PUT.
+  if (res[0] === 401 && method === 'GET') {
+    appSince = 0;
+    signedIn = false;
+    await ensureBrowserApiReady();
+    res = await run();
+  }
+  return res;
+}
+
+const cards = new CardsController({
+  accountId: link.accountId,
+  apiKey,
+  apiOrigin: () => apiOrigin ?? '',
+  browserReq: browserApiReq,
+  approverKeys: async () => {
+    const ans = (await link.ask('approver.keys')) as { devices?: ApprovalDevice[] };
+    return Array.isArray(ans?.devices) ? ans.devices : [];
+  },
+  usedApprovals: () => st.usedApprovals ?? {},
+  markUsed: (id, expires) => {
+    st.usedApprovals = recordUsedApproval(st.usedApprovals ?? {}, id, expires);
+    saveState();
+  },
+  emitChanged: (ev) => link.emit({ t: 'privacy.cards.changed', ...ev }),
+  log,
+});
+
 const statements = new StatementsRunner({
   link,
   pull: (_o, why) => pull(why),
@@ -585,7 +645,7 @@ async function boot() {
 }
 
 function onConnect() {
-  link.emit({ t: 'hello', network: 'privacy', version: '1', interfaces: ['privacy.session', 'statements'], startedAt: STARTED, capabilities: ['liveView'] });
+  link.emit({ t: 'hello', network: 'privacy', version: '1', interfaces: ['privacy.session', 'privacy.cards', 'statements'], startedAt: STARTED, capabilities: ['liveView'] });
   status(true);
 }
 

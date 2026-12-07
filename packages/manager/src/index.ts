@@ -231,6 +231,7 @@ export async function createManager(o: ManagerOpts): Promise<Manager> {
       if (!a) throw new Error('no such account');
       if (what === 'signin.choices') return signIns.choices(id, input);
       if (what === 'signin.relay') return signIns.relay(id, input);
+      if (what === 'approver.keys') return { devices: approvers.approvalKeys() };
       if (!kinds.get(a.kind)?.passkeys) throw new Error('this account holds no passkeys');
       if (what === 'approver.request') return approvers.request(a, input);
       throw new Error(`the manager answers no "${what}"`);

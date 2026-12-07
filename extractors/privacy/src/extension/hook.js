@@ -47,30 +47,53 @@
     }
   });
 
-  // ------------------------------------------------------------ the app's transactions request (pcom.py on_request)
+  // ------------------------------------------------------------ the app's API and transactions requests
   const TXN = '/api/v2/transactions';
   const nativeFetch = window.fetch;
-  let txnReq = null; // { url, headers }: the first one this page made; never sent anywhere
+  let txnReq = null; // { url, headers }: the first transactions GET this page made; never sent anywhere
+  let apiAuth = null; // { headers, hasAuth }: headers seen on same-origin /api/ requests; never sent anywhere
+  function samePrivacyHost(u) {
+    return u.hostname.endsWith('privacy.com') || u.hostname === location.hostname;
+  }
   function txnUrl(url) {
     try {
       const u = new URL(url, location.href);
-      const hostOk = u.hostname.endsWith('privacy.com') || u.hostname === location.hostname;
-      return hostOk && u.pathname.replace(/\/+$/, '') === TXN ? u : null;
+      return samePrivacyHost(u) && u.pathname.replace(/\/+$/, '') === TXN ? u : null;
     } catch (e) {
       return null;
     }
   }
-  function note(method, url, headers) {
-    if (txnReq || String(method || 'GET').toUpperCase() !== 'GET') return;
-    const u = txnUrl(url);
-    if (!u) return;
+  function apiUrl(path) {
+    try {
+      if (typeof path !== 'string' || !path.startsWith('/api/')) return null;
+      const u = new URL(path, location.origin);
+      return u.origin === location.origin && u.pathname.startsWith('/api/') ? u : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function cleanHeaders(headers) {
     const h = {};
+    let hasAuth = false;
     for (const [k, v] of headers) {
       const n = String(k).toLowerCase();
-      if (n === 'host' || n === 'content-length' || n === 'cookie' || n.startsWith(':')) continue;
+      if (n === 'host' || n === 'content-length' || n === 'cookie' || n === 'content-type' || n.startsWith(':')) continue;
+      if (n === 'authorization') hasAuth = true;
       h[n] = String(v);
     }
-    txnReq = { url: u.href, headers: h };
+    return { headers: h, hasAuth };
+  }
+  function note(method, url, headers) {
+    try {
+      const u = new URL(url, location.href);
+      if (samePrivacyHost(u) && u.pathname.startsWith('/api/')) {
+        const cleaned = cleanHeaders(headers);
+        if (cleaned.hasAuth || !apiAuth) apiAuth = cleaned;
+        if (!txnReq && String(method || 'GET').toUpperCase() === 'GET' && u.pathname.replace(/\/+$/, '') === TXN) {
+          txnReq = { url: u.href, headers: cleaned.headers };
+        }
+      }
+    } catch (e) {}
   }
   try {
     const wrapped = {
@@ -189,6 +212,23 @@
         const u = txnUrl(c.url);
         if (!u || u.origin !== new URL(txnReq.url).origin) throw new Error('not the transactions endpoint');
         const r = await cloak.apply(nativeFetch, window, [u.href, { method: 'GET', headers: txnReq.headers, credentials: 'include' }]);
+        return [r.status, await r.text()];
+      }
+      case 'api.ready':
+        return { ready: !!(apiAuth || txnReq), hasAuth: !!(apiAuth && apiAuth.hasAuth) };
+      case 'api.req': {
+        const method = String(c.method || 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'POST' && method !== 'PUT') throw new Error('unsupported api.req method');
+        const u = apiUrl(c.path);
+        if (!u) throw new Error('api.req only allows same-origin /api/ paths');
+        const baseHeaders = (apiAuth && apiAuth.headers) || (txnReq && txnReq.headers) || {};
+        const headers = { ...baseHeaders };
+        const init = { method, headers, credentials: 'include' };
+        if (c.body !== undefined) {
+          headers['content-type'] = 'application/json';
+          init.body = JSON.stringify(c.body);
+        }
+        const r = await cloak.apply(nativeFetch, window, [u.href, init]);
         return [r.status, await r.text()];
       }
     }

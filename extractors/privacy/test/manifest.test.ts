@@ -14,12 +14,27 @@ test('the privacy kind loads with its interface and an add form', async () => {
   const k = kinds.get('privacy')!;
   expect(k).toBeDefined();
   expect(k.name).toBe('Privacy.com');
-  expect(k.interfaces).toEqual(['privacy.session', 'statements']);
-  expect([...k.opIface.keys()]).toEqual(['privacy.session', 'statements.list', 'statements.fetch', 'statements.refresh', 'statements.ack', 'statements.accounts']);
+  expect(k.interfaces).toEqual(['privacy.session', 'privacy.cards', 'statements']);
+  expect([...k.opIface.keys()]).toEqual([
+    'privacy.session',
+    'privacy.cards.list',
+    'privacy.cards.funding',
+    'privacy.cards.create',
+    'privacy.cards.update',
+    'privacy.cards.state',
+    'privacy.cards.close',
+    'privacy.cards.reveal',
+    'statements.list',
+    'statements.fetch',
+    'statements.refresh',
+    'statements.ack',
+    'statements.accounts',
+  ]);
   expect(k.ifaces[0]!.ops['privacy.session']!.level).toBe('read');
   expect(existsSync(join(k.dir, k.entry))).toBe(true);
-  // No fields: nothing is typed into the page; you sign in in the live view.
-  expect((manifest.add as { fields?: unknown[] }).fields ?? []).toEqual([]);
+  // Optional developer API key (Plus/Pro); blank on Personal uses the sandboxed browser session.
+  const fields = (manifest.add as { fields?: { key: string; optional?: boolean; secret?: boolean }[] }).fields ?? [];
+  expect(fields.map((f) => ({ key: f.key, optional: f.optional, secret: f.secret }))).toEqual([{ key: 'apiKey', optional: true, secret: true }]);
   expect(manifest.add?.next).toContain('passkey');
 });
 

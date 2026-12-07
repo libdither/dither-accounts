@@ -9,10 +9,16 @@ import org.json.JSONObject
  */
 object Statement {
     const val V1 = "dither-approval-v1"
-    val KINDS = setOf("alert", "rebuild", "deploy", "merge", "policy")
+    val KINDS = setOf("alert", "rebuild", "deploy", "merge", "policy", "card")
+    val CARD_OPS = setOf("create", "update", "pause", "resume", "close", "reveal")
+    val CARD_TYPES = setOf("SINGLE_USE", "MERCHANT_LOCKED", "UNLOCKED")
+    val CARD_DURATIONS = setOf("TRANSACTION", "MONTHLY", "ANNUALLY", "FOREVER")
     val ID = Regex("^apv_[A-Za-z0-9_-]{22}$")
     val NAME = Regex("^[a-z0-9-]{1,32}$")
     val DEVICE = Regex("^dev_[A-Za-z0-9_-]{1,64}$")
+    private val CARD_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+    private val CENTS = Regex("^(0|[1-9][0-9]{0,9})$")
+    private val MEMO = Regex("^[\\x20-\\x7e]{1,80}$")
     private val HEX64 = Regex("^[0-9a-f]{64}$")
     private val MS = Regex("^(0|[1-9][0-9]{0,15})$")
     private val SHA1 = Regex("^[0-9a-f]{40}$")
@@ -152,7 +158,62 @@ object Statement {
             if (fields.map { it.first } != listOf("repo", "target", "branch", "base", "head", "tree")) return "a merge payload has repo, target, branch, base, head, tree"
             if (fields.drop(3).any { !SHA1.matches(it.second) }) return "a merge's base, head and tree aren't full ids"
         }
+        if (kind == "card") {
+            if (l[0] != "dither-card-v1") return "a card's payload isn't dither-card-v1"
+            val order = listOf("account", "op", "card-id", "memo", "type", "limit-cents", "limit-duration", "funding")
+            val seen = HashSet<String>()
+            var lastIdx = -1
+            for ((k, _) in fields) {
+                val idx = order.indexOf(k)
+                if (idx < 0) return "a card payload has unknown field $k"
+                if (!seen.add(k)) return "a card payload repeats $k"
+                if (idx < lastIdx) return "a card payload isn't in canonical field order"
+                lastIdx = idx
+            }
+            val map = fields.toMap()
+            val account = map["account"]
+            val op = map["op"]
+            val cardId = map["card-id"]
+            val memo = map["memo"]
+            val type = map["type"]
+            val limitCents = map["limit-cents"]
+            val limitDuration = map["limit-duration"]
+            val funding = map["funding"]
+            if (account == null || !CARD_ID.matches(account)) return "a card payload needs a valid account id"
+            if (op == null || op !in CARD_OPS) return "a card op must be one of ${CARD_OPS.joinToString(", ")}"
+            if (op == "create" && cardId != null) return "create may not carry a card-id"
+            if (op != "create" && (cardId == null || !CARD_ID.matches(cardId))) return "$op needs a valid card-id"
+            if (cardId != null && !CARD_ID.matches(cardId)) return "a bad card-id"
+            if (op == "create" && memo == null) return "create needs a memo"
+            if (memo != null && (!MEMO.matches(memo) || memo.trim() != memo)) return "memo must be 1-80 trimmed printable ASCII characters"
+            if (op == "create" && type == null) return "create needs a card type"
+            if (type != null && type !in CARD_TYPES) return "card type must be one of ${CARD_TYPES.joinToString(", ")}"
+            if ((limitCents != null) != (limitDuration != null)) return "limit-cents and limit-duration go together"
+            if (limitCents != null && !CENTS.matches(limitCents)) return "limit-cents must be a non-negative integer"
+            if (limitDuration != null && limitDuration !in CARD_DURATIONS) return "limit-duration must be one of ${CARD_DURATIONS.joinToString(", ")}"
+            if (funding != null && !CARD_ID.matches(funding)) return "a bad funding id"
+        }
         return null
+    }
+
+    /** Parses key/value fields from a validated payload (excluding the format header line). */
+    fun payloadFields(payload: String): Map<String, String> =
+        payload.removeSuffix("\n").split("\n").drop(1).mapNotNull { line ->
+            val sp = line.indexOf(' ')
+            if (sp > 0) line.substring(0, sp) to line.substring(sp + 1) else null
+        }.toMap()
+
+    /** Formats cents and duration as e.g. "$5.00 monthly". */
+    fun formatCardLimit(cents: Long, duration: String): String {
+        val dollars = "$%.2f".format(java.util.Locale.US, cents / 100.0)
+        val per = when (duration) {
+            "TRANSACTION" -> "per transaction"
+            "MONTHLY" -> "monthly"
+            "ANNUALLY" -> "yearly"
+            "FOREVER" -> "total"
+            else -> duration.lowercase()
+        }
+        return "$dollars $per"
     }
 
     private fun JSONObject.str(k: String): String = (opt(k) as? String) ?: ""

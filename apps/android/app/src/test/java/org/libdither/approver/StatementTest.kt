@@ -209,4 +209,33 @@ class StatementTest {
     }
 
     @Test fun notApprove() = refused(frame().put("op", "get"), "op is get")
+
+    @Test fun cardPayloadsValidated() {
+        val goodCreate = "dither-card-v1\naccount acc_demo1234\nop create\nmemo Acme Storage\ntype MERCHANT_LOCKED\nlimit-cents 500\nlimit-duration MONTHLY\nfunding fund_1\n"
+        val a = Statement.check(
+            frame(ask = askFor(payload = goodCreate, kind = "card"), kind = "card", payload = goodCreate),
+            now,
+        )
+        assertEquals("card", a.display.kind)
+        assertEquals("$5.00 monthly", Statement.formatCardLimit(500, "MONTHLY"))
+        assertEquals("Acme Storage", Statement.payloadFields(goodCreate)["memo"])
+
+        val goodPause = "dither-card-v1\naccount acc_demo1234\nop pause\ncard-id card_tok_1\n"
+        Statement.check(frame(ask = askFor(payload = goodPause, kind = "card"), kind = "card", payload = goodPause), now)
+
+        val outOfOrder = "dither-card-v1\nop create\naccount acc_demo1234\nmemo X\ntype SINGLE_USE\n"
+        refused(frame(ask = askFor(payload = outOfOrder, kind = "card"), kind = "card", payload = outOfOrder), "canonical field order")
+
+        val extraCardId = "dither-card-v1\naccount acc_demo1234\nop create\ncard-id card_1\nmemo X\ntype SINGLE_USE\n"
+        refused(frame(ask = askFor(payload = extraCardId, kind = "card"), kind = "card", payload = extraCardId), "create may not carry a card-id")
+
+        val missingCardId = "dither-card-v1\naccount acc_demo1234\nop close\n"
+        refused(frame(ask = askFor(payload = missingCardId, kind = "card"), kind = "card", payload = missingCardId), "valid card-id")
+
+        val halfLimit = "dither-card-v1\naccount acc_demo1234\nop create\nmemo X\ntype SINGLE_USE\nlimit-cents 500\n"
+        refused(frame(ask = askFor(payload = halfLimit, kind = "card"), kind = "card", payload = halfLimit), "go together")
+
+        val badOp = "dither-card-v1\naccount acc_demo1234\nop delete\ncard-id card_1\n"
+        refused(frame(ask = askFor(payload = badOp, kind = "card"), kind = "card", payload = badOp), "card op")
+    }
 }

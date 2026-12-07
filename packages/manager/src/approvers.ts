@@ -221,6 +221,13 @@ export class Approvers {
     return this.devices;
   }
 
+  /** Paired devices that have announced an approval key (read-only public keys for extractors verifying signed approvals). */
+  approvalKeys(): { id: string; kind: DeviceKind; name: string; approvalKey: string }[] {
+    return this.devices
+      .filter((d): d is Device & { kind: DeviceKind; approvalKey: string } => !!d.approvalKey && !!d.kind)
+      .map((d) => ({ id: d.id, kind: d.kind, name: d.name, approvalKey: d.approvalKey }));
+  }
+
   /** Whether the device has a link whose keys frame checked out: approve requests can go to it now. */
   keyedOnline(id: string): boolean {
     const ws = this.links.get(id);

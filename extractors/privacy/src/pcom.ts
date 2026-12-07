@@ -228,6 +228,8 @@ export interface PrivacyState {
   hold?: { what: string; message: string; since: number } | null;
   /** The approver's refusal that stops automatic sign-ins (packages/passkey signin.ts). */
   approval?: StandingRefusal | null;
+  /** Used card approval ids (apv_*) → expiry timestamp (ms) for single-use replay protection. */
+  usedApprovals?: Record<string, number>;
   lastPull?: { at: number; file: string; transactions: number; requests: number; passes: number } | null;
 }
 

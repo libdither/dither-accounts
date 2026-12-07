@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@dither-accounts/approval": "workspace:*",
     "@dither-accounts/browser": "workspace:*",
     "@dither-accounts/interfaces": "workspace:*",
     "@dither-accounts/link": "workspace:*",

@@ -5,15 +5,40 @@ for privacy.com**. You sign in once in the live view and add that passkey in Pri
 account can sign in with it. It is a passkey of its own: any other passkey you hold for Privacy (on a phone, in
 another browser) stays separate, never shares its counter, and nothing here reads or touches it.
 
-What it does: the sign-in, the passkey, a session check (`privacy.session`), and the `statements` interface
-([statements.md](statements.md)): a pull that writes `privacy-<stamp>.json` files, the names and bytes
-dither-finance's parser expects. Privacy's web sessions are short, so the account **signs itself in with its
-passkey** whenever a pull finds it signed out (not when it starts); you are asked only when Privacy wants
-something a passkey cannot give. **Read only**: nothing here changes a card, pays, or moves money.
+What it does: the sign-in, the passkey, a session check (`privacy.session`), the `statements` interface
+([statements.md](statements.md)) that writes `privacy-<stamp>.json` files for dither-finance, and virtual card
+management (`privacy.cards`). Privacy's web sessions are short, so the account **signs itself in with its
+passkey** whenever a pull or browser-mode card call finds it signed out (not when it starts); you are asked only when
+Privacy wants something a passkey cannot give.
+
+## Virtual cards (`privacy.cards`)
+
+The `privacy.cards` interface exposes card and funding operations:
+
+- **`read`**: `privacy.cards.list` (metadata only: memo, last four, type, state, spend limit, funding — never PAN, CVV,
+  or expiry) and `privacy.cards.funding`.
+- **`write`**: `privacy.cards.create`, `privacy.cards.update`, `privacy.cards.state` (`OPEN` / `PAUSED`).
+- **`manage`**: `privacy.cards.close` and `privacy.cards.reveal` (full PAN, CVV, and expiry).
+
+**Two backends**:
+- **Browser session (default, works on free Personal)**: when `secret.json` has no `apiKey`, `hook.js` captures the
+  web app's session headers in page memory (never sent to the manager) and runs `/api/v1/card` and `/api/v1/fundingsource`
+  inside the sandboxed page.
+- **Official Developer API (optional, Plus/Pro)**: add an `apiKey` in the account's add form or settings (`secret.json`)
+  to call `https://api.privacy.com/v1/cards` and `/v1/fundingsource` directly without needing an active browser session.
+
+**Phone-signed approval gate**: every mutating or reveal operation (`create`, `update`, `state`, `close`, `reveal`)
+requires a signed `dither-card-v1` approval (`approval: { statement, payload, signature }`). The extractor fetches paired
+approver public keys from the manager (`approver.keys`), verifies the P-256 ECDSA signature, checks expiry and
+byte-for-byte payload equality against the requested operation, and records the `apv_*` id in `state.json`
+(`usedApprovals`) before calling Privacy so no signed approval can be replayed.
+
+**Command line**: `bun scripts/privacy-cards.ts` (app `privacy-cards-cli`) wraps `privacy.cards` and calls
+`dither-ask card` automatically for mutating and reveal commands.
 
 ## Adding it, and what you do
 
-On the accounts page, **Add → Privacy.com** (no fields). Its extractor starts a sandbox and opens
+On the accounts page, **Add → Privacy.com** (`apiKey` is optional; leave it blank on Personal). Its extractor starts a sandbox and opens
 https://app.privacy.com/, which goes to Privacy's sign-in page. The account then walks you through three steps, each
 an attention with **Open live view**:
 
@@ -241,7 +266,8 @@ and path templates only, never a body or an id.
 
 - `bun test packages/passkey`: the authenticator (shared with Schwab), its rpId and frame rules.
 - `bun test extractors/privacy`: the status steps (and challenges), the manifest, the pull's port
-  (`pcom.test.ts`), and the browser tests (`browser.test.ts`, `pull.test.ts`; skipped without Xvfb, chromium and
-  x11vnc).
+  (`pcom.test.ts`), virtual cards and approval verification (`cards.test.ts`), and the browser tests (`browser.test.ts`,
+  `pull.test.ts`; skipped without Xvfb, chromium and x11vnc).
+- `bun test packages/approval`: canonical `dither-card-v1` payload parsing and P-256 approval verification.
 - `bun extractors/privacy/test/make-fixtures.ts`: remakes `test/fixtures` from the Python puller (needs that
   puller's source and Python environment, which are not in this repo, and Chromium).

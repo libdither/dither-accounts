@@ -303,6 +303,7 @@
     "extractors/privacy": {
       "name": "@dither-accounts/extractor-privacy",
       "dependencies": {
+        "@dither-accounts/approval": "workspace:*",
         "@dither-accounts/browser": "workspace:*",
         "@dither-accounts/interfaces": "workspace:*",
         "@dither-accounts/link": "workspace:*",

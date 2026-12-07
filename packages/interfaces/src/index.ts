@@ -13,11 +13,12 @@ import { googleCalendar } from './google-calendar.ts';
 import { mail } from './mail.ts';
 import { moneroView } from './monero-view.ts';
 import { notifications } from './notifications.ts';
+import { privacyCards } from './privacy-cards.ts';
 import { privacySession } from './privacy.ts';
 import { statements } from './statements.ts';
 import { testEcho } from './test.ts';
 
-export { approvals, browser, calendar, chat, claude, contacts, desktop, dns, exchange, googleCalendar, mail, moneroView, notifications, privacySession, statements, testEcho };
+export { approvals, browser, calendar, chat, claude, contacts, desktop, dns, exchange, googleCalendar, mail, moneroView, notifications, privacyCards, privacySession, statements, testEcho };
 export type * from './approvals.ts';
 export type * from './browser.ts';
 export type * from './calendar.ts';
@@ -26,9 +27,11 @@ export type * from './contacts.ts';
 export type * from './desktop.ts';
 export type * from './dns.ts';
 export type * from './exchange.ts';
+export type * from './google-calendar.ts';
 export type * from './mail.ts';
 export type * from './notifications.ts';
+export type * from './privacy-cards.ts';
 export type * from './privacy.ts';
 export type * from './statements.ts';
 
-export const IFACES: Record<string, Iface> = Object.fromEntries([chat, googleCalendar, calendar, contacts, mail, notifications, desktop, exchange, privacySession, statements, moneroView, dns, claude, browser, approvals, testEcho].map((i) => [i.name, i]));
+export const IFACES: Record<string, Iface> = Object.fromEntries([chat, googleCalendar, calendar, contacts, mail, notifications, desktop, exchange, privacySession, privacyCards, statements, moneroView, dns, claude, browser, approvals, testEcho].map((i) => [i.name, i]));

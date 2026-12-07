@@ -240,3 +240,186 @@ export async function signText(key: CryptoKey, text: string): Promise<string> {
 
 /** What the identity key signs in the `keys` frame. */
 export const keyStatement = (deviceId: string, kind: string, approval: string) => `${KEY_STATEMENT_V1}\n${deviceId}\n${kind}\n${approval}`;
+
+// ------------------------------------------------------------------ payloads
+
+const FORMAT_RE = /^dither-[a-z]+-v[0-9]+$/;
+
+export interface Payload {
+  format: string;
+  fields: [string, string][];
+}
+
+export function payloadText(p: Payload): string {
+  return lines([p.format, ...p.fields.map(([k, v]) => `${k} ${v}`)]);
+}
+
+export function parsePayload(text: string): Payload | string {
+  if (!text) return 'empty payload';
+  if (text.length > MAX_PAYLOAD) return `payload is over ${MAX_PAYLOAD} bytes`;
+  if (!/^[\x20-\x7e\n]+$/.test(text)) return 'payload is not printable ASCII';
+  if (!text.endsWith('\n')) return 'payload ends with a newline';
+  const ls = text.slice(0, -1).split('\n');
+  if (!FORMAT_RE.test(ls[0]!)) return 'payload starts with its format (e.g. dither-card-v1)';
+  const fields: [string, string][] = [];
+  for (let i = 1; i < ls.length; i++) {
+    const line = ls[i]!;
+    const sp = line.indexOf(' ');
+    const k = sp > 0 ? line.slice(0, sp) : '';
+    const v = sp > 0 ? line.slice(sp + 1) : '';
+    if (!k || !NAME_RE.test(k) || !v) return `payload line ${i + 1} is not "key value"`;
+    fields.push([k, v]);
+  }
+  return { format: ls[0]!, fields };
+}
+
+const one = (p: Payload, k: string) => p.fields.find(([x]) => x === k)?.[1] ?? null;
+
+export type CardOp = 'create' | 'update' | 'pause' | 'resume' | 'close' | 'reveal';
+export const CARD_OPS: readonly CardOp[] = ['create', 'update', 'pause', 'resume', 'close', 'reveal'];
+export type CardType = 'SINGLE_USE' | 'MERCHANT_LOCKED' | 'UNLOCKED';
+export const CARD_TYPES: readonly CardType[] = ['SINGLE_USE', 'MERCHANT_LOCKED', 'UNLOCKED'];
+export type CardDuration = 'TRANSACTION' | 'MONTHLY' | 'ANNUALLY' | 'FOREVER';
+export const CARD_DURATIONS: readonly CardDuration[] = ['TRANSACTION', 'MONTHLY', 'ANNUALLY', 'FOREVER'];
+
+const CARD_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const CENTS_RE = /^(0|[1-9][0-9]{0,9})$/;
+const MEMO_RE = /^[\x20-\x7e]{1,80}$/;
+
+export interface CardPayload {
+  account: string;
+  op: CardOp;
+  cardId?: string;
+  memo?: string;
+  type?: CardType;
+  limitCents?: number;
+  limitDuration?: CardDuration;
+  funding?: string;
+}
+
+export function cardPayload(c: CardPayload): string {
+  const fields: [string, string][] = [
+    ['account', c.account],
+    ['op', c.op],
+  ];
+  if (c.cardId !== undefined) fields.push(['card-id', c.cardId]);
+  if (c.memo !== undefined) fields.push(['memo', c.memo]);
+  if (c.type !== undefined) fields.push(['type', c.type]);
+  if (c.limitCents !== undefined) fields.push(['limit-cents', String(c.limitCents)]);
+  if (c.limitDuration !== undefined) fields.push(['limit-duration', c.limitDuration]);
+  if (c.funding !== undefined) fields.push(['funding', c.funding]);
+  return payloadText({ format: 'dither-card-v1', fields });
+}
+
+export function readCard(p: Payload): CardPayload | string {
+  if (p.format !== 'dither-card-v1') return 'not a dither-card-v1 payload';
+  const order = ['account', 'op', 'card-id', 'memo', 'type', 'limit-cents', 'limit-duration', 'funding'];
+  const seen = new Set<string>();
+  let lastIdx = -1;
+  for (const [k] of p.fields) {
+    const idx = order.indexOf(k);
+    if (idx < 0) return `a card payload has unknown field ${k}`;
+    if (seen.has(k)) return `a card payload repeats ${k}`;
+    if (idx < lastIdx) return 'a card payload is not in canonical field order';
+    seen.add(k);
+    lastIdx = idx;
+  }
+  const account = one(p, 'account');
+  const op = one(p, 'op') as CardOp | null;
+  const cardId = one(p, 'card-id') ?? undefined;
+  const memo = one(p, 'memo') ?? undefined;
+  const type = (one(p, 'type') as CardType | null) ?? undefined;
+  const limitRaw = one(p, 'limit-cents');
+  const limitDuration = (one(p, 'limit-duration') as CardDuration | null) ?? undefined;
+  const funding = one(p, 'funding') ?? undefined;
+  if (!account || !CARD_ID_RE.test(account)) return 'a card payload needs a valid account id';
+  if (!op || !CARD_OPS.includes(op)) return `a card op is one of ${CARD_OPS.join(', ')}`;
+  if (op === 'create' && cardId !== undefined) return 'create may not carry a card-id';
+  if (op !== 'create' && (!cardId || !CARD_ID_RE.test(cardId))) return `${op} needs a valid card-id`;
+  if (cardId !== undefined && !CARD_ID_RE.test(cardId)) return 'a bad card-id';
+  if (op === 'create' && !memo) return 'create needs a memo';
+  if (memo !== undefined && (!MEMO_RE.test(memo) || memo.trim() !== memo)) return 'memo is 1-80 trimmed printable ASCII characters';
+  if (op === 'create' && !type) return 'create needs a card type';
+  if (type !== undefined && !CARD_TYPES.includes(type)) return `card type is one of ${CARD_TYPES.join(', ')}`;
+  if ((limitRaw !== null) !== (limitDuration !== undefined)) return 'limit-cents and limit-duration go together';
+  let limitCents: number | undefined;
+  if (limitRaw !== null) {
+    if (!CENTS_RE.test(limitRaw)) return 'limit-cents is a non-negative integer';
+    limitCents = Number(limitRaw);
+  }
+  if (limitDuration !== undefined && !CARD_DURATIONS.includes(limitDuration)) return `limit-duration is one of ${CARD_DURATIONS.join(', ')}`;
+  if (funding !== undefined && !CARD_ID_RE.test(funding)) return 'a bad funding id';
+  const out: CardPayload = { account, op };
+  if (cardId !== undefined) out.cardId = cardId;
+  if (memo !== undefined) out.memo = memo;
+  if (type !== undefined) out.type = type;
+  if (limitCents !== undefined) out.limitCents = limitCents;
+  if (limitDuration !== undefined) out.limitDuration = limitDuration;
+  if (funding !== undefined) out.funding = funding;
+  return out;
+}
+
+export function formatCardLimit(limitCents: number, duration: CardDuration): string {
+  const dollars = `$${(limitCents / 100).toFixed(2)}`;
+  const per: Record<CardDuration, string> = { TRANSACTION: 'per transaction', MONTHLY: 'monthly', ANNUALLY: 'yearly', FOREVER: 'total' };
+  return `${dollars} ${per[duration]}`;
+}
+
+export interface ApprovalDevice {
+  id: string;
+  kind: string;
+  name: string;
+  approvalKey: string;
+}
+
+export interface SignedApproval {
+  statement: string;
+  payload: string;
+  signature: string;
+}
+
+export type CardVerifyResult =
+  | { ok: true; statement: Statement; card: CardPayload; device: ApprovalDevice }
+  | { ok: false; error: string };
+
+/**
+ * Cryptographically verifies a signed `card` approval against paired approver devices and the exact operation being
+ * performed. Callers are still responsible for single-use replay tracking on `result.statement.id`.
+ */
+export async function verifyCardApproval(
+  signed: Partial<SignedApproval> | null | undefined,
+  devices: readonly ApprovalDevice[],
+  expected: CardPayload,
+  now = Date.now(),
+): Promise<CardVerifyResult> {
+  if (!signed || typeof signed.statement !== 'string' || typeof signed.payload !== 'string' || typeof signed.signature !== 'string') {
+    return { ok: false, error: 'a signed card approval (statement, payload, signature) is required' };
+  }
+  if (!signed.statement || !signed.payload || !signed.signature) {
+    return { ok: false, error: 'a signed card approval (statement, payload, signature) is required' };
+  }
+  const s = parseStatement(signed.statement);
+  if (typeof s === 'string') return { ok: false, error: `invalid approval statement: ${s}` };
+  if (s.kind !== 'card') return { ok: false, error: `approval kind is "${s.kind}", expected "card"` };
+  if (s.action !== 'approve') return { ok: false, error: `approval action is "${s.action}", expected "approve"` };
+  if (s.expires <= now) return { ok: false, error: 'approval has expired' };
+  if (s.signed > now + 60_000) return { ok: false, error: 'approval signed timestamp is in the future' };
+  if (s.signed < s.created - 60_000) return { ok: false, error: 'approval signed timestamp precedes created timestamp' };
+  const dev = devices.find((d) => d.id === s.device && typeof d.approvalKey === 'string' && d.approvalKey.length > 0);
+  if (!dev) return { ok: false, error: `approving device ${s.device} is not paired or has no approval key` };
+  if (!(await verifySignature(dev.approvalKey, signed.statement, signed.signature))) {
+    return { ok: false, error: 'approval signature verification failed' };
+  }
+  if (sha256hex(signed.payload) !== s.payloadSha256) {
+    return { ok: false, error: 'approval payload does not match statement payload-sha256' };
+  }
+  const parsedPayload = parsePayload(signed.payload);
+  if (typeof parsedPayload === 'string') return { ok: false, error: `invalid card payload: ${parsedPayload}` };
+  const card = readCard(parsedPayload);
+  if (typeof card === 'string') return { ok: false, error: `invalid card payload: ${card}` };
+  const expectedText = cardPayload(expected);
+  if (signed.payload !== expectedText) {
+    return { ok: false, error: 'signed approval payload does not match the requested card operation' };
+  }
+  return { ok: true, statement: s, card, device: dev };
+}

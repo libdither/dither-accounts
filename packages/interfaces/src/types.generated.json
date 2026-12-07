@@ -1451,6 +1451,93 @@
    "PrivacyPasskey": "type PrivacyPasskey = {\n  enrolled: boolean;\n  /** How many passkeys the account holds (one, normally). */\n  count: number;\n  /** The first 8 characters of the newest one's credential id (base64url). */\n  credentialIdPrefix: null | string;\n  algorithm: null | string;\n  rpId: null | string;\n  createdAt: null | number;\n  lastUsedAt: null | number;\n  /** When a sign-in with it was seen to finish. */\n  signInCheckedAt: null | number;\n};"
   }
  },
+ "privacy.cards": {
+  "ops": {
+   "privacy.cards.list": {
+    "input": "{}",
+    "output": "{ cards: PrivacyCard[]; mode: PrivacyCardMode }",
+    "example": {}
+   },
+   "privacy.cards.funding": {
+    "input": "{}",
+    "output": "{ funding: PrivacyFundingSource[]; mode: PrivacyCardMode }",
+    "example": {}
+   },
+   "privacy.cards.create": {
+    "input": "{\n  memo: string;\n  type: \"SINGLE_USE\" | \"MERCHANT_LOCKED\" | \"UNLOCKED\";\n  approval: { statement: string; payload: string; signature: string };\n  spendLimit?: number;\n  spendLimitDuration?: \"TRANSACTION\" | \"MONTHLY\" | \"ANNUALLY\" | \"FOREVER\";\n  fundingToken?: string;\n}",
+    "output": "{ card: PrivacyCard; secret?: PrivacyCardSecret; mode: PrivacyCardMode }",
+    "example": {
+     "memo": "",
+     "type": "SINGLE_USE",
+     "approval": {
+      "statement": "",
+      "payload": "",
+      "signature": ""
+     }
+    }
+   },
+   "privacy.cards.update": {
+    "input": "{\n  approval: { statement: string; payload: string; signature: string };\n  cardId: string;\n  memo?: string;\n  spendLimit?: number;\n  spendLimitDuration?: \"TRANSACTION\" | \"MONTHLY\" | \"ANNUALLY\" | \"FOREVER\";\n}",
+    "output": "{ card: PrivacyCard; mode: PrivacyCardMode }",
+    "example": {
+     "approval": {
+      "statement": "",
+      "payload": "",
+      "signature": ""
+     },
+     "cardId": ""
+    }
+   },
+   "privacy.cards.state": {
+    "input": "{\n  state: \"OPEN\" | \"PAUSED\";\n  approval: { statement: string; payload: string; signature: string };\n  cardId: string;\n}",
+    "output": "{ card: PrivacyCard; mode: PrivacyCardMode }",
+    "example": {
+     "state": "OPEN",
+     "approval": {
+      "statement": "",
+      "payload": "",
+      "signature": ""
+     },
+     "cardId": ""
+    }
+   },
+   "privacy.cards.close": {
+    "input": "{ approval: { statement: string; payload: string; signature: string }; cardId: string }",
+    "output": "{ card: PrivacyCard; mode: PrivacyCardMode }",
+    "example": {
+     "approval": {
+      "statement": "",
+      "payload": "",
+      "signature": ""
+     },
+     "cardId": ""
+    }
+   },
+   "privacy.cards.reveal": {
+    "input": "{ approval: { statement: string; payload: string; signature: string }; cardId: string }",
+    "output": "{ secret: PrivacyCardSecret; mode: PrivacyCardMode }",
+    "example": {
+     "approval": {
+      "statement": "",
+      "payload": "",
+      "signature": ""
+     },
+     "cardId": ""
+    }
+   }
+  },
+  "events": {
+   "hello": "Record<string, unknown>",
+   "status": "Record<string, unknown>",
+   "privacy.cards.changed": "{ op: string; cardId: string; memo?: string }"
+  },
+  "defs": {
+   "PrivacyCard": "type PrivacyCard = {\n  /** Privacy card token / UUID. */\n  id: string;\n  memo: string;\n  lastFour: null | string;\n  type: string;\n  state: string;\n  /** Spend limit in cents (0 or null means no limit). */\n  spendLimit: null | number;\n  spendLimitDuration: null | string;\n  hostname: null | string;\n  createdAt: null | string;\n  fundingId: null | string;\n  fundingName: null | string;\n  fundingLastFour: null | string;\n};",
+   "PrivacyCardMode": "type PrivacyCardMode = \"api\" | \"browser\";",
+   "PrivacyCardSecret": "type PrivacyCardSecret = { cardId: string; pan: string; cvv: string; expMonth: string; expYear: string };",
+   "PrivacyFundingSource": "type PrivacyFundingSource = {\n  id: string;\n  type: string;\n  state: string;\n  nickname: null | string;\n  accountName: null | string;\n  lastFour: null | string;\n};"
+  }
+ },
  "statements": {
   "ops": {
    "statements.list": {
@@ -1522,12 +1609,12 @@
     }
    },
    "dns.add": {
-    "input": "{ name: string; zone: string; type: string; content: string; ttl?: number; prio?: number }",
+    "input": "{ name: string; type: string; zone: string; content: string; ttl?: number; prio?: number }",
     "output": "{ record: DnsRecord }",
     "example": {
      "name": "",
-     "zone": "",
      "type": "",
+     "zone": "",
      "content": ""
     }
    },
@@ -1548,12 +1635,12 @@
     }
    },
    "dns.set": {
-    "input": "{ name: string; zone: string; type: string; content: string; ttl?: number; prio?: number }",
+    "input": "{ name: string; type: string; zone: string; content: string; ttl?: number; prio?: number }",
     "output": "{ record: DnsRecord; changed: boolean; removed: string[] }",
     "example": {
      "name": "",
-     "zone": "",
      "type": "",
+     "zone": "",
      "content": ""
     }
    },

@@ -43,6 +43,9 @@ class MainActivity : Activity() {
     private var keyMsg: String? = null
     private var justPaired: Pairing? = null
     private var pushMsg: String? = null
+    /** Request ids whose raw signed text/payload or file list is toggled open. */
+    private val expandedRaw = mutableSetOf<String>()
+    private val expandedFiles = mutableSetOf<String>()
     private val onChange: () -> Unit = { render() }
     /** The shown requests' countdowns, updated each second without rebuilding the view. */
     private val countdowns = mutableListOf<Pair<TextView, Long>>()
@@ -225,36 +228,30 @@ class MainActivity : Activity() {
         )
     }
 
-    /** An approval: what it is, who asks, the body and payload it signs over, a message, and one button per action. */
+    /** An approval: what it is, who asks, structured summary for merge/card (or raw body), message, and action buttons. */
     private fun ask(x: Asked, selectable: Boolean = false) {
         val d = x.a.display
-        heading("Approval: ${d.title}")
-        field("Kind", if (d.urgency == "normal") d.kind else "${d.kind}, urgency ${d.urgency}")
-        field("Asked by", d.asker)
+        val kindLabel = when (d.kind) {
+            "card" -> "Card"
+            "merge" -> "Merge"
+            else -> d.kind.replaceFirstChar { it.uppercase() }
+        }
+        heading("$kindLabel: ${d.title}")
+        field("Asked by", if (d.urgency == "normal") "${d.asker} · ${d.kind}" else "${d.asker} · ${d.kind} (${d.urgency})")
         field("Manager", x.p.url)
         countdowns += text(expiresIn(x.a.ask.expires)) to x.a.ask.expires
-        if (d.body.isNotEmpty()) {
-            val body = TextView(this).apply {
-                text = d.body
-                typeface = Typeface.MONOSPACE
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTextIsSelectable(true)
-                setPadding(dp(8), dp(6), dp(8), dp(6))
-            }
-            val scroll = ScrollView(this).apply {
-                isNestedScrollingEnabled = true
-                isVerticalScrollBarEnabled = true
-                setBackgroundColor(0x14808080)
-                addView(body)
-            }
-            content.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            // At most about a third of the screen; longer bodies scroll inside.
-            val max = resources.displayMetrics.heightPixels / 3
-            scroll.post { if (scroll.height > max) scroll.layoutParams = scroll.layoutParams.apply { height = max } }
+
+        val handled = when (d.kind) {
+            "card" -> renderCardAsk(x.a.id, d)
+            "merge" -> renderMergeAsk(x.a.id, d)
+            else -> false
         }
-        if (d.payloadLines.isNotEmpty()) {
-            text("Payload (signed)", muted = true)
-            text(d.payloadLines.joinToString("\n"), mono = true).setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        if (!handled) {
+            if (d.body.isNotEmpty()) addBodyBox(d.body, mono = true)
+            if (d.payloadLines.isNotEmpty()) {
+                text("Payload (signed)", muted = true)
+                text(d.payloadLines.joinToString("\n"), mono = true).setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            }
         }
         val msg = EditText(this).apply {
             hint = "A message with the answer (optional)"
@@ -290,6 +287,155 @@ class MainActivity : Activity() {
         })
         if (d.actions.any { it.signed && it.id != "deny" }) {
             text(if (x.p.approvalQuick) "🔒 signs with this phone's quick-approval key. ${quickState()}" else "🔒 signs with this phone's approval key, after your fingerprint or PIN.", muted = true)
+        }
+    }
+
+    private fun addBodyBox(textStr: String, mono: Boolean) {
+        val body = TextView(this).apply {
+            text = textStr
+            if (mono) typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (mono) 12f else 14f)
+            setTextIsSelectable(true)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val scroll = ScrollView(this).apply {
+            isNestedScrollingEnabled = true
+            isVerticalScrollBarEnabled = true
+            setBackgroundColor(0x14808080)
+            addView(body)
+        }
+        content.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // At most about a third of the screen; longer bodies scroll inside.
+        val max = resources.displayMetrics.heightPixels / 3
+        scroll.post { if (scroll.height > max) scroll.layoutParams = scroll.layoutParams.apply { height = max } }
+    }
+
+    /** Structured view for a `card` approval: prominent action, memo, spend limit, type, reason, and collapsible raw payload. */
+    private fun renderCardAsk(id: String, d: Statement.Display): Boolean {
+        val f = Statement.payloadFields(d.payload)
+        val op = f["op"] ?: return false
+        val opLabel = when (op) {
+            "create" -> "Create virtual card"
+            "update" -> "Update card"
+            "pause" -> "Pause card"
+            "resume" -> "Resume card"
+            "close" -> "Close card permanently"
+            "reveal" -> "Reveal PAN / CVV / expiry"
+            else -> op
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0x18808080)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        fun line(t: String, bold: Boolean = false, muted: Boolean = false, mono: Boolean = false, sp: Float = 15f) {
+            box.addView(TextView(this).apply {
+                text = t
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+                if (bold) setTypeface(typeface, Typeface.BOLD)
+                if (mono) typeface = Typeface.MONOSPACE
+                if (muted) alpha = 0.72f
+                setPadding(0, dp(2), 0, dp(2))
+            })
+        }
+        line(opLabel, bold = true, sp = 16f)
+        f["memo"]?.let { line("Memo: $it", bold = true) }
+        val cents = f["limit-cents"]?.toLongOrNull()
+        val dur = f["limit-duration"]
+        if (cents != null && dur != null) {
+            line("Limit: ${Statement.formatCardLimit(cents, dur)}", bold = true, sp = 16f)
+        }
+        f["type"]?.let {
+            val nice = when (it) {
+                "SINGLE_USE" -> "Single-use"
+                "MERCHANT_LOCKED" -> "Merchant-locked"
+                "UNLOCKED" -> "Unlocked"
+                else -> it
+            }
+            line("Type: $nice")
+        }
+        f["card-id"]?.let { line("Card: $it", mono = true, sp = 12f) }
+        f["funding"]?.let { line("Funding: $it", mono = true, sp = 12f) }
+        f["account"]?.let { line("Account: $it", muted = true, mono = true, sp = 12f) }
+        val reason = d.body.lines().firstOrNull { it.startsWith("Reason:") }?.removePrefix("Reason:")?.trim()
+            ?: d.body.lines().firstOrNull { it.isNotBlank() && !it.startsWith("Action:") && !it.startsWith("Account:") && !it.startsWith("Card:") && !it.startsWith("Memo:") && !it.startsWith("Type:") && !it.startsWith("Limit:") && !it.startsWith("Funding:") }?.trim()
+        if (!reason.isNullOrEmpty()) line("Reason: $reason")
+        content.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addRawToggle(id, d)
+        return true
+    }
+
+    /** Structured view for a `merge` approval: repo/branch header, summary, readable changes, collapsible files & raw text. */
+    private fun renderMergeAsk(id: String, d: Statement.Display): Boolean {
+        val f = Statement.payloadFields(d.payload)
+        val repo = f["repo"] ?: return false
+        val branch = f["branch"] ?: return false
+        val target = f["target"] ?: return false
+
+        val lines = d.body.lines()
+        var summary: String? = null
+        val changes = mutableListOf<String>()
+        val files = mutableListOf<String>()
+        val ci = mutableListOf<String>()
+        var sec = "head"
+        for (raw in lines) {
+            val t = raw.trim()
+            when {
+                t.startsWith("Summary:", ignoreCase = true) -> summary = t.substringAfter(':').trim()
+                t.equals("What changed:", ignoreCase = true) -> sec = "changes"
+                t.startsWith("Files", ignoreCase = true) && t.endsWith(":") -> sec = "files"
+                t.startsWith("CI:", ignoreCase = true) -> {
+                    sec = "ci"
+                    val rest = t.substringAfter(':').trim()
+                    if (rest.isNotEmpty()) ci += rest
+                }
+                t.startsWith("Git:", ignoreCase = true) -> sec = "git"
+                else -> when (sec) {
+                    "changes" -> if (t.isNotEmpty()) changes += raw.trimEnd()
+                    "files" -> if (t.isNotEmpty()) files += t
+                    "ci" -> if (t.isNotEmpty()) ci += t
+                }
+            }
+        }
+        if (summary == null && changes.isEmpty() && files.isEmpty()) return false
+
+        text("$repo  ·  $branch → $target", bold = true)
+        summary?.let { text(it, muted = true) }
+        if (ci.isNotEmpty()) text("CI: ${ci.joinToString(" · ")}", muted = true)
+        if (changes.isNotEmpty()) {
+            text("What changed", bold = true)
+            addBodyBox(changes.joinToString("\n"), mono = false)
+        }
+        if (files.isNotEmpty()) {
+            val open = id in expandedFiles
+            button(if (open) "Hide files (${files.size})" else "Show files (${files.size})") {
+                if (open) expandedFiles.remove(id) else expandedFiles.add(id)
+                render()
+            }
+            if (open) addBodyBox(files.joinToString("\n"), mono = true)
+        }
+        addRawToggle(id, d)
+        return true
+    }
+
+    private fun addRawToggle(id: String, d: Statement.Display) {
+        val open = id in expandedRaw
+        button(if (open) "Hide raw signed text & payload" else "Show raw signed text & payload") {
+            if (open) expandedRaw.remove(id) else expandedRaw.add(id)
+            render()
+        }
+        if (open) {
+            val raw = buildString {
+                if (d.body.isNotEmpty()) {
+                    append(d.body.trimEnd())
+                    append("\n\n")
+                }
+                if (d.payloadLines.isNotEmpty()) {
+                    append("--- signed payload ---\n")
+                    append(d.payloadLines.joinToString("\n"))
+                }
+            }
+            addBodyBox(raw, mono = true)
         }
     }
 

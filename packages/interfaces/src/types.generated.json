@@ -1776,6 +1776,26 @@
      "ref": ""
     }
    },
+   "browser.confirmPress": {
+    "input": "{ ref: string; tabId?: number; reason?: string; waitSec?: number }",
+    "output": "{\n  button: string;\n  shotSha256: string;\n  approvedBy: string;\n  tabId: number;\n  url: string;\n  title: string;\n  challenge: null | string;\n}",
+    "example": {
+     "ref": ""
+    }
+   },
+   "browser.fillCard": {
+    "input": "{\n  cardId: string;\n  cardAccount: string;\n  tabId?: number;\n  reason?: string;\n  waitSec?: number;\n  panRef?: string;\n  expRef?: string;\n  cvvRef?: string;\n  focusRef?: string;\n  focusFrame?: boolean;\n  expFormat?: \"MMYY\" | \"MM/YY\" | \"MM/YYYY\";\n}",
+    "output": "{\n  tabId: number;\n  url: string;\n  title: string;\n  cardId: string;\n  lastFour: null | string;\n  memo: string;\n  filled: (\"pan\" | \"exp\" | \"cvv\")[];\n  approvedBy: string;\n  challenge: null | string;\n}",
+    "example": {
+     "cardId": "",
+     "cardAccount": ""
+    }
+   },
+   "browser.waitClear": {
+    "input": "{ notify?: boolean; tabId?: number; reason?: string; timeoutSec?: number }",
+    "output": "{ tabId: number; cleared: boolean; url: string; title: string; challenge: null | string }",
+    "example": {}
+   },
    "browser.close": {
     "input": "{ tabId?: number }",
     "output": "{ closed: boolean }",

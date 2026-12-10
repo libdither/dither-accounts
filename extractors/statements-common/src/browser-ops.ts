@@ -191,6 +191,122 @@ export class BrowserOps {
         this.own.delete(id);
         return { closed: true };
       }
+      // Internal manager-only broker ops (not listed on the public `browser` interface; apps cannot invoke directly).
+      case 'browser._challenge': {
+        const id = await this.tab(i.tabId);
+        return this.after(id);
+      }
+      case 'browser._inspectRef': {
+        const id = await this.tab(i.tabId);
+        this.notBusy();
+        const p = await this.point(id, i.ref);
+        const info = await this.info(id);
+        return { tabId: id, url: info.url, title: info.title, name: p.name, tag: p.tag, guarded: p.guarded, x: p.x, y: p.y };
+      }
+      case 'browser._pressVerified': {
+        const id = await this.tab(i.tabId);
+        this.notBusy();
+        const info = await this.info(id);
+        if (typeof i.expectedUrl === 'string' && info.url !== i.expectedUrl) {
+          throw new StatusError('page URL changed since screenshot approval; press aborted', 409, 'changed');
+        }
+        const p = await this.point(id, i.ref);
+        if (typeof i.expectedName === 'string' && p.name !== i.expectedName) {
+          throw new StatusError(`button label changed ("${p.name}" vs "${i.expectedName}"); press aborted`, 409, 'changed');
+        }
+        await this.input(id, (s) => s.click(p.x, p.y));
+        this.o.log('info', `browser._pressVerified: ${p.tag}`);
+        return this.settle(id);
+      }
+      case 'browser._typeCard': {
+        const id = await this.tab(i.tabId);
+        this.notBusy();
+        const info = await this.info(id);
+        if (typeof i.expectedUrl === 'string' && info.url !== i.expectedUrl) {
+          throw new StatusError('page URL changed since card-fill approval; fill aborted', 409, 'changed');
+        }
+        const pan = typeof i.pan === 'string' ? i.pan : '';
+        const exp = typeof i.exp === 'string' ? i.exp : '';
+        const cvv = typeof i.cvv === 'string' ? i.cvv : '';
+        if (!pan || !exp || !cvv) throw new StatusError('card fields are incomplete', 400);
+        const filled: ('pan' | 'exp' | 'cvv')[] = [];
+        if (typeof i.panRef === 'string') {
+          const pp = await this.point(id, i.panRef);
+          await this.input(id, async (s) => {
+            await s.click(pp.x, pp.y);
+            await sleep(150);
+            await s.keys(['ctrl+a']);
+            await s.type(pan, 35);
+          });
+          filled.push('pan');
+          if (typeof i.expRef === 'string') {
+            const ep = await this.point(id, i.expRef);
+            await this.input(id, async (s) => {
+              await s.click(ep.x, ep.y);
+              await sleep(150);
+              await s.keys(['ctrl+a']);
+              await s.type(exp, 35);
+            });
+          } else {
+            await this.input(id, async (s) => {
+              await s.keys(['Tab']);
+              await sleep(120);
+              await s.type(exp, 35);
+            });
+          }
+          filled.push('exp');
+          if (typeof i.cvvRef === 'string') {
+            const cp = await this.point(id, i.cvvRef);
+            await this.input(id, async (s) => {
+              await s.click(cp.x, cp.y);
+              await sleep(150);
+              await s.keys(['ctrl+a']);
+              await s.type(cvv, 35);
+            });
+          } else {
+            await this.input(id, async (s) => {
+              await s.keys(['Tab']);
+              await sleep(120);
+              await s.type(cvv, 35);
+            });
+          }
+          filled.push('cvv');
+        } else {
+          if (typeof i.focusRef === 'string') {
+            const fp = await this.point(id, i.focusRef);
+            await this.input(id, async (s) => {
+              await s.click(fp.x, fp.y);
+              await sleep(150);
+            });
+          } else if (i.focusFrame === true) {
+            await this.front(id);
+            const fp = await this.call<{ x?: number; y?: number; error?: string }>(id, 'paymentFramePoint');
+            if (fp.error || typeof fp.x !== 'number' || typeof fp.y !== 'number') {
+              throw new StatusError(fp.error ?? 'no visible payment iframe found', 404);
+            }
+            await this.input(id, async (s) => {
+              await s.click(fp.x!, fp.y!);
+              await sleep(150);
+            });
+          }
+          await this.input(id, async (s) => {
+            await s.type(pan, 35);
+            await sleep(100);
+            await s.keys(['Tab']);
+            await sleep(120);
+            await s.type(exp, 35);
+            await sleep(100);
+            await s.keys(['Tab']);
+            await sleep(120);
+            await s.type(cvv, 35);
+          });
+          filled.push('pan', 'exp', 'cvv');
+        }
+        // Never log PAN, expiry, CVV, or field lengths.
+        this.o.log('info', `browser._typeCard: filled ${filled.length} card fields`);
+        const after = await this.after(id);
+        return { ...after, filled };
+      }
     }
     throw new StatusError(`no browser operation "${cmd.t}"`, 400);
   }

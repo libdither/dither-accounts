@@ -122,7 +122,7 @@ const it = test.skipIf(!bins);
 interface FakeCloudflare {
   origin: string;
   created: { name: string; trusted: boolean }[];
-  domChecks: { cc: string; cvv: string; overlays: number }[];
+  domChecks: { cc: string; exp?: string; cvv: string; overlays: number }[];
   navigate(path: string): void;
   stop(): void;
 }
@@ -287,6 +287,8 @@ function startFakeCloudflare(): FakeCloudflare {
             <input id="bname" type="text" value="Acme Corp" /><br/>
             <label for="cc">Card number</label>
             <input id="cc" autocomplete="cc-number" value="4111 1111 1111 1111" style="background:#ff0000;color:#ffffff;width:240px;height:32px;border:0" /><br/>
+            <label for="exp">Expiry</label>
+            <input id="exp" autocomplete="cc-exp" value="01/29" style="background:#ff0000;color:#ffffff;width:90px;height:32px;border:0" /><br/>
             <label for="cvv">CVV</label>
             <input id="cvv" name="cvv" value="123" style="background:#ff0000;color:#ffffff;width:80px;height:32px;border:0" /><br/>
             <p>Backup card: 4242 4242 4242 4242 (CVV: 987)</p>
@@ -296,6 +298,7 @@ function startFakeCloudflare(): FakeCloudflare {
             <iframe src="https://challenges.cloudflare.com/turnstile/v0/zero" style="width:0;height:0;border:0"></iframe>
             <div class="grecaptcha-badge"><iframe src="https://www.google.com/recaptcha/api2/anchor?size=invisible" style="width:256px;height:60px"></iframe></div>
             <button id="check-dom">Verify DOM</button>
+            <button id="pay-now">Pay now</button>
             <script>
               document.getElementById('check-dom').addEventListener('click', async () => {
                 await fetch('/_domcheck', {
@@ -303,10 +306,15 @@ function startFakeCloudflare(): FakeCloudflare {
                   headers: { 'content-type': 'application/json' },
                   body: JSON.stringify({
                     cc: document.getElementById('cc').value,
+                    exp: document.getElementById('exp').value,
                     cvv: document.getElementById('cvv').value,
                     overlays: document.querySelectorAll('[data-redact-mask]').length,
                   }),
                 });
+              });
+              document.getElementById('pay-now').addEventListener('click', async (ev) => {
+                await fetch('/_create', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'paid:' + document.getElementById('cc').value.slice(-4), trusted: ev.isTrusted }) });
+                location.href = '/acct123/networks/tunnels/created';
               });
             </script>
           </body></html>`,
@@ -506,7 +514,46 @@ it(
 
     // Clicking Verify DOM confirms overlays were removed and original input values were never mutated.
     await call('browser.click', { tabId, ref: payEl('Verify DOM').ref });
-    expect(fake.domChecks).toEqual([{ cc: '4111 1111 1111 1111', cvv: '123', overlays: 0 }]);
+    expect(fake.domChecks).toEqual([{ cc: '4111 1111 1111 1111', exp: '01/29', cvv: '123', overlays: 0 }]);
+
+    // Internal broker ops: _typeCard types PAN/exp/CVV with real keystrokes and checks URL TOCTOU
+    await expect(
+      call('browser._typeCard', {
+        tabId,
+        expectedUrl: `${fake.origin}/wrong-page`,
+        pan: '4000000000009999',
+        exp: '11/31',
+        cvv: '456',
+        panRef: payEl('Card number').ref,
+        expRef: payEl('Expiry').ref,
+        cvvRef: payEl('CVV').ref,
+      }),
+    ).rejects.toThrow(/URL changed/);
+
+    const filled = await call('browser._typeCard', {
+      tabId,
+      expectedUrl: `${fake.origin}/acct123/billing/payment`,
+      pan: '4000000000009999',
+      exp: '11/31',
+      cvv: '456',
+      panRef: payEl('Card number').ref,
+      expRef: payEl('Expiry').ref,
+      cvvRef: payEl('CVV').ref,
+    });
+    expect(filled.filled).toEqual(['pan', 'exp', 'cvv']);
+    await call('browser.click', { tabId, ref: payEl('Verify DOM').ref });
+    expect(fake.domChecks.at(-1)).toEqual({ cc: '4000000000009999', exp: '11/31', cvv: '456', overlays: 0 });
+
+    // Internal broker ops: _inspectRef and _pressVerified (TOCTOU check + real click on guarded Pay now button)
+    const payRef = payEl('Pay now').ref;
+    const insp = await call('browser._inspectRef', { tabId, ref: payRef });
+    expect(insp).toMatchObject({ name: 'Pay now', guarded: true, tag: 'button' });
+    await expect(
+      call('browser._pressVerified', { tabId, ref: payRef, expectedUrl: insp.url, expectedName: 'Different label' }),
+    ).rejects.toThrow(/button label changed/);
+    const pressed = await call('browser._pressVerified', { tabId, ref: payRef, expectedUrl: insp.url, expectedName: 'Pay now' });
+    expect(pressed.url).toBe(`${fake.origin}/acct123/networks/tunnels/created`);
+    expect(fake.created.at(-1)).toEqual({ name: 'paid:9999', trusted: true });
 
     // Visible Turnstile captcha iframe DOES trigger challenge.
     const capNav = await call('browser.go', { tabId, url: `${fake.origin}/acct123/billing/visible-captcha` });

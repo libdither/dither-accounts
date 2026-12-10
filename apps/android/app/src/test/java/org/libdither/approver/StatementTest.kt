@@ -261,4 +261,21 @@ class StatementTest {
         val outOfOrder = "dither-lease-v1\naccount acc_demo1234\napp app_demo1234\ninterface browser\nops browser.read\nttl-sec 60\n"
         refused(frame(ask = askFor(payload = outOfOrder, kind = "lease"), kind = "lease", payload = outOfOrder), "canonical field order")
     }
+
+    @Test fun fillCardAndPressPayloadsValidated() {
+        val goodFill = "dither-fillcard-v1\napp app_demo1234\nbrowser-account acc_cf1\nurl https://dash.cloudflare.com/billing\ncard-account acc_priv1\ncard-id card_tok_1\nlast-four 4242\n"
+        val f = Statement.check(frame(ask = askFor(payload = goodFill, kind = "fillcard"), kind = "fillcard", payload = goodFill), now)
+        assertEquals("fillcard", f.display.kind)
+
+        val badFour = goodFill.replace("last-four 4242", "last-four 12")
+        refused(frame(ask = askFor(payload = badFour, kind = "fillcard"), kind = "fillcard", payload = badFour), "4 digits")
+
+        val hash = "a".repeat(64)
+        val goodPress = "dither-press-v1\napp app_demo1234\naccount acc_cf1\nurl https://dash.cloudflare.com/billing\nbutton Activate\nshot-sha256 $hash\n"
+        val p = Statement.check(frame(ask = askFor(payload = goodPress, kind = "press"), kind = "press", payload = goodPress), now)
+        assertEquals("press", p.display.kind)
+
+        val badHash = goodPress.replace(hash, "not-a-hash")
+        refused(frame(ask = askFor(payload = badHash, kind = "press"), kind = "press", payload = badHash), "64 lowercase hex")
+    }
 }

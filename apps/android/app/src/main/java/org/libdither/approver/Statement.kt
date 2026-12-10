@@ -9,7 +9,7 @@ import org.json.JSONObject
  */
 object Statement {
     const val V1 = "dither-approval-v1"
-    val KINDS = setOf("alert", "rebuild", "deploy", "merge", "policy", "card", "lease")
+    val KINDS = setOf("alert", "rebuild", "deploy", "merge", "policy", "card", "lease", "fillcard", "press")
     val CARD_OPS = setOf("create", "update", "pause", "resume", "close", "reveal")
     val CARD_TYPES = setOf("SINGLE_USE", "MERCHANT_LOCKED", "UNLOCKED")
     val CARD_DURATIONS = setOf("TRANSACTION", "MONTHLY", "ANNUALLY", "FOREVER")
@@ -22,6 +22,9 @@ object Statement {
     private val OP_NAME = Regex("^[a-z][a-z0-9._-]{1,63}$")
     private val POS_INT = Regex("^[1-9][0-9]{0,6}$")
     private val URL_PREFIX = Regex("^https?://[\\x21-\\x7e]{1,256}$")
+    private val URL_FULL = Regex("^https?://[\\x21-\\x7e]{1,512}$")
+    private val LAST_FOUR = Regex("^([0-9]{4}|unknown)$")
+    private val BUTTON_LABEL = Regex("^[\\x20-\\x7e]{1,120}$")
     private val CENTS = Regex("^(0|[1-9][0-9]{0,9})$")
     private val MEMO = Regex("^[\\x20-\\x7e]{1,80}$")
     private val HEX64 = Regex("^[0-9a-f]{64}$")
@@ -31,6 +34,7 @@ object Statement {
     const val MAX_TITLE = 200
     const val MAX_PAYLOAD = 4 * 1024
     const val MAX_MESSAGE = 1000
+    const val MAX_IMAGE_BASE64 = 700_000
 
     /** The key a device sends after each `ready`: the identity key signs this over the approval key's SPKI. */
     fun keysInput(deviceId: String, kind: String, approvalSpkiB64: String): ByteArray =
@@ -103,6 +107,7 @@ object Statement {
         val payload: String,
         val urgency: String,
         val actions: List<Action>,
+        val imageBase64: String? = null,
     ) {
         /** The payload's lines without the format line's newline, for showing. */
         val payloadLines get() = payload.removeSuffix("\n").split("\n").filter { it.isNotEmpty() }
@@ -146,7 +151,13 @@ object Statement {
         }
         require(actions.map { it.id }.toSet().size == actions.size) { "an action is listed twice" }
         require(actions.any { it.id == "deny" }) { "no deny among the actions" }
-        return Approve(id, ask, askText, Display(ask.kind, ask.asker, title, body, payload, d.str("urgency").ifEmpty { "normal" }, actions))
+        val imgObj = d.optJSONObject("image")
+        val imageBase64 = if (imgObj != null) {
+            val mime = imgObj.str("mime")
+            val b64 = imgObj.str("base64")
+            if (mime == "image/png" && b64.isNotEmpty() && b64.length <= MAX_IMAGE_BASE64) b64 else null
+        } else null
+        return Approve(id, ask, askText, Display(ask.kind, ask.asker, title, body, payload, d.str("urgency").ifEmpty { "normal" }, actions, imageBase64))
     }
 
     /** The payload's line format (ASCII, at most 4 KiB, its format name first), and a merge's fields. Null when fine. */
@@ -239,6 +250,30 @@ object Statement {
             }
             if (urlPrefix != null && !URL_PREFIX.matches(urlPrefix)) return "url-prefix must be an http(s) URL without whitespace"
             if (maxCentsRaw != null && !CENTS.matches(maxCentsRaw)) return "max-cents must be a non-negative integer"
+        }
+        if (kind == "fillcard") {
+            if (l[0] != "dither-fillcard-v1") return "a fillcard's payload isn't dither-fillcard-v1"
+            val order = listOf("app", "browser-account", "url", "card-account", "card-id", "last-four")
+            if (fields.map { it.first } != order) return "a fillcard payload has exact fields: ${order.joinToString(", ")}"
+            val map = fields.toMap()
+            if (!APP_ID.matches(map["app"]!!)) return "fillcard needs a valid app id"
+            if (!CARD_ID.matches(map["browser-account"]!!)) return "fillcard needs a valid browser-account id"
+            if (!URL_FULL.matches(map["url"]!!)) return "fillcard needs a valid http(s) url"
+            if (!CARD_ID.matches(map["card-account"]!!)) return "fillcard needs a valid card-account id"
+            if (!CARD_ID.matches(map["card-id"]!!)) return "fillcard needs a valid card-id"
+            if (!LAST_FOUR.matches(map["last-four"]!!)) return "fillcard last-four must be 4 digits or unknown"
+        }
+        if (kind == "press") {
+            if (l[0] != "dither-press-v1") return "a press's payload isn't dither-press-v1"
+            val order = listOf("app", "account", "url", "button", "shot-sha256")
+            if (fields.map { it.first } != order) return "a press payload has exact fields: ${order.joinToString(", ")}"
+            val map = fields.toMap()
+            if (!APP_ID.matches(map["app"]!!)) return "press needs a valid app id"
+            if (!CARD_ID.matches(map["account"]!!)) return "press needs a valid account id"
+            if (!URL_FULL.matches(map["url"]!!)) return "press needs a valid http(s) url"
+            val btn = map["button"]!!
+            if (!BUTTON_LABEL.matches(btn) || btn.trim() != btn) return "press button must be 1-120 trimmed printable ASCII characters"
+            if (!HEX64.matches(map["shot-sha256"]!!)) return "press shot-sha256 must be 64 lowercase hex characters"
         }
         return null
     }

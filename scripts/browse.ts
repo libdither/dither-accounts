@@ -13,7 +13,9 @@
  *   bun scripts/browse.ts go <url>
  *   bun scripts/browse.ts shot [file.png]                       a PNG of the display (default ./shot.png)
  *   bun scripts/browse.ts tabs | close
- *   bun scripts/browse.ts press <ref>                           a click that may buy, pay, send or delete (manage)
+ *   bun scripts/browse.ts press <ref> [--confirm] [--reason "..."]
+ *   bun scripts/browse.ts fill-card --card-account <id> --card-id <id> [--pan-ref e1 --exp-ref e2 --cvv-ref e3 | --focus-ref e1 | --focus-frame] [--exp-format MMYY|MM/YY|MM/YYYY] [--reason "..."]
+ *   bun scripts/browse.ts wait-clear [--wait 180] [--no-notify] [--reason "..."]
  *   bun scripts/browse.ts lease --account <id> [--ttl 15m] [--max-uses N] [--url-prefix U] [--press] [--reason "..."]
  *   bun scripts/browse.ts status                                this tool's grant, requests and active leases
  *
@@ -35,7 +37,7 @@ import { AccountsClient, type AccountView, CallFailed, register, requestLease, s
 import { type BrowserAfter, type BrowserPage, browser } from '@dither-accounts/interfaces';
 
 const argv = process.argv.slice(2);
-const VALUE_FLAGS = ['account', 'url', 'tab', 'text', 'ttl', 'max-uses', 'url-prefix', 'reason', 'wait', 'ops'];
+const VALUE_FLAGS = ['account', 'url', 'tab', 'text', 'ttl', 'max-uses', 'url-prefix', 'reason', 'wait', 'ops', 'card-account', 'card-id', 'pan-ref', 'exp-ref', 'cvv-ref', 'focus-ref', 'exp-format'];
 const opt = (n: string) => {
   const i = argv.indexOf(`--${n}`);
   return i >= 0 ? argv[i + 1] : undefined;
@@ -146,7 +148,9 @@ async function main() {
     if (!tm) return die(`invalid --ttl "${ttlRaw}" (use e.g. 60s, 15m, 1h)`);
     const unit = (tm[2] ?? 's').toLowerCase();
     const ttlSec = Number(tm[1]) * (unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
-    const defaultOps = ['browser.tabs', 'browser.read', 'browser.shot', 'browser.open', 'browser.go', 'browser.click', 'browser.type', 'browser.select', 'browser.key', 'browser.scroll', 'browser.close'];
+    const defaultOps = ['browser.tabs', 'browser.read', 'browser.shot', 'browser.waitClear', 'browser.open', 'browser.go', 'browser.click', 'browser.type', 'browser.select', 'browser.key', 'browser.scroll', 'browser.close'];
+    if (flag('fill-card')) defaultOps.push('browser.fillCard');
+    if (flag('confirm-press')) defaultOps.push('browser.confirmPress');
     if (flag('press')) defaultOps.push('browser.press');
     const ops = opt('ops') ? opt('ops')!.split(',').map((s) => s.trim()).filter(Boolean) : defaultOps;
     const maxUses = opt('max-uses') !== undefined ? Number.parseInt(opt('max-uses')!, 10) : undefined;
@@ -198,8 +202,55 @@ async function main() {
       case 'click':
       case 'press':
         need(1);
-        out = await call(cmd === 'click' ? 'browser.click' : 'browser.press', { ...t, ref: args[0] });
+        if (cmd === 'press' && flag('confirm')) {
+          const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
+          console.error('requesting phone confirmation (with redacted screenshot) to press guarded button…');
+          out = await call('browser.confirmPress', {
+            ...t,
+            ref: args[0],
+            ...(opt('reason') ? { reason: opt('reason') } : {}),
+            ...(waitSec !== undefined ? { waitSec } : {}),
+          });
+        } else {
+          out = await call(cmd === 'click' ? 'browser.click' : 'browser.press', { ...t, ref: args[0] });
+        }
         break;
+      case 'fill-card': {
+        const cardAccount = opt('card-account');
+        const cardId = opt('card-id');
+        if (!cardAccount || !cardId) return die('fill-card requires --card-account <privacyAccountId> --card-id <cardId>');
+        const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
+        console.error('requesting phone approval for secret-blind card fill…');
+        out = await call('browser.fillCard', {
+          ...t,
+          cardAccount,
+          cardId,
+          ...(opt('pan-ref') ? { panRef: opt('pan-ref') } : {}),
+          ...(opt('exp-ref') ? { expRef: opt('exp-ref') } : {}),
+          ...(opt('cvv-ref') ? { cvvRef: opt('cvv-ref') } : {}),
+          ...(opt('focus-ref') ? { focusRef: opt('focus-ref') } : {}),
+          ...(flag('focus-frame') ? { focusFrame: true } : {}),
+          ...(opt('exp-format') ? { expFormat: opt('exp-format') } : {}),
+          ...(opt('reason') ? { reason: opt('reason') } : {}),
+          ...(waitSec !== undefined ? { waitSec } : {}),
+        });
+        if (!json) console.log(`filled ••••${out.lastFour ?? '????'} (${out.memo}) [${out.filled.join(', ')}] (approved on ${out.approvedBy})`);
+        break;
+      }
+      case 'wait-clear': {
+        const timeoutSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
+        out = await call('browser.waitClear', {
+          ...t,
+          ...(timeoutSec !== undefined ? { timeoutSec } : {}),
+          ...(opt('reason') ? { reason: opt('reason') } : {}),
+          ...(flag('no-notify') ? { notify: false } : {}),
+        });
+        if (!json) {
+          if (out.cleared) console.log(`cleared: ${out.title}\n${out.url}`);
+          else return die(`CHALLENGE still present (${out.challenge}) after wait.`, 3);
+        }
+        break;
+      }
       case 'type':
         need(2);
         out = await call('browser.type', { ...t, ref: args[0], text: args.slice(1).join(' '), clear: flag('clear'), enter: flag('enter') });

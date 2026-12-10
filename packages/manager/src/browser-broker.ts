@@ -1,0 +1,476 @@
+/**
+ * Manager-brokered high-assurance browser operations (`browser.fillCard`, `browser.confirmPress`, `browser.waitClear`):
+ *
+ * 1. `browser.fillCard` (secret-blind virtual card filling):
+ *    - Verifies the calling app can read the source Privacy account's card metadata, checks the target browser tab's
+ *      URL, and sends a phone-signed `dither-fillcard-v1` approval naming both accounts, card memo/last-4/limit, and
+ *      target URL.
+ *    - Forwards the exact phone-signed `dither-fillcard-v1` approval to the Privacy extractor (`privacy.cards.reveal`,
+ *      which independently verifies the phone's signature and anti-replay), types `{ pan, exp, cvv }` into the target
+ *      browser via internal `browser._typeCard` (real OS keystrokes + URL TOCTOU check), and returns ONLY metadata
+ *      (`lastFour`, `memo`, `filled`) to the caller. PAN, expiry and CVV never reach the agent or logs.
+ *
+ * 2. `browser.confirmPress` (visual two-phase commit):
+ *    - Inspects the target button (`browser._inspectRef`), grabs an automatically redacted PNG (`browser.shot`), hashes
+ *      it (`shot-sha256`), and asks paired approver devices to sign `dither-press-v1` (attaching the redacted PNG when
+ *      <= 512 KiB so Android displays the verified preview).
+ *    - Re-verifies URL and button label (`browser._pressVerified`, TOCTOU defense) before clicking.
+ *
+ * 3. `browser.waitClear` (human-in-the-loop checkpoint handoff):
+ *    - Checks whether the tab currently shows a visible captcha/checkpoint (`browser._challenge`).
+ *    - If so, notifies paired approver devices with a direct live-view link and waits until the challenge clears (or
+ *      is cancelled/times out).
+ */
+import {
+  askText,
+  b64u,
+  cleanTitle,
+  type Display,
+  displayHash,
+  fillCardPayload,
+  formatCardLimit,
+  MAX_IMAGE_BASE64,
+  pressPayload,
+  sha256hex,
+  verifyFillCardApproval,
+  verifyPressApproval,
+} from '@dither-accounts/approval';
+import type {
+  BrowserAfter,
+  BrowserConfirmPressResult,
+  BrowserFillCardResult,
+  BrowserWaitClearResult,
+  PrivacyCard,
+  PrivacyCardSecret,
+} from '@dither-accounts/interfaces';
+import type { Approvals } from './approvals.ts';
+import type { Approvers } from './approvers.ts';
+import type { Store } from './db.ts';
+import type { Kind } from './kinds.ts';
+import { type Call, CallFailure, PAGE_APP, type Router } from './router.ts';
+import { ExtractorError, type Supervisor } from './supervisor.ts';
+
+const DEFAULT_WAIT_SEC = 180;
+const MAX_WAIT_SEC = 300;
+const DEFAULT_POLL_MS = 1000;
+
+function newApprovalId(): string {
+  return `apv_${b64u(crypto.getRandomValues(new Uint8Array(16)))}`;
+}
+
+const cleanLine = (s: unknown, max: number) =>
+  typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '';
+
+const cleanAscii = (s: string, max: number) =>
+  s.replace(/[^\x20-\x7e]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+
+function fail(code: 'denied' | 'invalid' | 'offline' | 'failed', message: string, status?: number): never {
+  throw new CallFailure({ code, message, ...(status !== undefined ? { status } : {}) });
+}
+
+export class BrowserBroker {
+  constructor(
+    private store: Store,
+    private kinds: Map<string, Kind>,
+    private sup: Supervisor,
+    private router: Router,
+    private approvers: Approvers,
+    private approvals: Approvals,
+    private opts: { publicUrl: string; pollMs?: number; now?: () => number },
+  ) {}
+
+  private now() {
+    return this.opts.now?.() ?? Date.now();
+  }
+
+  private async execAccount<T = any>(accountId: string, op: string, input: Record<string, unknown>, timeoutMs = 60_000): Promise<T> {
+    const own = this.router.inProcess.get(accountId);
+    if (own) return (await own(op, input)) as T;
+    try {
+      return (await this.sup.command(accountId, { ...input, t: op }, timeoutMs)) as T;
+    } catch (e) {
+      if (e instanceof ExtractorError) {
+        throw new CallFailure({ code: e.code, message: e.message, ...(e.status !== undefined ? { status: e.status } : {}) });
+      }
+      throw e;
+    }
+  }
+
+  /** Atomically consume an approval id in `lease_used` so a brokered approval can never be replayed. */
+  private consumeApproval(id: string, expires: number) {
+    this.store.db.transaction(() => {
+      if (this.store.one('SELECT 1 FROM lease_used WHERE approval_id = ?', id)) {
+        fail('denied', 'this signed approval has already been used', 403);
+      }
+      this.store.run('INSERT INTO lease_used (approval_id, expires_at) VALUES (?, ?)', id, expires);
+    })();
+  }
+
+  private checkCanReadPrivacy(c: Call, cardAccountId: string) {
+    if (c.app.id === PAGE_APP.id) return;
+    const cardAcc = this.store.account(cardAccountId);
+    if (!cardAcc) fail('invalid', `no card account ${cardAccountId}`, 404);
+    const grant = this.router.grantFor(c.app.id, cardAcc!, 'privacy.cards');
+    if (grant) return;
+    const leased = this.router.leases?.authorize(c.app.id, cardAcc!.id, 'privacy.cards', 'privacy.cards.list', {});
+    if (leased) return;
+    fail('denied', `${c.app.name} may not read privacy.cards on ${cardAcc!.label}`, 403);
+  }
+
+  /** Handles brokered browser ops; returns undefined for regular ops that go straight to the extractor. */
+  handle(c: Call): Promise<unknown> | undefined {
+    switch (c.op) {
+      case 'browser.fillCard':
+        return this.fillCard(c);
+      case 'browser.confirmPress':
+        return this.confirmPress(c);
+      case 'browser.waitClear':
+        return this.waitClear(c);
+      default:
+        return undefined;
+    }
+  }
+
+  private async fillCard(c: Call): Promise<BrowserFillCardResult> {
+    const i = c.input;
+    const cardAccountId = String(i.cardAccount ?? '');
+    const cardId = String(i.cardId ?? '');
+    if (!cardAccountId || !cardId) fail('invalid', 'cardAccount and cardId are required', 400);
+
+    const cardAcc = this.store.account(cardAccountId);
+    if (!cardAcc) fail('invalid', `no Privacy account ${cardAccountId}`, 404);
+    const cardKind = this.kinds.get(cardAcc!.kind);
+    if (!cardKind?.ifaces.some((x) => x.name === 'privacy.cards')) {
+      fail('invalid', `${cardAcc!.label} (${cardAcc!.kind}) does not offer privacy.cards`, 400);
+    }
+    this.checkCanReadPrivacy(c, cardAccountId);
+
+    const waitSec = i.waitSec === undefined ? DEFAULT_WAIT_SEC : Number(i.waitSec);
+    if (!Number.isInteger(waitSec) || waitSec < 5 || waitSec > MAX_WAIT_SEC) {
+      fail('invalid', `waitSec must be an integer between 5 and ${MAX_WAIT_SEC}`, 400);
+    }
+    if (!this.approvers.approvalKeys().length) {
+      fail('offline', 'no paired approver device with an approval key is available', 503);
+    }
+
+    // 1. Check target tab URL & source card metadata (no PAN/CVV yet).
+    const tabArg = i.tabId !== undefined ? { tabId: i.tabId } : {};
+    const tab = await this.execAccount<BrowserAfter>(c.account.id, 'browser._challenge', tabArg, 30_000);
+    if (!tab.url || !/^https?:\/\//.test(tab.url)) {
+      fail('invalid', `target tab URL "${tab.url}" is not an http(s) page`, 400);
+    }
+    const listRes = await this.execAccount<{ cards: PrivacyCard[] }>(cardAccountId, 'privacy.cards.list', {}, 60_000);
+    const card = (listRes.cards ?? []).find((x) => x.id === cardId);
+    if (!card) fail('invalid', `no card ${cardId} on ${cardAcc!.label}`, 404);
+    if (card.state !== 'OPEN') fail('invalid', `card "${card.memo}" (${card.id}) is ${card.state}, not OPEN`, 409);
+
+    // 2. Ask paired approver devices to sign `dither-fillcard-v1`.
+    const lastFour = card.lastFour && /^[0-9]{4}$/.test(card.lastFour) ? card.lastFour : 'unknown';
+    const payload = fillCardPayload({
+      app: c.app.id === PAGE_APP.id ? 'app_page' : c.app.id,
+      browserAccount: c.account.id,
+      url: tab.url,
+      cardAccount: cardAccountId,
+      cardId,
+      lastFour,
+    });
+    const reason = cleanLine(i.reason, 300);
+    const title = cleanTitle(`Fill card ••••${lastFour} into ${c.account.label}`);
+    const limitLine =
+      card.spendLimit !== null && card.spendLimitDuration
+        ? formatCardLimit(card.spendLimit, card.spendLimitDuration as any)
+        : 'no limit';
+    const bodyLines = [
+      `Target: ${c.account.label} (${c.account.kind})`,
+      `URL: ${tab.url}`,
+      `Memo: ${card.memo || '(unnamed)'}`,
+      `Card: ••••${lastFour} (${card.type})`,
+      `Limit: ${limitLine}`,
+      `App: ${c.app.name}`,
+    ];
+    if (reason) bodyLines.push(`Reason: ${reason}`);
+    const body = bodyLines.join('\n');
+
+    const id = newApprovalId();
+    const created = this.now();
+    const ask = askText({
+      id,
+      kind: 'fillcard',
+      asker: 'accounts',
+      created,
+      expires: created + waitSec * 1000,
+      payloadSha256: sha256hex(payload),
+      displaySha256: displayHash(title, body),
+    });
+    const display: Display = {
+      kind: 'fillcard',
+      asker: 'accounts',
+      title,
+      body,
+      payload,
+      urgency: 'high',
+      actions: [
+        { id: 'approve', label: 'Fill card', needs: 'signed' },
+        { id: 'deny', label: 'Deny', needs: 'any' },
+      ],
+    };
+
+    const outcome = await this.approvals.askAndWait(ask, display);
+    if (outcome.kind === 'ended') {
+      fail('denied', outcome.outcome === 'expired' ? 'card-fill approval timed out' : 'card-fill approval was cancelled', 408);
+    }
+    const ans = outcome.answer;
+    if (!ans.ok || ans.action !== 'approve' || !ans.statement || !ans.signature) {
+      fail('denied', ans.ok && ans.message ? `denied: ${ans.message}` : 'card-fill approval was denied on device', 403);
+    }
+    const signed = { statement: ans.statement, payload, signature: ans.signature };
+    const verified = await verifyFillCardApproval(
+      signed,
+      this.approvers.approvalKeys(),
+      {
+        app: c.app.id === PAGE_APP.id ? 'app_page' : c.app.id,
+        browserAccount: c.account.id,
+        url: tab.url,
+        cardAccount: cardAccountId,
+        cardId,
+        lastFour,
+      },
+      this.now(),
+    );
+    if (!verified.ok) fail('denied', verified.error, 403);
+    this.consumeApproval(verified.statement.id, verified.statement.expires);
+
+    // 3. Reveal card secret from Privacy extractor (which independently verifies the phone's `dither-fillcard-v1` signature!).
+    const rev = await this.execAccount<{ secret: PrivacyCardSecret }>(
+      cardAccountId,
+      'privacy.cards.reveal',
+      { cardId, approval: signed },
+      60_000,
+    );
+    const sec = rev?.secret;
+    if (!sec?.pan || !sec?.cvv || !sec?.expMonth || !sec?.expYear) {
+      fail('failed', 'Privacy extractor did not return card details', 502);
+    }
+    const mm = sec.expMonth.padStart(2, '0');
+    const yy = sec.expYear.slice(-2);
+    const exp = i.expFormat === 'MM/YYYY' ? `${mm}/${sec.expYear}` : i.expFormat === 'MM/YY' ? `${mm}/${yy}` : `${mm}${yy}`;
+
+    // 4. Send secret directly to target browser's OS-level typing (TOCTOU checks `expectedUrl`), never returning it to caller.
+    const typed = await this.execAccount<BrowserAfter & { filled: ('pan' | 'exp' | 'cvv')[] }>(
+      c.account.id,
+      'browser._typeCard',
+      {
+        tabId: tab.tabId,
+        expectedUrl: tab.url,
+        pan: sec.pan,
+        exp,
+        cvv: sec.cvv,
+        ...(typeof i.panRef === 'string' ? { panRef: i.panRef } : {}),
+        ...(typeof i.expRef === 'string' ? { expRef: i.expRef } : {}),
+        ...(typeof i.cvvRef === 'string' ? { cvvRef: i.cvvRef } : {}),
+        ...(typeof i.focusRef === 'string' ? { focusRef: i.focusRef } : {}),
+        ...(i.focusFrame === true ? { focusFrame: true } : {}),
+      },
+      60_000,
+    );
+
+    return {
+      tabId: typed.tabId,
+      url: typed.url,
+      title: typed.title,
+      cardId: card.id,
+      lastFour: card.lastFour,
+      memo: card.memo,
+      filled: typed.filled,
+      approvedBy: verified.device.name,
+      challenge: typed.challenge,
+    };
+  }
+
+  private async confirmPress(c: Call): Promise<BrowserConfirmPressResult> {
+    const i = c.input;
+    const ref = String(i.ref ?? '');
+    if (!/^e\d+$/.test(ref)) fail('invalid', 'ref must be one browser.read gave (e1, e2…)', 400);
+    const waitSec = i.waitSec === undefined ? DEFAULT_WAIT_SEC : Number(i.waitSec);
+    if (!Number.isInteger(waitSec) || waitSec < 5 || waitSec > MAX_WAIT_SEC) {
+      fail('invalid', `waitSec must be an integer between 5 and ${MAX_WAIT_SEC}`, 400);
+    }
+    if (!this.approvers.approvalKeys().length) {
+      fail('offline', 'no paired approver device with an approval key is available', 503);
+    }
+
+    const tabArg = i.tabId !== undefined ? { tabId: i.tabId } : {};
+    const inspected = await this.execAccount<{ tabId: number; url: string; title: string; name: string; tag: string; guarded: boolean }>(
+      c.account.id,
+      'browser._inspectRef',
+      { ...tabArg, ref },
+      30_000,
+    );
+    if (!inspected.url || !/^https?:\/\//.test(inspected.url)) {
+      fail('invalid', `target tab URL "${inspected.url}" is not an http(s) page`, 400);
+    }
+    const button = cleanAscii(inspected.name || inspected.tag || ref, 120) || ref;
+
+    // Grab automatically redacted screenshot and bind its SHA-256 into the signed payload.
+    const shot = await this.execAccount<{ tabId: number; mime: 'image/png'; base64: string; redactedCount: number }>(
+      c.account.id,
+      'browser.shot',
+      { tabId: inspected.tabId },
+      60_000,
+    );
+    const pngBytes = Buffer.from(shot.base64, 'base64');
+    const shotSha256 = sha256hex(pngBytes);
+
+    const appId = c.app.id === PAGE_APP.id ? 'app_page' : c.app.id;
+    const payload = pressPayload({
+      app: appId,
+      account: c.account.id,
+      url: inspected.url,
+      button,
+      shotSha256,
+    });
+    const reason = cleanLine(i.reason, 300);
+    const title = cleanTitle(`Press "${button}" on ${c.account.label}`);
+    const bodyLines = [
+      `Account: ${c.account.label} (${c.account.kind})`,
+      `URL: ${inspected.url}`,
+      `Button: ${button} (${inspected.tag})`,
+      `App: ${c.app.name}`,
+      `Screenshot SHA-256: ${shotSha256}`,
+    ];
+    if (reason) bodyLines.push(`Reason: ${reason}`);
+    const body = bodyLines.join('\n');
+
+    const id = newApprovalId();
+    const created = this.now();
+    const ask = askText({
+      id,
+      kind: 'press',
+      asker: 'accounts',
+      created,
+      expires: created + waitSec * 1000,
+      payloadSha256: sha256hex(payload),
+      displaySha256: displayHash(title, body),
+    });
+    const display: Display = {
+      kind: 'press',
+      asker: 'accounts',
+      title,
+      body,
+      payload,
+      urgency: 'high',
+      actions: [
+        { id: 'approve', label: 'Press button', needs: 'signed' },
+        { id: 'deny', label: 'Deny', needs: 'any' },
+      ],
+      ...(shot.base64.length <= MAX_IMAGE_BASE64 ? { image: { mime: 'image/png', base64: shot.base64 } } : {}),
+    };
+
+    const outcome = await this.approvals.askAndWait(ask, display);
+    if (outcome.kind === 'ended') {
+      fail('denied', outcome.outcome === 'expired' ? 'press approval timed out' : 'press approval was cancelled', 408);
+    }
+    const ans = outcome.answer;
+    if (!ans.ok || ans.action !== 'approve' || !ans.statement || !ans.signature) {
+      fail('denied', ans.ok && ans.message ? `denied: ${ans.message}` : 'button press was denied on device', 403);
+    }
+    const verified = await verifyPressApproval(
+      { statement: ans.statement, payload, signature: ans.signature },
+      this.approvers.approvalKeys(),
+      { app: appId, account: c.account.id, url: inspected.url, button, shotSha256 },
+      this.now(),
+    );
+    if (!verified.ok) fail('denied', verified.error, 403);
+    this.consumeApproval(verified.statement.id, verified.statement.expires);
+
+    // Re-verify URL and button label on the extractor before clicking (TOCTOU defense).
+    const after = await this.execAccount<BrowserAfter>(
+      c.account.id,
+      'browser._pressVerified',
+      { tabId: inspected.tabId, ref, expectedUrl: inspected.url, expectedName: inspected.name },
+      75_000,
+    );
+    return { ...after, button, shotSha256, approvedBy: verified.device.name };
+  }
+
+  private async waitClear(c: Call): Promise<BrowserWaitClearResult> {
+    const i = c.input;
+    const timeoutSec = i.timeoutSec === undefined ? DEFAULT_WAIT_SEC : Number(i.timeoutSec);
+    if (!Number.isInteger(timeoutSec) || timeoutSec < 5 || timeoutSec > MAX_WAIT_SEC) {
+      fail('invalid', `timeoutSec must be an integer between 5 and ${MAX_WAIT_SEC}`, 400);
+    }
+    const tabArg = i.tabId !== undefined ? { tabId: i.tabId } : {};
+    let state = await this.execAccount<BrowserAfter>(c.account.id, 'browser._challenge', tabArg, 30_000);
+    if (!state.challenge) {
+      return { tabId: state.tabId, cleared: true, url: state.url, title: state.title, challenge: null };
+    }
+
+    const notify = i.notify !== false;
+    let alertId: string | null = null;
+    let cancelledByPhone = false;
+    const ac = new AbortController();
+
+    if (notify && this.approvers.approvalKeys().length > 0) {
+      alertId = newApprovalId();
+      const created = this.now();
+      const reason = cleanLine(i.reason, 300);
+      const title = cleanTitle(`Clear ${state.challenge} on ${c.account.label}`);
+      const liveUrl = /^https?:\/\/(localhost|127\.[\d.]+|\[::1\])(:\d+)?$/.test(this.opts.publicUrl)
+        ? null
+        : `${this.opts.publicUrl.replace(/\/$/, '')}/#accounts/${c.account.id}`;
+      const bodyLines = [
+        `Account: ${c.account.label} (${c.account.kind})`,
+        `Challenge: ${state.challenge}`,
+        `URL: ${state.url}`,
+        ...(liveUrl ? [`Live view: ${liveUrl}`] : []),
+        ...(reason ? [`Reason: ${reason}`] : []),
+      ];
+      const body = bodyLines.join('\n');
+      const ask = askText({
+        id: alertId,
+        kind: 'alert',
+        asker: 'accounts',
+        created,
+        expires: created + timeoutSec * 1000,
+        payloadSha256: sha256hex(''),
+        displaySha256: displayHash(title, body),
+      });
+      const display: Display = {
+        kind: 'alert',
+        asker: 'accounts',
+        title,
+        body,
+        payload: '',
+        urgency: 'high',
+        actions: [
+          { id: 'done', label: 'Cleared', needs: 'any' },
+          { id: 'deny', label: 'Cancel', needs: 'any' },
+        ],
+      };
+      void this.approvals
+        .askAndWait(ask, display, { signal: ac.signal })
+        .then((o) => {
+          if (o.kind === 'answer' && o.answer.ok && o.answer.action === 'deny') {
+            cancelledByPhone = true;
+          }
+        })
+        .catch(() => {});
+    }
+
+    const pollMs = this.opts.pollMs ?? DEFAULT_POLL_MS;
+    const deadline = this.now() + timeoutSec * 1000;
+    try {
+      while (this.now() < deadline && !cancelledByPhone) {
+        await Bun.sleep(Math.min(pollMs, Math.max(10, deadline - this.now())));
+        if (cancelledByPhone) break;
+        state = await this.execAccount<BrowserAfter>(c.account.id, 'browser._challenge', { tabId: state.tabId }, 30_000);
+        if (!state.challenge) {
+          return { tabId: state.tabId, cleared: true, url: state.url, title: state.title, challenge: null };
+        }
+      }
+      return { tabId: state.tabId, cleared: false, url: state.url, title: state.title, challenge: state.challenge };
+    } finally {
+      if (alertId) ac.abort();
+    }
+  }
+}

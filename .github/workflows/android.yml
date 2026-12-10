@@ -63,7 +63,6 @@ jobs:
     timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.name }}
-      tag: ${{ steps.version.outputs.tag }}
       summary: ${{ steps.version.outputs.summary }}
     defaults:
       run:
@@ -85,17 +84,14 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/approver-v* ]]; then
             v="${GITHUB_REF#refs/tags/approver-v}"
-            tag="$GITHUB_REF_NAME"
           else
             # Base minor version from build.gradle.kts (e.g. "0.2.0" -> "0.2") + monotonically rising run number.
             base="$(grep -oE 'versionName = .*?"[0-9]+\.[0-9]+' app/build.gradle.kts | grep -oE '[0-9]+\.[0-9]+$' | head -n1)"
             v="${base:-0.2}.${GITHUB_RUN_NUMBER}"
-            tag="approver-v$v"
           fi
           summary="$(git log -1 --pretty=%s | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
           echo "APPROVER_VERSION_NAME=$v" >> "$GITHUB_ENV"
           echo "name=$v" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "summary=$summary" >> "$GITHUB_OUTPUT"
           # Above any local build's code, and rising with every run.
           echo "APPROVER_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
@@ -156,9 +152,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.release-apk.outputs.version }}
-          TAG: ${{ needs.release-apk.outputs.tag }}
           SUMMARY: ${{ needs.release-apk.outputs.summary }}
         run: |
+          # Compute the release tag in this job rather than passing it through `release-apk` outputs:
+          # GitHub Actions drops job outputs that contain a substring matching a repository secret.
+          if [[ "$GITHUB_REF" == refs/tags/approver-v* ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="approver-v$VERSION"
+          fi
           gh release create "$TAG" "dist/dither-approver-$VERSION.apk" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \

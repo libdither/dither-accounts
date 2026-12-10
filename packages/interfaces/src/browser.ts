@@ -67,6 +67,35 @@ export interface BrowserAfter {
   challenge: string | null;
 }
 
+/** Result of manager-brokered secret-blind `browser.fillCard` (never includes PAN, CVV or expiry). */
+export interface BrowserFillCardResult {
+  tabId: number;
+  url: string;
+  title: string;
+  cardId: string;
+  lastFour: string | null;
+  memo: string;
+  filled: ('pan' | 'exp' | 'cvv')[];
+  approvedBy: string;
+  challenge: string | null;
+}
+
+/** Result of phone-confirmed `browser.confirmPress` bound to a redacted screenshot SHA-256. */
+export interface BrowserConfirmPressResult extends BrowserAfter {
+  button: string;
+  shotSha256: string;
+  approvedBy: string;
+}
+
+/** Result of `browser.waitClear` waiting for a visible captcha or checkpoint to clear. */
+export interface BrowserWaitClearResult {
+  tabId: number;
+  cleared: boolean;
+  url: string;
+  title: string;
+  challenge: string | null;
+}
+
 const tab = { tabId: s.optional(s.integer) };
 
 export const browser = iface({
@@ -108,6 +137,39 @@ export const browser = iface({
     'browser.key': op('write', 'Press keys (xdotool names: Return, Tab, Escape, ctrl+a, Page_Down…)', s.object({ ...tab, keys: s.string }), s.typed<BrowserAfter>(), 75_000),
     'browser.scroll': op('write', 'Scroll the page by about a screen', s.object({ ...tab, direction: s.enum('up', 'down') }), s.typed<BrowserAfter>()),
     'browser.press': op('manage', 'Click an element even when it buys, pays, sends or deletes', s.object({ ...tab, ref: s.string }), s.typed<BrowserAfter>(), 75_000),
+    'browser.confirmPress': op(
+      'write',
+      'Capture a redacted screenshot, ask paired approver devices to sign pressing a guarded button (bound to shot-sha256), re-check URL and button label, then click',
+      s.object({ ...tab, ref: s.string, reason: s.optional(s.string), waitSec: s.optional(s.integer) }),
+      s.typed<BrowserConfirmPressResult>(),
+      320_000,
+    ),
+    'browser.fillCard': op(
+      'write',
+      'Ask paired approver devices to approve filling a virtual card from a Privacy account directly into this tab with real keystrokes; PAN, expiry and CVV never reach the caller',
+      s.object({
+        ...tab,
+        cardAccount: s.string,
+        cardId: s.string,
+        panRef: s.optional(s.string),
+        expRef: s.optional(s.string),
+        cvvRef: s.optional(s.string),
+        focusRef: s.optional(s.string),
+        focusFrame: s.optional(s.boolean),
+        expFormat: s.optional(s.enum('MMYY', 'MM/YY', 'MM/YYYY')),
+        reason: s.optional(s.string),
+        waitSec: s.optional(s.integer),
+      }),
+      s.typed<BrowserFillCardResult>(),
+      320_000,
+    ),
+    'browser.waitClear': op(
+      'read',
+      'If the tab shows a visible captcha or checkpoint, notify paired approver devices with a live-view link and wait until the owner clears it',
+      s.object({ ...tab, timeoutSec: s.optional(s.integer), reason: s.optional(s.string), notify: s.optional(s.boolean) }),
+      s.typed<BrowserWaitClearResult>(),
+      320_000,
+    ),
     'browser.close': op('write', 'Close a tab this interface opened', s.object(tab), s.object({ closed: s.boolean })),
   },
   events: {

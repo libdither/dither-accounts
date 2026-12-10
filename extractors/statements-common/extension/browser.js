@@ -403,6 +403,27 @@ const BROWSER_PAGE = {
     }
     return { removed: nodes.length };
   },
+
+  /** Screen coordinates inside the first visible payment iframe (for cross-origin Stripe/Braintree card inputs). */
+  paymentFramePoint: function () {
+    const PAYMENT_IFRAME =
+      /(stripe\.com|stripe\.network|braintreegateway\.com|braintree-api\.com|adyen\.com|paypal\.com|checkout\.com|cybersource\.com|spreedly\.com|recurly\.com|authorize\.net|squareup\.com|squarecdn\.com|pay\.google\.com|zuora\.com|chargify\.com|paddle\.com|worldpay\.com|vgs\.io|verygoodvault\.com|evervault\.com|skyflow\.com|tokenex\.com|bluesnap\.com|fastspring\.com|chargebee\.com|__privateStripeFrame|card[-_ ]?(num|exp|cvc|cvv|input|field|element|frame)|credit[-_ ]?card|debit[-_ ]?card|payment[-_ ]?(element|frame|form|input)|secure[-_ ]?(card|field|payment|pay))/i;
+    for (const el of document.querySelectorAll('iframe')) {
+      const meta = [el.getAttribute('src'), el.getAttribute('name'), el.getAttribute('title'), el.id, el.getAttribute('aria-label')].filter(Boolean).join(' ');
+      if (!PAYMENT_IFRAME.test(meta)) continue;
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      const r = el.getBoundingClientRect();
+      if (r.width < 20 || r.height < 16) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) <= 0.05) continue;
+      const cx = Math.max(1, Math.min(innerWidth - 2, r.left + Math.min(r.width * 0.25, 80)));
+      const cy = Math.max(1, Math.min(innerHeight - 2, r.top + Math.min(r.height / 2, 24)));
+      const side = (outerWidth - innerWidth) / 2;
+      const above = outerHeight - innerHeight - side;
+      return { x: Math.round(screenX + side + cx), y: Math.round(screenY + above + cy) };
+    }
+    return { error: 'no visible payment iframe found on this page' };
+  },
 };
 
 EXTRA['tab.info'] = async (cmd) => {

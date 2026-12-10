@@ -39,6 +39,12 @@ export interface Action {
   needs: 'signed' | 'any';
 }
 
+/** Optional redacted PNG preview attached to visual approvals (verified against `shot-sha256` in payload). */
+export interface DisplayImage {
+  mime: 'image/png';
+  base64: string;
+}
+
 /** What a device shows, and checks against the ask's hashes. */
 export interface Display {
   kind: string;
@@ -48,7 +54,10 @@ export interface Display {
   payload: string;
   urgency: 'high' | 'normal' | 'low';
   actions: Action[];
+  image?: DisplayImage;
 }
+
+export const MAX_IMAGE_BASE64 = 700_000;
 
 export const ID_RE = /^apv_[A-Za-z0-9_-]{22}$/;
 export const NAME_RE = /^[a-z0-9-]{1,32}$/;
@@ -153,7 +162,14 @@ export function parseDisplay(v: unknown): Display | string {
   const deny = out.find((a) => a.id === 'deny');
   if (!deny) return 'the actions include deny';
   if (deny.needs !== 'any') return 'deny never needs a signature';
-  return { kind, asker, title, body, payload, urgency: (urgency as Display['urgency'] | undefined) ?? 'normal', actions: out };
+  let image: DisplayImage | undefined;
+  if (v.image !== undefined) {
+    if (!isObj(v.image) || v.image.mime !== 'image/png' || typeof v.image.base64 !== 'string' || !v.image.base64 || v.image.base64.length > MAX_IMAGE_BASE64 || !/^[A-Za-z0-9+/=]+$/.test(v.image.base64)) {
+      return 'display.image: { mime: "image/png", base64 } up to ~512 KiB';
+    }
+    image = { mime: 'image/png', base64: v.image.base64 };
+  }
+  return { kind, asker, title, body, payload, urgency: (urgency as Display['urgency'] | undefined) ?? 'normal', actions: out, ...(image ? { image } : {}) };
 }
 
 /**
@@ -591,4 +607,176 @@ export async function verifyLeaseApproval(
     return { ok: false, error: 'lease TTL has already elapsed since it was signed' };
   }
   return { ok: true, statement: s, lease, device: dev, expiresAt };
+}
+
+// ------------------------------------------------------------------ secret-blind card fill (dither-fillcard-v1)
+
+const URL_FULL_RE = /^https?:\/\/[\x21-\x7e]{1,512}$/;
+const LAST_FOUR_RE = /^([0-9]{4}|unknown)$/;
+const BUTTON_RE = /^[\x20-\x7e]{1,120}$/;
+
+export interface FillCardPayload {
+  app: string;
+  browserAccount: string;
+  url: string;
+  cardAccount: string;
+  cardId: string;
+  lastFour: string;
+}
+
+export function fillCardPayload(f: FillCardPayload): string {
+  return payloadText({
+    format: 'dither-fillcard-v1',
+    fields: [
+      ['app', f.app],
+      ['browser-account', f.browserAccount],
+      ['url', f.url],
+      ['card-account', f.cardAccount],
+      ['card-id', f.cardId],
+      ['last-four', f.lastFour],
+    ],
+  });
+}
+
+export function readFillCard(p: Payload): FillCardPayload | string {
+  if (p.format !== 'dither-fillcard-v1') return 'not a dither-fillcard-v1 payload';
+  const order = ['app', 'browser-account', 'url', 'card-account', 'card-id', 'last-four'];
+  if (p.fields.length !== order.length || p.fields.some(([k], i) => k !== order[i])) {
+    return `a fillcard payload has exact fields: ${order.join(', ')}`;
+  }
+  const app = one(p, 'app')!;
+  const browserAccount = one(p, 'browser-account')!;
+  const url = one(p, 'url')!;
+  const cardAccount = one(p, 'card-account')!;
+  const cardId = one(p, 'card-id')!;
+  const lastFour = one(p, 'last-four')!;
+  if (!APP_ID_RE.test(app)) return 'fillcard needs a valid app id';
+  if (!CARD_ID_RE.test(browserAccount)) return 'fillcard needs a valid browser-account id';
+  if (!URL_FULL_RE.test(url)) return 'fillcard needs a valid http(s) url';
+  if (!CARD_ID_RE.test(cardAccount)) return 'fillcard needs a valid card-account id';
+  if (!CARD_ID_RE.test(cardId)) return 'fillcard needs a valid card-id';
+  if (!LAST_FOUR_RE.test(lastFour)) return 'fillcard last-four must be 4 digits or unknown';
+  return { app, browserAccount, url, cardAccount, cardId, lastFour };
+}
+
+export type FillCardVerifyResult =
+  | { ok: true; statement: Statement; fill: FillCardPayload; device: ApprovalDevice }
+  | { ok: false; error: string };
+
+export async function verifyFillCardApproval(
+  signed: Partial<SignedApproval> | null | undefined,
+  devices: readonly ApprovalDevice[],
+  expected: Partial<FillCardPayload>,
+  now = Date.now(),
+): Promise<FillCardVerifyResult> {
+  if (!signed || typeof signed.statement !== 'string' || typeof signed.payload !== 'string' || typeof signed.signature !== 'string' || !signed.statement || !signed.payload || !signed.signature) {
+    return { ok: false, error: 'a signed fillcard approval (statement, payload, signature) is required' };
+  }
+  const s = parseStatement(signed.statement);
+  if (typeof s === 'string') return { ok: false, error: `invalid approval statement: ${s}` };
+  if (s.kind !== 'fillcard') return { ok: false, error: `approval kind is "${s.kind}", expected "fillcard"` };
+  if (s.action !== 'approve') return { ok: false, error: `approval action is "${s.action}", expected "approve"` };
+  if (s.expires <= now) return { ok: false, error: 'approval has expired' };
+  if (s.signed > now + 60_000) return { ok: false, error: 'approval signed timestamp is in the future' };
+  if (s.signed < s.created - 60_000) return { ok: false, error: 'approval signed timestamp precedes created timestamp' };
+  const dev = devices.find((d) => d.id === s.device && typeof d.approvalKey === 'string' && d.approvalKey.length > 0);
+  if (!dev) return { ok: false, error: `approving device ${s.device} is not paired or has no approval key` };
+  if (!(await verifySignature(dev.approvalKey, signed.statement, signed.signature))) {
+    return { ok: false, error: 'approval signature verification failed' };
+  }
+  if (sha256hex(signed.payload) !== s.payloadSha256) {
+    return { ok: false, error: 'approval payload does not match statement payload-sha256' };
+  }
+  const parsed = parsePayload(signed.payload);
+  if (typeof parsed === 'string') return { ok: false, error: `invalid fillcard payload: ${parsed}` };
+  const fill = readFillCard(parsed);
+  if (typeof fill === 'string') return { ok: false, error: `invalid fillcard payload: ${fill}` };
+  if (fillCardPayload(fill) !== signed.payload) return { ok: false, error: 'fillcard payload is not in canonical form' };
+  if (expected.app && fill.app !== expected.app) return { ok: false, error: 'fillcard approval app does not match' };
+  if (expected.browserAccount && fill.browserAccount !== expected.browserAccount) return { ok: false, error: 'fillcard approval browser-account does not match' };
+  if (expected.url && fill.url !== expected.url) return { ok: false, error: 'fillcard approval url does not match' };
+  if (expected.cardAccount && fill.cardAccount !== expected.cardAccount) return { ok: false, error: 'fillcard approval card-account does not match' };
+  if (expected.cardId && fill.cardId !== expected.cardId) return { ok: false, error: 'fillcard approval card-id does not match' };
+  if (expected.lastFour && fill.lastFour !== expected.lastFour) return { ok: false, error: 'fillcard approval last-four does not match' };
+  return { ok: true, statement: s, fill, device: dev };
+}
+
+// ------------------------------------------------------------------ visual browser press (dither-press-v1)
+
+export interface PressPayload {
+  app: string;
+  account: string;
+  url: string;
+  button: string;
+  shotSha256: string;
+}
+
+export function pressPayload(p: PressPayload): string {
+  return payloadText({
+    format: 'dither-press-v1',
+    fields: [
+      ['app', p.app],
+      ['account', p.account],
+      ['url', p.url],
+      ['button', p.button],
+      ['shot-sha256', p.shotSha256],
+    ],
+  });
+}
+
+export function readPress(p: Payload): PressPayload | string {
+  if (p.format !== 'dither-press-v1') return 'not a dither-press-v1 payload';
+  const order = ['app', 'account', 'url', 'button', 'shot-sha256'];
+  if (p.fields.length !== order.length || p.fields.some(([k], i) => k !== order[i])) {
+    return `a press payload has exact fields: ${order.join(', ')}`;
+  }
+  const app = one(p, 'app')!;
+  const account = one(p, 'account')!;
+  const url = one(p, 'url')!;
+  const button = one(p, 'button')!;
+  const shotSha256 = one(p, 'shot-sha256')!;
+  if (!APP_ID_RE.test(app)) return 'press needs a valid app id';
+  if (!CARD_ID_RE.test(account)) return 'press needs a valid account id';
+  if (!URL_FULL_RE.test(url)) return 'press needs a valid http(s) url';
+  if (!BUTTON_RE.test(button) || button.trim() !== button) return 'press button must be 1-120 trimmed printable ASCII characters';
+  if (!HEX64.test(shotSha256)) return 'press shot-sha256 must be 64 lowercase hex characters';
+  return { app, account, url, button, shotSha256 };
+}
+
+export type PressVerifyResult =
+  | { ok: true; statement: Statement; press: PressPayload; device: ApprovalDevice }
+  | { ok: false; error: string };
+
+export async function verifyPressApproval(
+  signed: Partial<SignedApproval> | null | undefined,
+  devices: readonly ApprovalDevice[],
+  expected: PressPayload,
+  now = Date.now(),
+): Promise<PressVerifyResult> {
+  if (!signed || typeof signed.statement !== 'string' || typeof signed.payload !== 'string' || typeof signed.signature !== 'string' || !signed.statement || !signed.payload || !signed.signature) {
+    return { ok: false, error: 'a signed press approval (statement, payload, signature) is required' };
+  }
+  const s = parseStatement(signed.statement);
+  if (typeof s === 'string') return { ok: false, error: `invalid approval statement: ${s}` };
+  if (s.kind !== 'press') return { ok: false, error: `approval kind is "${s.kind}", expected "press"` };
+  if (s.action !== 'approve') return { ok: false, error: `approval action is "${s.action}", expected "approve"` };
+  if (s.expires <= now) return { ok: false, error: 'approval has expired' };
+  if (s.signed > now + 60_000) return { ok: false, error: 'approval signed timestamp is in the future' };
+  if (s.signed < s.created - 60_000) return { ok: false, error: 'approval signed timestamp precedes created timestamp' };
+  const dev = devices.find((d) => d.id === s.device && typeof d.approvalKey === 'string' && d.approvalKey.length > 0);
+  if (!dev) return { ok: false, error: `approving device ${s.device} is not paired or has no approval key` };
+  if (!(await verifySignature(dev.approvalKey, signed.statement, signed.signature))) {
+    return { ok: false, error: 'approval signature verification failed' };
+  }
+  if (sha256hex(signed.payload) !== s.payloadSha256) {
+    return { ok: false, error: 'approval payload does not match statement payload-sha256' };
+  }
+  const parsed = parsePayload(signed.payload);
+  if (typeof parsed === 'string') return { ok: false, error: `invalid press payload: ${parsed}` };
+  const press = readPress(parsed);
+  if (typeof press === 'string') return { ok: false, error: `invalid press payload: ${press}` };
+  if (signed.payload !== pressPayload(expected)) {
+    return { ok: false, error: 'signed approval payload does not match the requested button press' };
+  }
+  return { ok: true, statement: s, press, device: dev };
 }

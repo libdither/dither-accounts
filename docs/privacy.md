@@ -31,7 +31,9 @@ The `privacy.cards` interface exposes card and funding operations:
   browser session.
 
 **Phone-signed approval gate**: every mutating or reveal operation (`create`, `update`, `state`, `close`, `reveal`)
-requires a signed `dither-card-v1` approval (`approval: { statement, payload, signature }`). The extractor fetches paired
+requires a signed `dither-card-v1` approval (`approval: { statement, payload, signature }`); `reveal` also accepts a
+manager-brokered `dither-fillcard-v1` approval bound to this Privacy account and `cardId` so `browser.fillCard` can
+fill a checkout form without ever exposing PAN/CVV/expiry to the calling agent. The extractor fetches paired
 approver public keys from the manager (`approver.keys`), verifies the P-256 ECDSA signature, checks expiry and
 byte-for-byte payload equality against the requested operation, and records the `apv_*` id in `state.json`
 (`usedApprovals`) before calling Privacy so no signed approval can be replayed.

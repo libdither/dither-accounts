@@ -6,10 +6,12 @@ import android.app.AlertDialog
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -19,6 +21,7 @@ import android.view.WindowInsets
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -234,6 +237,8 @@ class MainActivity : Activity() {
         val kindLabel = when (d.kind) {
             "card" -> "Card"
             "lease" -> "Lease"
+            "fillcard" -> "Fill card"
+            "press" -> "Press button"
             "merge" -> "Merge"
             else -> d.kind.replaceFirstChar { it.uppercase() }
         }
@@ -245,6 +250,8 @@ class MainActivity : Activity() {
         val handled = when (d.kind) {
             "card" -> renderCardAsk(x.a.id, d)
             "lease" -> renderLeaseAsk(x.a.id, d)
+            "fillcard" -> renderFillCardAsk(x.a.id, d)
+            "press" -> renderPressAsk(x.a.id, d)
             "merge" -> renderMergeAsk(x.a.id, d)
             else -> false
         }
@@ -397,6 +404,87 @@ class MainActivity : Activity() {
         line(ops.joinToString(", "), mono = true, sp = 12f)
         f["app"]?.let { line("App: $it", muted = true, mono = true, sp = 12f) }
         f["account"]?.let { line("Account: $it", muted = true, mono = true, sp = 12f) }
+        val reason = d.body.lines().firstOrNull { it.startsWith("Reason:") }?.removePrefix("Reason:")?.trim()
+        if (!reason.isNullOrEmpty()) line("Reason: $reason")
+        content.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addRawToggle(id, d)
+        return true
+    }
+
+    /** Structured view for a `fillcard` approval: source card metadata + target site URL (PAN/CVV stay blind to the agent). */
+    private fun renderFillCardAsk(id: String, d: Statement.Display): Boolean {
+        val f = Statement.payloadFields(d.payload)
+        val url = f["url"] ?: return false
+        val lastFour = f["last-four"] ?: return false
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0x18808080)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        fun line(t: String, bold: Boolean = false, muted: Boolean = false, mono: Boolean = false, sp: Float = 15f) {
+            box.addView(TextView(this).apply {
+                text = t
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+                if (bold) setTypeface(typeface, Typeface.BOLD)
+                if (mono) typeface = Typeface.MONOSPACE
+                if (muted) alpha = 0.72f
+                setPadding(0, dp(2), 0, dp(2))
+            })
+        }
+        line("Fill virtual card (secret-blind)", bold = true, sp = 16f)
+        line("Card ending ••••$lastFour", bold = true, sp = 15f)
+        line("Into: $url", mono = true, sp = 12f)
+        for (raw in d.body.lines()) {
+            val t = raw.trim()
+            if (t.startsWith("Memo:") || t.startsWith("Limit:") || t.startsWith("Target:") || t.startsWith("Reason:")) {
+                line(t, bold = t.startsWith("Limit:"))
+            }
+        }
+        f["app"]?.let { line("App: $it", muted = true, mono = true, sp = 12f) }
+        content.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addRawToggle(id, d)
+        return true
+    }
+
+    /** Structured view for a `press` approval: guarded button label, URL, verified redacted screenshot preview, and raw payload. */
+    private fun renderPressAsk(id: String, d: Statement.Display): Boolean {
+        val f = Statement.payloadFields(d.payload)
+        val button = f["button"] ?: return false
+        val url = f["url"] ?: return false
+        val shotHash = f["shot-sha256"] ?: return false
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0x18808080)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        fun line(t: String, bold: Boolean = false, muted: Boolean = false, mono: Boolean = false, sp: Float = 15f) {
+            box.addView(TextView(this).apply {
+                text = t
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+                if (bold) setTypeface(typeface, Typeface.BOLD)
+                if (mono) typeface = Typeface.MONOSPACE
+                if (muted) alpha = 0.72f
+                setPadding(0, dp(2), 0, dp(2))
+            })
+        }
+        line("Press \"$button\"", bold = true, sp = 16f)
+        line(url, mono = true, sp = 12f)
+        line("Screenshot SHA-256: ${shotHash.take(16)}…", muted = true, mono = true, sp = 11f)
+        if (d.imageBase64 != null) {
+            val bytes = try { Base64.decode(d.imageBase64, Base64.DEFAULT) } catch (_: Exception) { null }
+            if (bytes != null && Statement.hex(WebAuthn.sha256(bytes)) == shotHash) {
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (bmp != null) {
+                    val img = ImageView(this).apply {
+                        setImageBitmap(bmp)
+                        adjustViewBounds = true
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setPadding(0, dp(6), 0, dp(6))
+                    }
+                    box.addView(img, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                }
+            }
+        }
         val reason = d.body.lines().firstOrNull { it.startsWith("Reason:") }?.removePrefix("Reason:")?.trim()
         if (!reason.isNullOrEmpty()) line("Reason: $reason")
         content.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))

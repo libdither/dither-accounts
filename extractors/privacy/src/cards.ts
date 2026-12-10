@@ -22,6 +22,7 @@ import {
   type CardPayload,
   type CardType,
   verifyCardApproval,
+  verifyFillCardApproval,
 } from '@dither-accounts/approval';
 import type {
   PrivacyCard,
@@ -463,9 +464,35 @@ export class CardsController {
     return { card, mode };
   }
 
+  /**
+   * Authorizes `privacy.cards.reveal` with either a direct `dither-card-v1` (`op: reveal`) approval OR a
+   * manager-brokered `dither-fillcard-v1` approval bound to this Privacy account and cardId.
+   */
+  private async authorizeReveal(approval: unknown, cardId: string): Promise<void> {
+    const signed = approval as Partial<SignedCardApproval> | undefined;
+    if (signed && typeof signed.payload === 'string' && signed.payload.startsWith('dither-fillcard-v1\n')) {
+      const now = this.deps.now?.() ?? Date.now();
+      const devices = await this.deps.approverKeys();
+      const res = await verifyFillCardApproval(signed, devices, { cardAccount: this.deps.accountId, cardId }, now);
+      if (!res.ok) {
+        this.deps.log('warn', 'privacy.cards fillcard approval rejected', { reason: res.error });
+        throw new StatusError(res.error, 403);
+      }
+      const used = this.deps.usedApprovals();
+      if (res.statement.id in used) {
+        this.deps.log('warn', 'privacy.cards fillcard approval replay rejected', { id: res.statement.id });
+        throw new StatusError('this signed approval has already been used', 403);
+      }
+      this.deps.markUsed(res.statement.id, res.statement.expires);
+      this.deps.log('info', 'privacy.cards fillcard approval verified', { id: res.statement.id, device: res.device.id });
+      return;
+    }
+    await this.authorize(approval, { account: this.deps.accountId, op: 'reveal', cardId });
+  }
+
   async reveal(cmd: Command): Promise<{ secret: PrivacyCardSecret; mode: PrivacyCardMode }> {
     const cardId = this.validateCardId(cmd.cardId);
-    await this.authorize(cmd.approval, { account: this.deps.accountId, op: 'reveal', cardId });
+    await this.authorizeReveal(cmd.approval, cardId);
 
     const mode = this.mode();
     let raw: Record<string, unknown> | null = null;

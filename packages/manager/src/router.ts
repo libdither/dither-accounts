@@ -122,6 +122,8 @@ export class Router {
   readonly inProcess = new Map<string, (op: string, input: Record<string, unknown>) => Promise<unknown>>();
   /** Ephemeral phone-signed capability leases (leases.ts), attached by createManager. */
   leases: import('./leases.ts').Leases | null = null;
+  /** Manager-brokered browser ops (browser-broker.ts: fillCard, confirmPress, waitClear), attached by createManager. */
+  broker: import('./browser-broker.ts').BrowserBroker | null = null;
 
   constructor(
     private store: Store,
@@ -347,8 +349,10 @@ export class Router {
   };
 
   private async dispatch(c: Call): Promise<unknown> {
+    const brokered = this.broker?.handle(c);
+    if (brokered) return await brokered;
     const own = this.inProcess.get(c.account.id);
-    if (own) return own(c.op, c.input);
+    if (own) return await own(c.op, c.input);
     try {
       c.span?.event('to the extractor');
       // The extractor's span (one that reads `trace`) is a child of the call's.

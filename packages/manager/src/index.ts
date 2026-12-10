@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import type { DisplayBackend } from '@dither-accounts/spec/display';
 import { Approvals, APPROVER_KIND, approverKind } from './approvals.ts';
 import { Approvers } from './approvers.ts';
+import { BrowserBroker } from './browser-broker.ts';
 import { errorBlocks, ErrorLog } from './errors.ts';
 import { Store } from './db.ts';
 import { type BackendCheck, Http } from './http.ts';
@@ -38,6 +39,8 @@ export interface ManagerOpts {
   approverRequestMs?: number;
   /** Tests only: how long approvals' answers are kept for approvals.answers (a day). */
   approvalAnswersMs?: number;
+  /** Tests only: poll interval for browser.waitClear (default 1000 ms). */
+  brokerPollMs?: number;
   /**
    * Write every call's span (and the extractors' spans under them) to <data>/traces/manager.trace.ndjson, and every
    * hold of the event loop of 200 ms or more to <data>/traces/event-loop-stalls.ndjson (trace.ts). main.ts sets it.
@@ -250,6 +253,7 @@ export async function createManager(o: ManagerOpts): Promise<Manager> {
   approvals.start();
   const leases = new Leases(store, kinds, approvers, approvals, { onChange: () => router.accountsChanged() });
   router.leases = leases;
+  router.broker = new BrowserBroker(store, kinds, sup, router, approvers, approvals, { publicUrl, pollMs: o.brokerPollMs });
   const providers = factories.map((f) => f({ store, router, sup, kinds, dataDir: o.dataDir, publicUrl }));
   http = new Http(store, kinds, sup, router, providers, {
     dataDir: o.dataDir,

@@ -124,6 +124,30 @@ CREATE TABLE IF NOT EXISTS notice_mute (subject TEXT PRIMARY KEY, until INTEGER 
 -- Accounts asleep (supervisor.ts, docs/supervisor.md "Sleeping"): since when, when they wake by themselves (null: only
 -- for a call) and what for. Kept here so a manager after a restart leaves them asleep.
 CREATE TABLE IF NOT EXISTS asleep (account TEXT PRIMARY KEY, since INTEGER NOT NULL, wake_at INTEGER, wake_for TEXT);
+
+-- Ephemeral phone-signed capability leases (leases.ts): temporary, op-scoped elevation for an app on one account.
+CREATE TABLE IF NOT EXISTS lease (
+  id          TEXT PRIMARY KEY,
+  approval_id TEXT NOT NULL UNIQUE,
+  app_id      TEXT NOT NULL REFERENCES app(id) ON DELETE CASCADE,
+  account_id  TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  interface   TEXT NOT NULL,
+  ops         TEXT NOT NULL,
+  max_uses    INTEGER,
+  uses        INTEGER NOT NULL DEFAULT 0,
+  url_prefix  TEXT,
+  max_cents   INTEGER,
+  device_id   TEXT NOT NULL,
+  device_name TEXT NOT NULL,
+  reason      TEXT,
+  created_at  INTEGER NOT NULL,
+  expires_at  INTEGER NOT NULL,
+  revoked_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS lease_app_account ON lease(app_id, account_id, interface);
+
+-- Anti-replay ledger of consumed lease approval IDs (kept 7 days past approval expiry).
+CREATE TABLE IF NOT EXISTS lease_used (approval_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
 `;
 
 export function newId(prefix: string): string {

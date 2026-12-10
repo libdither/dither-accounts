@@ -373,10 +373,12 @@ bun scripts/browse.ts --account amazon read           # elements with refs, then
 bun scripts/browse.ts --account amazon click e42
 bun scripts/browse.ts --account amazon shot cart.png
 bun scripts/browse.ts --account amazon close
+bun scripts/browse.ts lease --account <id> --ttl 15m --url-prefix https://example.com/ --reason "One-off check"
 ```
 
 It is an app named `browser-cli`. Its first run registers it with a request for `browser` at `write`; the owner
-approves it on the manager's page for the accounts it may drive. Its token goes in
+approves it on the manager's page for the accounts it may drive, or approves a temporary phone-signed lease per task
+with `scripts/browse.ts lease` (see [approver.md](approver.md#temporary-capability-leases-dither-lease-v1)). Its token goes in
 `~/.config/dither-accounts/browser-cli.json`. A challenge prints `CHALLENGE` and exits 3.
 
 ## Tests

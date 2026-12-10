@@ -9,14 +9,19 @@ import org.json.JSONObject
  */
 object Statement {
     const val V1 = "dither-approval-v1"
-    val KINDS = setOf("alert", "rebuild", "deploy", "merge", "policy", "card")
+    val KINDS = setOf("alert", "rebuild", "deploy", "merge", "policy", "card", "lease")
     val CARD_OPS = setOf("create", "update", "pause", "resume", "close", "reveal")
     val CARD_TYPES = setOf("SINGLE_USE", "MERCHANT_LOCKED", "UNLOCKED")
     val CARD_DURATIONS = setOf("TRANSACTION", "MONTHLY", "ANNUALLY", "FOREVER")
     val ID = Regex("^apv_[A-Za-z0-9_-]{22}$")
     val NAME = Regex("^[a-z0-9-]{1,32}$")
     val DEVICE = Regex("^dev_[A-Za-z0-9_-]{1,64}$")
+    private val APP_ID = Regex("^app_[A-Za-z0-9_-]{1,64}$")
     private val CARD_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+    private val IFACE_NAME = Regex("^[a-z][a-z0-9._-]{0,63}$")
+    private val OP_NAME = Regex("^[a-z][a-z0-9._-]{1,63}$")
+    private val POS_INT = Regex("^[1-9][0-9]{0,6}$")
+    private val URL_PREFIX = Regex("^https?://[\\x21-\\x7e]{1,256}$")
     private val CENTS = Regex("^(0|[1-9][0-9]{0,9})$")
     private val MEMO = Regex("^[\\x20-\\x7e]{1,80}$")
     private val HEX64 = Regex("^[0-9a-f]{64}$")
@@ -193,7 +198,57 @@ object Statement {
             if (limitDuration != null && limitDuration !in CARD_DURATIONS) return "limit-duration must be one of ${CARD_DURATIONS.joinToString(", ")}"
             if (funding != null && !CARD_ID.matches(funding)) return "a bad funding id"
         }
+        if (kind == "lease") {
+            if (l[0] != "dither-lease-v1") return "a lease's payload isn't dither-lease-v1"
+            val order = listOf("app", "account", "interface", "ops", "ttl-sec", "max-uses", "url-prefix", "max-cents")
+            val seen = HashSet<String>()
+            var lastIdx = -1
+            for ((k, _) in fields) {
+                val idx = order.indexOf(k)
+                if (idx < 0) return "a lease payload has unknown field $k"
+                if (!seen.add(k)) return "a lease payload repeats $k"
+                if (idx < lastIdx) return "a lease payload isn't in canonical field order"
+                lastIdx = idx
+            }
+            val map = fields.toMap()
+            val app = map["app"]
+            val account = map["account"]
+            val iface = map["interface"]
+            val opsRaw = map["ops"]
+            val ttlRaw = map["ttl-sec"]
+            val maxUsesRaw = map["max-uses"]
+            val urlPrefix = map["url-prefix"]
+            val maxCentsRaw = map["max-cents"]
+            if (app == null || !APP_ID.matches(app)) return "a lease payload needs a valid app id"
+            if (account == null || !CARD_ID.matches(account)) return "a lease payload needs a valid account id"
+            if (iface == null || !IFACE_NAME.matches(iface)) return "a lease payload needs a valid interface name"
+            if (opsRaw == null) return "a lease payload needs at least one op"
+            val ops = opsRaw.split(",")
+            if (ops.isEmpty() || ops.size > 32) return "a lease payload has 1 to 32 ops"
+            for (i in ops.indices) {
+                if (!OP_NAME.matches(ops[i])) return "bad op ${ops[i]} in lease payload"
+                if (i > 0 && ops[i - 1] >= ops[i]) return "lease ops must be unique and sorted"
+            }
+            if (ttlRaw == null || !POS_INT.matches(ttlRaw)) return "ttl-sec must be a positive integer"
+            val ttl = ttlRaw.toInt()
+            if (ttl < 10 || ttl > 86400) return "ttl-sec must be between 10 and 86400"
+            if (maxUsesRaw != null) {
+                if (!POS_INT.matches(maxUsesRaw)) return "max-uses must be a positive integer"
+                val mu = maxUsesRaw.toInt()
+                if (mu < 1 || mu > 1000) return "max-uses must be between 1 and 1000"
+            }
+            if (urlPrefix != null && !URL_PREFIX.matches(urlPrefix)) return "url-prefix must be an http(s) URL without whitespace"
+            if (maxCentsRaw != null && !CENTS.matches(maxCentsRaw)) return "max-cents must be a non-negative integer"
+        }
         return null
+    }
+
+    /** Formats a lease TTL in seconds as e.g. "15m", "1h", "90s". */
+    fun formatLeaseTtl(sec: Int): String = when {
+        sec < 60 -> "${sec}s"
+        sec % 3600 == 0 -> "${sec / 3600}h"
+        sec % 60 == 0 -> "${sec / 60}m"
+        else -> "${sec / 60}m ${sec % 60}s"
     }
 
     /** Parses key/value fields from a validated payload (excluding the format header line). */

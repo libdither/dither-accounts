@@ -423,3 +423,172 @@ export async function verifyCardApproval(
   }
   return { ok: true, statement: s, card, device: dev };
 }
+
+// ------------------------------------------------------------------ capability leases (dither-lease-v1)
+
+export const LEASE_TTL_MIN = 10;
+export const LEASE_TTL_MAX = 86_400;
+export const LEASE_MAX_USES = 1000;
+export const LEASE_MAX_OPS = 32;
+
+const APP_ID_RE = /^app_[A-Za-z0-9_-]{1,64}$/;
+const IFACE_RE = /^[a-z][a-z0-9._-]{0,63}$/;
+const OP_RE = /^[a-z][a-z0-9._-]{1,63}$/;
+const POS_INT_RE = /^[1-9][0-9]{0,6}$/;
+const URL_PREFIX_RE = /^https?:\/\/[\x21-\x7e]{1,256}$/;
+
+export interface LeasePayload {
+  app: string;
+  account: string;
+  interface: string;
+  /** Distinct operation names sorted lexicographically. */
+  ops: string[];
+  ttlSec: number;
+  maxUses?: number;
+  urlPrefix?: string;
+  maxCents?: number;
+}
+
+/** Canonicalizes a lease payload into `dither-lease-v1` lines (ops sorted & deduplicated). */
+export function leasePayload(l: LeasePayload): string {
+  const ops = [...new Set(l.ops)].sort();
+  const fields: [string, string][] = [
+    ['app', l.app],
+    ['account', l.account],
+    ['interface', l.interface],
+    ['ops', ops.join(',')],
+    ['ttl-sec', String(l.ttlSec)],
+  ];
+  if (l.maxUses !== undefined) fields.push(['max-uses', String(l.maxUses)]);
+  if (l.urlPrefix !== undefined) fields.push(['url-prefix', l.urlPrefix]);
+  if (l.maxCents !== undefined) fields.push(['max-cents', String(l.maxCents)]);
+  return payloadText({ format: 'dither-lease-v1', fields });
+}
+
+export function readLease(p: Payload): LeasePayload | string {
+  if (p.format !== 'dither-lease-v1') return 'not a dither-lease-v1 payload';
+  const order = ['app', 'account', 'interface', 'ops', 'ttl-sec', 'max-uses', 'url-prefix', 'max-cents'];
+  const seen = new Set<string>();
+  let lastIdx = -1;
+  for (const [k] of p.fields) {
+    const idx = order.indexOf(k);
+    if (idx < 0) return `a lease payload has unknown field ${k}`;
+    if (seen.has(k)) return `a lease payload repeats ${k}`;
+    if (idx < lastIdx) return 'a lease payload is not in canonical field order';
+    seen.add(k);
+    lastIdx = idx;
+  }
+  const app = one(p, 'app');
+  const account = one(p, 'account');
+  const iface = one(p, 'interface');
+  const opsRaw = one(p, 'ops');
+  const ttlRaw = one(p, 'ttl-sec');
+  const maxUsesRaw = one(p, 'max-uses');
+  const urlPrefix = one(p, 'url-prefix') ?? undefined;
+  const maxCentsRaw = one(p, 'max-cents');
+
+  if (!app || !APP_ID_RE.test(app)) return 'a lease payload needs a valid app id';
+  if (!account || !CARD_ID_RE.test(account)) return 'a lease payload needs a valid account id';
+  if (!iface || !IFACE_RE.test(iface)) return 'a lease payload needs a valid interface name';
+  if (!opsRaw) return 'a lease payload needs at least one op';
+  const ops = opsRaw.split(',');
+  if (ops.length < 1 || ops.length > LEASE_MAX_OPS) return `a lease payload has 1 to ${LEASE_MAX_OPS} ops`;
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]!;
+    if (!OP_RE.test(op)) return `bad op "${op}" in lease payload`;
+    if (i > 0 && ops[i - 1]! >= op) return 'lease ops must be unique and sorted';
+  }
+  if (!ttlRaw || !POS_INT_RE.test(ttlRaw)) return 'ttl-sec must be a positive integer';
+  const ttlSec = Number(ttlRaw);
+  if (ttlSec < LEASE_TTL_MIN || ttlSec > LEASE_TTL_MAX) return `ttl-sec must be between ${LEASE_TTL_MIN} and ${LEASE_TTL_MAX}`;
+
+  let maxUses: number | undefined;
+  if (maxUsesRaw !== null) {
+    if (!POS_INT_RE.test(maxUsesRaw)) return 'max-uses must be a positive integer';
+    maxUses = Number(maxUsesRaw);
+    if (maxUses < 1 || maxUses > LEASE_MAX_USES) return `max-uses must be between 1 and ${LEASE_MAX_USES}`;
+  }
+  if (urlPrefix !== undefined) {
+    if (!URL_PREFIX_RE.test(urlPrefix)) return 'url-prefix must be an http(s) URL without whitespace';
+    try {
+      const u = new URL(urlPrefix);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'url-prefix must be http(s)';
+    } catch {
+      return 'url-prefix is not a valid URL';
+    }
+  }
+  let maxCents: number | undefined;
+  if (maxCentsRaw !== null) {
+    if (!CENTS_RE.test(maxCentsRaw)) return 'max-cents must be a non-negative integer';
+    maxCents = Number(maxCentsRaw);
+  }
+  const out: LeasePayload = { app, account, interface: iface, ops, ttlSec };
+  if (maxUses !== undefined) out.maxUses = maxUses;
+  if (urlPrefix !== undefined) out.urlPrefix = urlPrefix;
+  if (maxCents !== undefined) out.maxCents = maxCents;
+  return out;
+}
+
+export function formatLeaseTtl(ttlSec: number): string {
+  if (ttlSec < 60) return `${ttlSec}s`;
+  if (ttlSec % 3600 === 0) return `${ttlSec / 3600}h`;
+  if (ttlSec % 60 === 0) return `${ttlSec / 60}m`;
+  const m = Math.floor(ttlSec / 60);
+  const s = ttlSec % 60;
+  return `${m}m ${s}s`;
+}
+
+export type LeaseVerifyResult =
+  | { ok: true; statement: Statement; lease: LeasePayload; device: ApprovalDevice; expiresAt: number }
+  | { ok: false; error: string };
+
+/**
+ * Cryptographically verifies a phone-signed `lease` approval (`dither-lease-v1`) against paired approver devices.
+ * Callers must also enforce single-use replay tracking on `result.statement.id`.
+ */
+export async function verifyLeaseApproval(
+  signed: Partial<SignedApproval> | null | undefined,
+  devices: readonly ApprovalDevice[],
+  expected?: { app?: string; account?: string },
+  now = Date.now(),
+): Promise<LeaseVerifyResult> {
+  if (!signed || typeof signed.statement !== 'string' || typeof signed.payload !== 'string' || typeof signed.signature !== 'string') {
+    return { ok: false, error: 'a signed lease approval (statement, payload, signature) is required' };
+  }
+  if (!signed.statement || !signed.payload || !signed.signature) {
+    return { ok: false, error: 'a signed lease approval (statement, payload, signature) is required' };
+  }
+  const s = parseStatement(signed.statement);
+  if (typeof s === 'string') return { ok: false, error: `invalid approval statement: ${s}` };
+  if (s.kind !== 'lease') return { ok: false, error: `approval kind is "${s.kind}", expected "lease"` };
+  if (s.action !== 'approve') return { ok: false, error: `approval action is "${s.action}", expected "approve"` };
+  if (s.expires <= now) return { ok: false, error: 'approval has expired' };
+  if (s.signed > now + 60_000) return { ok: false, error: 'approval signed timestamp is in the future' };
+  if (s.signed < s.created - 60_000) return { ok: false, error: 'approval signed timestamp precedes created timestamp' };
+  const dev = devices.find((d) => d.id === s.device && typeof d.approvalKey === 'string' && d.approvalKey.length > 0);
+  if (!dev) return { ok: false, error: `approving device ${s.device} is not paired or has no approval key` };
+  if (!(await verifySignature(dev.approvalKey, signed.statement, signed.signature))) {
+    return { ok: false, error: 'approval signature verification failed' };
+  }
+  if (sha256hex(signed.payload) !== s.payloadSha256) {
+    return { ok: false, error: 'approval payload does not match statement payload-sha256' };
+  }
+  const parsedPayload = parsePayload(signed.payload);
+  if (typeof parsedPayload === 'string') return { ok: false, error: `invalid lease payload: ${parsedPayload}` };
+  const lease = readLease(parsedPayload);
+  if (typeof lease === 'string') return { ok: false, error: `invalid lease payload: ${lease}` };
+  if (leasePayload(lease) !== signed.payload) {
+    return { ok: false, error: 'lease payload is not in canonical form' };
+  }
+  if (expected?.app && lease.app !== expected.app) {
+    return { ok: false, error: `lease is for app ${lease.app}, not ${expected.app}` };
+  }
+  if (expected?.account && lease.account !== expected.account) {
+    return { ok: false, error: `lease is for account ${lease.account}, not ${expected.account}` };
+  }
+  const expiresAt = Math.min(s.signed + lease.ttlSec * 1000, now + lease.ttlSec * 1000);
+  if (expiresAt <= now) {
+    return { ok: false, error: 'lease TTL has already elapsed since it was signed' };
+  }
+  return { ok: true, statement: s, lease, device: dev, expiresAt };
+}

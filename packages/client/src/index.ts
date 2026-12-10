@@ -25,7 +25,7 @@
  * clears it. Only failures the manager answered are remembered, never the client's own (a timeout, a dropped socket).
  */
 import { type AccountView, type AdminAction, type AdminResult, type CallError, type ConsumerIn, type ConsumerOut, type FailureKind, failureKindOf, type Iface, type InputOf, liveViewPath, type OpName, type OutputOf, retryAfterOf } from '@dither-accounts/spec';
-import type { AccessRequest } from '@dither-accounts/manager/api-types';
+import type { AccessRequest, LeaseInfo } from '@dither-accounts/manager/api-types';
 import { IFACES } from '@dither-accounts/interfaces';
 import { FailureMemory, type MemoryOpts, type Remembered } from '@dither-accounts/spec/memory';
 import { ManagerSocket, OPEN } from './socket.ts';
@@ -269,13 +269,68 @@ export async function requestAccess(url: string, app: string, token: string, req
   return r.json() as any;
 }
 
-/** This app's grants and requests as the manager has them. */
+/** This app's grants, requests and active leases as the manager has them. */
 export async function self(url: string, app: string, token: string): Promise<any> {
   const r = await fetch(new URL(`/api/apps/${app}/self`, url), { headers: { authorization: `Bearer ${token}` } });
   if (!r.ok) throw new Error(`self: ${r.status} ${await r.text()}`);
   return r.json();
 }
 
-export type { AccessRequest };
+export interface LeaseRequest {
+  account: string;
+  interface: string;
+  ops: string[];
+  ttlSec: number;
+  maxUses?: number;
+  urlPrefix?: string;
+  maxCents?: number;
+  reason?: string;
+  waitSec?: number;
+}
+
+/** Request a temporary phone-signed capability lease from paired approver devices and wait for approval. */
+export async function requestLease(
+  url: string,
+  app: string,
+  token: string,
+  req: LeaseRequest,
+): Promise<{ ok: true; lease: LeaseInfo } | { ok: false; status: number; outcome?: string; error: string }> {
+  const r = await fetch(new URL(`/api/apps/${app}/leases/request`, url), {
+    method: 'POST',
+    body: JSON.stringify(req),
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+  });
+  const data = (await r.json().catch(() => ({}))) as any;
+  if (r.ok && data.ok && data.lease) return { ok: true, lease: data.lease };
+  return { ok: false, status: r.status, outcome: data.outcome, error: data.error ?? `HTTP ${r.status}` };
+}
+
+/** Activate an already phone-signed `dither-lease-v1` approval for this app. */
+export async function activateLease(
+  url: string,
+  app: string,
+  token: string,
+  signed: { statement: string; payload: string; signature: string; reason?: string },
+): Promise<{ ok: true; lease: LeaseInfo } | { ok: false; status: number; error: string }> {
+  const r = await fetch(new URL(`/api/apps/${app}/leases`, url), {
+    method: 'POST',
+    body: JSON.stringify(signed),
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+  });
+  const data = (await r.json().catch(() => ({}))) as any;
+  if (r.ok && data.ok && data.lease) return { ok: true, lease: data.lease };
+  return { ok: false, status: r.status, error: data.error ?? `HTTP ${r.status}` };
+}
+
+/** Drop one of this app's active leases early. */
+export async function revokeLease(url: string, app: string, token: string, leaseId: string): Promise<boolean> {
+  const r = await fetch(new URL(`/api/apps/${app}/leases/${encodeURIComponent(leaseId)}`, url), {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${token}` },
+  });
+  return r.ok;
+}
+
+export type { AccessRequest, LeaseInfo };
 export type { AccountView, AdminAction, AdminResult, CallError, FailureKind } from '@dither-accounts/spec';
 export { liveViewPath } from '@dither-accounts/spec';

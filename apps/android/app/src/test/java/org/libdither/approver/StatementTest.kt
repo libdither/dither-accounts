@@ -238,4 +238,27 @@ class StatementTest {
         val badOp = "dither-card-v1\naccount acc_demo1234\nop delete\ncard-id card_1\n"
         refused(frame(ask = askFor(payload = badOp, kind = "card"), kind = "card", payload = badOp), "card op")
     }
+
+    @Test fun leasePayloadsValidated() {
+        val good = "dither-lease-v1\napp app_demo1234\naccount acc_demo1234\ninterface browser\nops browser.open,browser.read,browser.shot\nttl-sec 900\nmax-uses 10\nurl-prefix https://dash.cloudflare.com/\n"
+        val a = Statement.check(
+            frame(ask = askFor(payload = good, kind = "lease"), kind = "lease", payload = good),
+            now,
+        )
+        assertEquals("lease", a.display.kind)
+        assertEquals("15m", Statement.formatLeaseTtl(900))
+        assertEquals("browser", Statement.payloadFields(good)["interface"])
+
+        val unsortedOps = "dither-lease-v1\napp app_demo1234\naccount acc_demo1234\ninterface browser\nops browser.shot,browser.open\nttl-sec 60\n"
+        refused(frame(ask = askFor(payload = unsortedOps, kind = "lease"), kind = "lease", payload = unsortedOps), "unique and sorted")
+
+        val badApp = "dither-lease-v1\napp notanapp\naccount acc_demo1234\ninterface browser\nops browser.read\nttl-sec 60\n"
+        refused(frame(ask = askFor(payload = badApp, kind = "lease"), kind = "lease", payload = badApp), "valid app id")
+
+        val tooLong = "dither-lease-v1\napp app_demo1234\naccount acc_demo1234\ninterface browser\nops browser.read\nttl-sec 999999\n"
+        refused(frame(ask = askFor(payload = tooLong, kind = "lease"), kind = "lease", payload = tooLong), "between 10 and 86400")
+
+        val outOfOrder = "dither-lease-v1\naccount acc_demo1234\napp app_demo1234\ninterface browser\nops browser.read\nttl-sec 60\n"
+        refused(frame(ask = askFor(payload = outOfOrder, kind = "lease"), kind = "lease", payload = outOfOrder), "canonical field order")
+    }
 }

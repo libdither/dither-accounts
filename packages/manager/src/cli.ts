@@ -145,6 +145,27 @@ async function main() {
       }
       return;
     }
+    case 'leases': {
+      if (!up) die(`the manager is not running at ${url}`);
+      const r = await call('GET', '/api/leases');
+      const items = (r.leases ?? []) as any[];
+      if (!items.length) return console.log('no active temporary leases');
+      for (const l of items) {
+        const left = Math.max(0, Math.round((l.expiresAt - Date.now()) / 1000));
+        const uses = l.maxUses ? `${l.uses}/${l.maxUses} uses` : `${l.uses} uses`;
+        const extra = [l.urlPrefix ? `url=${l.urlPrefix}` : '', l.maxCents !== null ? `cap=$${(l.maxCents / 100).toFixed(2)}` : ''].filter(Boolean).join(' ');
+        console.log(`${l.id}  ${l.appName} -> ${l.accountLabel} (${l.interface})  [${l.ops.join(',')}]  ${uses}  ${left}s left  by ${l.deviceName}${extra ? `  ${extra}` : ''}`);
+      }
+      return;
+    }
+    case 'revoke-lease': {
+      const [id] = rest;
+      if (!id) die('revoke-lease <leaseId>');
+      if (!up) die(`the manager is not running at ${url}`);
+      await call('DELETE', `/api/leases/${encodeURIComponent(id)}`);
+      console.log(`revoked lease ${id}`);
+      return;
+    }
     case 'set': {
       const [id, key, value] = rest;
       // A switch takes on|off; a text setting takes its words ('' takes it away).

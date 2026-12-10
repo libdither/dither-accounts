@@ -14,7 +14,8 @@
  *   bun scripts/browse.ts shot [file.png]                       a PNG of the display (default ./shot.png)
  *   bun scripts/browse.ts tabs | close
  *   bun scripts/browse.ts press <ref>                           a click that may buy, pay, send or delete (manage)
- *   bun scripts/browse.ts status                                this tool's grant and requests
+ *   bun scripts/browse.ts lease --account <id> [--ttl 15m] [--max-uses N] [--url-prefix U] [--press] [--reason "..."]
+ *   bun scripts/browse.ts status                                this tool's grant, requests and active leases
  *
  *   --account <id|label|kind>   which account, when the grant reaches more than one
  *   --tab <id>                  which of its tabs (default: the newest)
@@ -30,11 +31,11 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { AccountsClient, type AccountView, CallFailed, register, self } from '@dither-accounts/client';
+import { AccountsClient, type AccountView, CallFailed, register, requestLease, self } from '@dither-accounts/client';
 import { type BrowserAfter, type BrowserPage, browser } from '@dither-accounts/interfaces';
 
 const argv = process.argv.slice(2);
-const VALUE_FLAGS = ['account', 'url', 'tab', 'text'];
+const VALUE_FLAGS = ['account', 'url', 'tab', 'text', 'ttl', 'max-uses', 'url-prefix', 'reason', 'wait', 'ops'];
 const opt = (n: string) => {
   const i = argv.indexOf(`--${n}`);
   return i >= 0 ? argv[i + 1] : undefined;
@@ -135,6 +136,37 @@ async function main() {
   const c = await creds();
   if (cmd === 'status') {
     console.log(JSON.stringify(await self(url, c.app, c.token), null, 2));
+    return;
+  }
+  if (cmd === 'lease') {
+    const account = opt('account');
+    if (!account) return die('lease requires --account <accountId>');
+    const ttlRaw = opt('ttl') ?? '15m';
+    const tm = /^(\d+)(s|m|h)?$/i.exec(ttlRaw.trim());
+    if (!tm) return die(`invalid --ttl "${ttlRaw}" (use e.g. 60s, 15m, 1h)`);
+    const unit = (tm[2] ?? 's').toLowerCase();
+    const ttlSec = Number(tm[1]) * (unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
+    const defaultOps = ['browser.tabs', 'browser.read', 'browser.shot', 'browser.open', 'browser.go', 'browser.click', 'browser.type', 'browser.select', 'browser.key', 'browser.scroll', 'browser.close'];
+    if (flag('press')) defaultOps.push('browser.press');
+    const ops = opt('ops') ? opt('ops')!.split(',').map((s) => s.trim()).filter(Boolean) : defaultOps;
+    const maxUses = opt('max-uses') !== undefined ? Number.parseInt(opt('max-uses')!, 10) : undefined;
+    const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
+    const urlPrefix = opt('url-prefix');
+    const reason = opt('reason');
+    console.error(`requesting temporary phone-approved browser lease on ${account} for ${ttlSec}s…`);
+    const res = await requestLease(url, c.app, c.token, {
+      account,
+      interface: 'browser',
+      ops,
+      ttlSec,
+      ...(maxUses !== undefined ? { maxUses } : {}),
+      ...(urlPrefix !== undefined ? { urlPrefix } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+      ...(waitSec !== undefined ? { waitSec } : {}),
+    });
+    if (json) console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) return die(`lease not granted (${res.outcome ?? res.status}): ${res.error}`, 2);
+    if (!json) console.log(`lease ${res.lease.id} active until ${new Date(res.lease.expiresAt).toISOString()} (approved on ${res.lease.deviceName})`);
     return;
   }
   const { client, accounts } = await connect(c);

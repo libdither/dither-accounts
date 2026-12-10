@@ -126,6 +126,26 @@ export interface RequestInfo {
   consent: string[];
   createdAt: number;
 }
+export interface LeaseInfo {
+  id: string;
+  approvalId: string;
+  appId: string;
+  appName: string;
+  accountId: string;
+  accountLabel: string;
+  accountKind: string;
+  interface: string;
+  ops: string[];
+  maxUses: number | null;
+  uses: number;
+  urlPrefix: string | null;
+  maxCents: number | null;
+  deviceId: string;
+  deviceName: string;
+  reason: string | null;
+  createdAt: number;
+  expiresAt: number;
+}
 export interface AppInfo {
   id: string;
   name: string;
@@ -134,6 +154,7 @@ export interface AppInfo {
   lastSeen: number | null;
   grants: GrantInfo[];
   requests: RequestInfo[];
+  leases?: LeaseInfo[];
 }
 export interface AuditRow {
   day: string;
@@ -151,6 +172,8 @@ export interface ManagerState {
   interfaces: InterfaceInfo[];
   accounts: AccountInfo[];
   apps: AppInfo[];
+  /** Active ephemeral phone-signed capability leases (leases.ts). */
+  leases: LeaseInfo[];
   /** Provider sections (Google sign-in), each with its own status; see providers/. */
   providers: Record<string, unknown>;
   /** The display backends (docs/browser.md "Display backends") and the manager's default. */

@@ -4,7 +4,7 @@
  * matrix of apps by accounts says who reaches what, at what level, and how its calls there went this week.
  */
 import { useEffect, useState } from 'preact/hooks';
-import type { AccountInfo, AppInfo, GrantInfo, InterfaceInfo, MatrixCell, RequestInfo } from '../../../src/api-types.ts';
+import type { AccountInfo, AppInfo, GrantInfo, InterfaceInfo, LeaseInfo, MatrixCell, RequestInfo } from '../../../src/api-types.ts';
 import { act, ago, confirm, href, kindName, loadMatrix, matrix, named, state } from '../state.ts';
 import { AccountPicker, AccountsSummary, Avatar, Card, Dot, Empty, type Level, LEVEL_WORD, LEVELS, LevelPill } from './bits.tsx';
 
@@ -440,9 +440,57 @@ function GrantMatrix() {
   );
 }
 
+function LeaseRow({ l }: { l: LeaseInfo }) {
+  const [busy, setBusy] = useState(false);
+  const leftSec = Math.max(0, Math.round((l.expiresAt - Date.now()) / 1000));
+  const left = leftSec < 60 ? `${leftSec}s left` : leftSec < 3600 ? `${Math.ceil(leftSec / 60)}m left` : `${(leftSec / 3600).toFixed(1)}h left`;
+  const revoke = async () => {
+    setBusy(true);
+    await act(`/api/leases/${l.id}`, { method: 'DELETE' }, `Revoked temporary lease for ${l.appName}`);
+    setBusy(false);
+  };
+  return (
+    <Card class="request" data-lease={l.id}>
+      <header class="card-head">
+        <div>
+          <h3>
+            {l.appName} <span class="muted">temporary access to</span> {l.accountLabel} ({l.interface})
+          </h3>
+          <p class="muted small">
+            Approved on {l.deviceName} · {left}
+            {l.maxUses !== null ? ` · ${l.uses}/${l.maxUses} calls used` : ` · ${l.uses} calls used`}
+          </p>
+        </div>
+        <button class="btn ghost" disabled={busy} onClick={revoke} data-revoke-lease>
+          Revoke
+        </button>
+      </header>
+      <p class="small">
+        <span class="label">Ops</span> <code>{l.ops.join(', ')}</code>
+      </p>
+      {l.urlPrefix && (
+        <p class="small">
+          <span class="label">URL prefix</span> <code>{l.urlPrefix}</code>
+        </p>
+      )}
+      {l.maxCents !== null && (
+        <p class="small">
+          <span class="label">Spend cap</span> ${(l.maxCents / 100).toFixed(2)}
+        </p>
+      )}
+      {l.reason && (
+        <p class="small">
+          <span class="label">Why</span> {l.reason}
+        </p>
+      )}
+    </Card>
+  );
+}
+
 export function Apps() {
   const s = state.value!;
   const waiting = s.apps.flatMap((a) => a.requests.filter((r) => r.state === 'pending').map((r) => ({ app: a, req: r })));
+  const leases = s.leases ?? [];
   return (
     <div class="page">
       <p class="lede">
@@ -454,6 +502,14 @@ export function Apps() {
           <h2 class="section-title">Waiting for you</h2>
           {waiting.map(({ app, req }) => (
             <RequestCard app={app} req={req} key={req.id} />
+          ))}
+        </>
+      )}
+      {leases.length > 0 && (
+        <>
+          <h2 class="section-title">Temporary phone-approved leases</h2>
+          {leases.map((l) => (
+            <LeaseRow l={l} key={l.id} />
           ))}
         </>
       )}

@@ -57,8 +57,13 @@ const fail = (code: 'invalid' | 'limited', message: string, status?: number): ne
 };
 const REFUSALS = new Set(['expired', 'refused', 'error']);
 
+export type InternalApprovalOutcome =
+  | { kind: 'answer'; answer: ApprovalAnswer }
+  | { kind: 'ended'; outcome: 'expired' | 'cancelled' };
+
 export class Approvals {
   private held = new Map<string, Held>();
+  private waiters = new Map<string, Set<(o: InternalApprovalOutcome) => void>>();
   private on = false;
 
   constructor(
@@ -103,7 +108,53 @@ export class Approvals {
     this.on = false;
     this.approvers.hooks = null;
     for (const h of this.held.values()) clearTimeout(h.timer);
+    for (const [id, set] of this.waiters) {
+      for (const cb of set) cb({ kind: 'ended', outcome: 'cancelled' });
+      this.waiters.delete(id);
+    }
     this.held.clear();
+  }
+
+  /**
+   * Internal manager helper: dispatches an approval ask to all paired approver devices and resolves when a device
+   * answers (approved or denied), the ask expires, or `signal` aborts.
+   */
+  askAndWait(askText: string, display: Display, opts?: { signal?: AbortSignal }): Promise<InternalApprovalOutcome> {
+    const checked = checkRequest({ ask: askText, display });
+    if (typeof checked === 'string') return Promise.reject(new CallFailure({ code: 'invalid', message: checked }));
+    const id = checked.ask.id;
+    const done = new Promise<InternalApprovalOutcome>((resolve) => {
+      const cb = (o: InternalApprovalOutcome) => {
+        if (o.kind === 'answer' && !o.answer.ok) return; // Refusal/error from one device leaves other devices open
+        cleanup();
+        resolve(o);
+      };
+      const onAbort = () => {
+        cleanup();
+        this.cancel(id, 'cancelled');
+        resolve({ kind: 'ended', outcome: 'cancelled' });
+      };
+      const cleanup = () => {
+        const set = this.waiters.get(id);
+        set?.delete(cb);
+        if (set && !set.size) this.waiters.delete(id);
+        opts?.signal?.removeEventListener('abort', onAbort);
+      };
+      (this.waiters.get(id) ?? this.waiters.set(id, new Set()).get(id)!).add(cb);
+      if (opts?.signal?.aborted) return onAbort();
+      opts?.signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    const res = this.ask({ ask: askText, display });
+    if (res.answered) {
+      const row = this.store.one<{ answer: string }>('SELECT answer FROM approval_answer WHERE id = ?', id);
+      if (row) {
+        const set = this.waiters.get(id);
+        this.waiters.delete(id);
+        const out: InternalApprovalOutcome = { kind: 'answer', answer: JSON.parse(row.answer) as ApprovalAnswer };
+        if (set) for (const cb of set) cb(out);
+      }
+    }
+    return done;
   }
 
   private get keepMs() {
@@ -220,6 +271,13 @@ export class Approvals {
     this.store.run('UPDATE approval SET outcome = ?, message = ?, device = ?, decided_at = ? WHERE id = ?', outcome, by?.action ?? null, by?.device ?? '', Date.now(), h.id);
     this.router.count('approver', APPROVER_ID, 'approve', outcome);
     this.approvers.changed();
+    if (!by && (outcome === 'expired' || outcome === 'cancelled')) {
+      const set = this.waiters.get(h.id);
+      if (set) {
+        this.waiters.delete(h.id);
+        for (const cb of set) cb({ kind: 'ended', outcome });
+      }
+    }
   }
 
   // ---------------------------------------------------------------- the links
@@ -279,6 +337,10 @@ export class Approvals {
 
   private emit(a: ApprovalAnswer) {
     if (this.on) this.router.event(APPROVER_ID, { t: 'approvals.answer', ...a });
+    const set = this.waiters.get(a.id);
+    if (set) {
+      for (const cb of [...set]) cb({ kind: 'answer', answer: a });
+    }
   }
 
   private sweepAnswers() {

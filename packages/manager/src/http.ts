@@ -177,6 +177,8 @@ export class Http {
   codeRestarts: (() => import('./supervisor.ts').CodeRestarts) | null = null;
   /** Signing in with another account here (signin.ts): an added account's "Sign in with", and starting one. */
   signIns: import('./signin.ts').SignInRelays | null = null;
+  /** Ephemeral phone-signed capability leases (leases.ts): set by createManager. */
+  leases: import('./leases.ts').Leases | null = null;
 
   constructor(
     private store: Store,
@@ -299,7 +301,7 @@ export class Http {
     let m: RegExpMatchArray | null;
 
     // From this machine only.
-    if (path === '/extractor' || path === '/consumer' || path.startsWith('/consumer/') || path === '/api/apps/register' || path === '/api/accounts/import' || path === '/api/accounts/forget' || path === '/api/notices/local' || /^\/api\/apps\/[\w-]+\/(requests|self)$/.test(path)) {
+    if (path === '/extractor' || path === '/consumer' || path.startsWith('/consumer/') || path === '/api/apps/register' || path === '/api/accounts/import' || path === '/api/accounts/forget' || path === '/api/notices/local' || /^\/api\/apps\/[\w-]+\/(requests|self|leases(?:\/[\w-]+)?)$/.test(path)) {
       if (!isLoopback(ip)) return new Response('this machine only', { status: 403 });
       if (req.headers.get('origin')) return new Response('not from a browser', { status: 403 });
       // Adding or dropping accounts skips the page's approval, so it takes the CLI's token: not any process here.
@@ -399,6 +401,29 @@ export class Http {
         if (req.method !== 'POST') return bad('POST requests', 405);
         const made = this.addRequests(app.id, (await body<{ requests?: AccessRequest[] }>(req)).requests);
         return typeof made === 'string' ? bad(made) : json({ requests: made });
+      }
+      if ((m = path.match(/^\/api\/apps\/([\w-]+)\/leases(?:\/([\w-]+))?$/))) {
+        const app = token ? s.appByToken(token) : null;
+        if (!app || app.id !== m[1]) return new Response('bad app token', { status: 401 });
+        if (!this.leases) return bad('leases are not enabled', 503);
+        const sub = m[2];
+        if (!sub && req.method === 'GET') return json({ leases: this.leases.list(app.id) });
+        if (!sub && req.method === 'POST') {
+          const b = await body<{ statement?: string; payload?: string; signature?: string; reason?: string }>(req);
+          const res = await this.leases.activate(app.id, b, b.reason);
+          return res.ok ? json({ ok: true, lease: res.lease }) : json({ ok: false, error: res.error }, res.status);
+        }
+        if (sub === 'request' && req.method === 'POST') {
+          server.timeout(req, 0);
+          const b = await body<import('./leases.ts').LeaseRequestInput>(req);
+          const res = await this.leases.request(app.id, b, req.signal);
+          return res.ok ? json({ ok: true, lease: res.lease }) : json({ ok: false, outcome: res.outcome, error: res.message }, res.status);
+        }
+        if (sub && sub !== 'request' && req.method === 'DELETE') {
+          const revoked = this.leases.revoke(sub, app.id);
+          return revoked ? json({ ok: true, revoked: true }) : bad('no such active lease', 404);
+        }
+        return bad('method not allowed', 405);
       }
     }
 
@@ -596,6 +621,13 @@ export class Http {
       s.run(`UPDATE request SET state = 'approved', decided_at = ? WHERE id = ?`, Date.now(), r.id);
       this.router.watch(r.app_id);
       this.router.accountsChanged();
+      return json(this.state());
+    }
+    if (path === '/api/leases' && req.method === 'GET') {
+      return json({ leases: this.leases?.list() ?? [] });
+    }
+    if ((m = path.match(/^\/api\/leases\/([\w-]+)$/)) && req.method === 'DELETE') {
+      if (!this.leases?.revoke(m[1])) return bad('no such active lease', 404);
       return json(this.state());
     }
     // A grant made directly (cli.ts grant), without a request.
@@ -818,6 +850,7 @@ export class Http {
         const kinds = r.kinds ? JSON.parse(r.kinds) : null;
         return { id: r.id, interface: r.interface, level: r.level, accounts: JSON.parse(r.accounts), kinds, reason: r.reason, state: r.state, consent: this.consentFor(r.interface, r.level, kinds), createdAt: r.created_at };
       }),
+      leases: this.leases?.list(a.id) ?? [],
     };
   }
 
@@ -1048,6 +1081,7 @@ export class Http {
       accounts,
       display: this.displayState(),
       apps: s.all('SELECT * FROM app ORDER BY created_at').map((a) => this.appInfo(a)),
+      leases: this.leases?.list() ?? [],
       providers: Object.fromEntries(this.providers.map((p) => [p.name, p.status()])),
       bins: this.opts.bins?.state ?? null,
       forkBins: this.opts.forkBins?.state ?? null,

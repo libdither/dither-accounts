@@ -372,7 +372,30 @@ print `verify-match` within 30 s (`DESK_SIGNER_VERIFY`, a JSON array with `{user
 finger that doesn't match answers `{ok:false, reason:"error"}` and keeps the request. `desk-signer status` prints the
 device and both fingerprints.
 
+### Temporary capability leases (`dither-lease-v1`)
+
+Instead of editing permanent grants for one-off agent tasks, an app registered on this machine can request a short-lived,
+op-scoped **capability lease** (`POST /api/apps/<appId>/leases/request` with its Bearer token, or `scripts/lease.ts` /
+`scripts/browse.ts lease`). The manager builds a canonical `dither-lease-v1` payload bound to that exact `appId`, one
+account (never a built-in manager account), one interface, a sorted list of specific op names, a TTL (`10s`–`24h`), and
+optional constraints (`max-uses`, `url-prefix` for `browser.open`/`browser.go`, `max-cents` for
+`privacy.cards.create`/`update`), pushes it to paired approver devices, and waits for a signed answer.
+
+- **Never self-authorized:** a lease only activates after verifying a P-256 signature from a paired device in
+  `approvers.json` over the canonical `dither-approval-v1` statement (`kind: lease`, `action: approve`), and recording
+  its `apv_*` id in `lease_used` so no signed lease can ever be replayed or transferred to another app.
+- **Strictly enforced:** the router checks expiry, remaining `max-uses`, exact op membership, same-origin `url-prefix`,
+  and `max-cents` (refusing uncapped card creation when a cap is set) on every call.
+- **Revocable immediately:** active leases show on the manager's **Apps** page with a **Revoke** button
+  (`DELETE /api/leases/<id>`, or `bun packages/manager/src/cli.ts leases` / `revoke-lease <id>`), and apps may drop
+  their own leases early (`DELETE /api/apps/<appId>/leases/<leaseId>`).
+
 ### Tests
+
+`test/leases.test.ts` and `packages/approval/test/lease.test.ts` (CI): canonical `dither-lease-v1` parsing and P-256
+verification, end-to-end phone-approved leases on an app with zero permanent grants, exact op filtering, `url-prefix`
+(including lookalike origins), `max-uses` exhaustion, `max-cents` caps, phone denial, owner/self revocation, replay
+rejection, cross-app theft rejection, forged signatures, and built-in account refusal.
 
 `test/approvals.test.ts` (CI): the built-in account in an app's list; the keys frame (kept, shown on the page and in
 approvals.devices; one signed by another key, with a bad kind or a bad key ignored); ask → the fake phone signs →

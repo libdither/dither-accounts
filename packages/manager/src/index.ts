@@ -7,6 +7,7 @@ import { errorBlocks, ErrorLog } from './errors.ts';
 import { Store } from './db.ts';
 import { type BackendCheck, Http } from './http.ts';
 import { type Kind, loadKinds } from './kinds.ts';
+import { Leases } from './leases.ts';
 import { KeptBins } from './prepare.ts';
 import { type NoticeTimes, Notices, NOTICES_KIND, noticesKind } from './notices.ts';
 import { providers as factories, type Provider } from './providers/index.ts';
@@ -113,6 +114,7 @@ export interface Manager {
   http: Http;
   approvers: Approvers;
   approvals: Approvals;
+  leases: Leases;
   notices: Notices;
   /** The error file, when `errors` is on (main.ts installs the process handlers on it). */
   errors: ErrorLog | null;
@@ -246,6 +248,8 @@ export async function createManager(o: ManagerOpts): Promise<Manager> {
   notices.start();
   const approvals = new Approvals(store, router, sup, approvers, { dataDir: o.dataDir, keepMs: o.approvalAnswersMs });
   approvals.start();
+  const leases = new Leases(store, kinds, approvers, approvals, { onChange: () => router.accountsChanged() });
+  router.leases = leases;
   const providers = factories.map((f) => f({ store, router, sup, kinds, dataDir: o.dataDir, publicUrl }));
   http = new Http(store, kinds, sup, router, providers, {
     dataDir: o.dataDir,
@@ -265,6 +269,7 @@ export async function createManager(o: ManagerOpts): Promise<Manager> {
   handoverNow = handover;
   http.notices = notices;
   http.signIns = signIns;
+  http.leases = leases;
   http.codeRestarts = () => sup.codeRestarts();
   http.start();
   if (o.startAccounts !== false) {
@@ -281,6 +286,7 @@ export async function createManager(o: ManagerOpts): Promise<Manager> {
     http,
     approvers,
     approvals,
+    leases,
     notices,
     errors,
     kinds,
@@ -295,6 +301,7 @@ export async function createManager(o: ManagerOpts): Promise<Manager> {
       forkBins?.stop();
       for (const p of providers) p.stop?.();
       notices!.stop();
+      leases.stop();
       approvals.stop();
       const { holding } = await sup.stopAll({ leave: so.leaveExtractors === true });
       // What apps have not had yet: sent now, and what waits for absent ones goes to the next manager.

@@ -120,6 +120,8 @@ export class Router {
   readonly handlers: Handler[];
   /** Accounts the manager answers itself (the built-in `notices`, notices.ts): their ops go here, not to a process. */
   readonly inProcess = new Map<string, (op: string, input: Record<string, unknown>) => Promise<unknown>>();
+  /** Ephemeral phone-signed capability leases (leases.ts), attached by createManager. */
+  leases: import('./leases.ts').Leases | null = null;
 
   constructor(
     private store: Store,
@@ -172,9 +174,12 @@ export class Router {
       let dry = false;
       for (const i of kind?.ifaces ?? []) {
         const g = this.grantFor(appId, a, i.name, grants);
-        if (g) {
+        const leased = this.leases?.effectiveLevel(appId, a.id, i.name, (op) => i.ops[op]?.level) ?? null;
+        if (g && (!leased || levelRank(g.level) >= levelRank(leased))) {
           per[i.name] = g.level;
           dry ||= g.dryRun;
+        } else if (leased) {
+          per[i.name] = leased;
         }
       }
       const manages = !this.inProcess.has(a.id) && this.manages(appId, a.kind, grants);
@@ -266,12 +271,18 @@ export class Router {
     const iface = kind?.opIface.get(op);
     if (!kind || !iface) return fail('unknown-op', `${account.kind} has no operation "${op}"`);
     const level = iface.ops[op].level;
-    const grant = this.grantFor(appId, account, iface.name);
+    const cleanInput = input && typeof input === 'object' ? input : {};
+    let grant = this.grantFor(appId, account, iface.name);
     if (!grant || !covers(grant.level, level)) {
-      this.count(appId, accountId, op, 'denied');
-      return fail('denied', `${app.name} may not ${level} ${iface.name} on ${account.label}`);
+      const leaseHit = this.leases?.authorize(appId, account.id, iface.name, op, cleanInput) ?? null;
+      if (!leaseHit) {
+        this.count(appId, accountId, op, 'denied');
+        return fail('denied', `${app.name} may not ${level} ${iface.name} on ${account.label}`);
+      }
+      span.set({ lease: leaseHit.leaseId });
+      grant = { level, dryRun: false };
     }
-    return this.run({ app, account, kind, iface, op, level, input: input && typeof input === 'object' ? input : {}, grant, span });
+    return this.run({ app, account, kind, iface, op, level, input: cleanInput, grant, span });
   }
 
   /**

@@ -233,6 +233,7 @@ class MainActivity : Activity() {
         val d = x.a.display
         val kindLabel = when (d.kind) {
             "card" -> "Card"
+            "lease" -> "Lease"
             "merge" -> "Merge"
             else -> d.kind.replaceFirstChar { it.uppercase() }
         }
@@ -243,6 +244,7 @@ class MainActivity : Activity() {
 
         val handled = when (d.kind) {
             "card" -> renderCardAsk(x.a.id, d)
+            "lease" -> renderLeaseAsk(x.a.id, d)
             "merge" -> renderMergeAsk(x.a.id, d)
             else -> false
         }
@@ -359,6 +361,43 @@ class MainActivity : Activity() {
         f["account"]?.let { line("Account: $it", muted = true, mono = true, sp = 12f) }
         val reason = d.body.lines().firstOrNull { it.startsWith("Reason:") }?.removePrefix("Reason:")?.trim()
             ?: d.body.lines().firstOrNull { it.isNotBlank() && !it.startsWith("Action:") && !it.startsWith("Account:") && !it.startsWith("Card:") && !it.startsWith("Memo:") && !it.startsWith("Type:") && !it.startsWith("Limit:") && !it.startsWith("Funding:") }?.trim()
+        if (!reason.isNullOrEmpty()) line("Reason: $reason")
+        content.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addRawToggle(id, d)
+        return true
+    }
+
+    /** Structured view for a `lease` approval: temporary capability scope, ops, TTL, uses, constraints, and collapsible raw payload. */
+    private fun renderLeaseAsk(id: String, d: Statement.Display): Boolean {
+        val f = Statement.payloadFields(d.payload)
+        val iface = f["interface"] ?: return false
+        val ops = f["ops"]?.split(",")?.filter { it.isNotEmpty() } ?: return false
+        val ttl = f["ttl-sec"]?.toIntOrNull() ?: return false
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0x18808080)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        fun line(t: String, bold: Boolean = false, muted: Boolean = false, mono: Boolean = false, sp: Float = 15f) {
+            box.addView(TextView(this).apply {
+                text = t
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+                if (bold) setTypeface(typeface, Typeface.BOLD)
+                if (mono) typeface = Typeface.MONOSPACE
+                if (muted) alpha = 0.72f
+                setPadding(0, dp(2), 0, dp(2))
+            })
+        }
+        line("Temporary access lease", bold = true, sp = 16f)
+        line("Interface: $iface  ·  For ${Statement.formatLeaseTtl(ttl)}", bold = true, sp = 15f)
+        f["max-uses"]?.let { line("Max calls: $it", bold = true) }
+        f["url-prefix"]?.let { line("URL prefix: $it", mono = true, sp = 12f) }
+        f["max-cents"]?.toLongOrNull()?.let { line("Spend cap: $%.2f".format(java.util.Locale.US, it / 100.0), bold = true) }
+        line("Allowed ops (${ops.size}):", muted = true, sp = 13f)
+        line(ops.joinToString(", "), mono = true, sp = 12f)
+        f["app"]?.let { line("App: $it", muted = true, mono = true, sp = 12f) }
+        f["account"]?.let { line("Account: $it", muted = true, mono = true, sp = 12f) }
+        val reason = d.body.lines().firstOrNull { it.startsWith("Reason:") }?.removePrefix("Reason:")?.trim()
         if (!reason.isNullOrEmpty()) line("Reason: $reason")
         content.addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addRawToggle(id, d)

@@ -237,8 +237,8 @@ const BROWSER_PAGE = {
    * and Luhn-valid card PAN / CVV text before taking a screenshot. Never mutates page DOM or values.
    */
   redact: async function () {
-    const ROOT_ID = '__dither_redact_root';
-    for (const old of document.querySelectorAll(`[data-dither-redact],#${ROOT_ID}`)) old.remove();
+    const ROOT_ID = '__redact_mask_root';
+    for (const old of document.querySelectorAll(`[data-redact-mask],#${ROOT_ID}`)) old.remove();
     if (!document.documentElement) return { count: 0 };
 
     const SENSITIVE_AC = /\b(cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|current-password|new-password|one-time-code)\b/i;
@@ -369,12 +369,12 @@ const BROWSER_PAGE = {
 
     const root = document.createElement('div');
     root.id = ROOT_ID;
-    root.setAttribute('data-dither-redact', '1');
+    root.setAttribute('data-redact-mask', '1');
     root.style.cssText =
       'position:fixed !important;inset:0 !important;pointer-events:none !important;z-index:2147483647 !important;display:block !important;visibility:visible !important;opacity:1 !important;margin:0 !important;padding:0 !important;border:0 !important;background:transparent !important;transform:none !important;clip:auto !important;clip-path:none !important;';
     for (const b of boxes) {
       const mask = document.createElement('div');
-      mask.setAttribute('data-dither-redact-box', '1');
+      mask.setAttribute('data-redact-box', '1');
       mask.style.cssText =
         `position:fixed !important;left:${b.left}px !important;top:${b.top}px !important;width:${b.width}px !important;height:${b.height}px !important;` +
         'background:repeating-linear-gradient(135deg,#111827 0 6px,#1f2937 6px 12px) !important;border:1.5px solid #f59e0b !important;border-radius:4px !important;' +
@@ -393,7 +393,7 @@ const BROWSER_PAGE = {
 
   /** Remove any temporary screenshot redaction overlays. */
   unredact: async function () {
-    const nodes = document.querySelectorAll('[data-dither-redact],#__dither_redact_root');
+    const nodes = document.querySelectorAll('[data-redact-mask],#__redact_mask_root');
     for (const n of nodes) n.remove();
     if (nodes.length) {
       await Promise.race([

@@ -304,7 +304,7 @@ function startFakeCloudflare(): FakeCloudflare {
                   body: JSON.stringify({
                     cc: document.getElementById('cc').value,
                     cvv: document.getElementById('cvv').value,
-                    overlays: document.querySelectorAll('[data-dither-redact]').length,
+                    overlays: document.querySelectorAll('[data-redact-mask]').length,
                   }),
                 });
               });

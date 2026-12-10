@@ -22,10 +22,13 @@ The `privacy.cards` interface exposes card and funding operations:
 
 **Two backends**:
 - **Browser session (default, works on free Personal)**: when `secret.json` has no `apiKey`, `hook.js` captures the
-  web app's session headers in page memory (never sent to the manager) and runs `/api/v1/card` and `/api/v1/fundingsource`
-  inside the sandboxed page.
+  web app's session headers in page memory (never sent to the manager) and runs `/api/v2/cards` (falling back to
+  `/api/v1/card`) and `/api/v2/funding` inside the sandboxed page. Privacy's web app API reports and accepts
+  `spendLimit` in whole dollars, so browser mode converts between cents (the interface unit) and whole dollars at the
+  boundary and rejects fractional-dollar limits with HTTP 400 before consuming a signed approval.
 - **Official Developer API (optional, Plus/Pro)**: add an `apiKey` in the account's add form or settings (`secret.json`)
-  to call `https://api.privacy.com/v1/cards` and `/v1/fundingsource` directly without needing an active browser session.
+  to call `https://api.privacy.com/v1/cards` and `/v1/fundingsource` directly in integer cents without needing an active
+  browser session.
 
 **Phone-signed approval gate**: every mutating or reveal operation (`create`, `update`, `state`, `close`, `reveal`)
 requires a signed `dither-card-v1` approval (`approval: { statement, payload, signature }`). The extractor fetches paired

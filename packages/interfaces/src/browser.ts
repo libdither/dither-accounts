@@ -41,6 +41,8 @@ export interface BrowserElement {
   inView: boolean;
   /** Pressing it buys, pays, sends or deletes, by its words: only browser.press (manage) presses it. */
   guarded?: boolean;
+  /** Password, card, CVV, expiry, routing or SSN field: its value is never returned (only `(filled)` or empty). */
+  sensitive?: boolean;
 }
 
 export interface BrowserPage {
@@ -85,7 +87,13 @@ export const browser = iface({
       s.typed<BrowserPage>(),
       60_000,
     ),
-    'browser.shot': op('read', "A PNG of the account's display with the tab brought to the front (what the live view shows)", s.object(tab), s.typed<{ tabId: number; mime: 'image/png'; base64: string }>(), 60_000),
+    'browser.shot': op(
+      'read',
+      "A PNG of the account's display with the tab brought to the front; sensitive card/password fields, payment iframes and card PAN text are automatically masked with opaque overlays",
+      s.object(tab),
+      s.typed<{ tabId: number; mime: 'image/png'; base64: string; redactedCount: number }>(),
+      60_000,
+    ),
     'browser.open': op('write', "Open a URL of the account's site in a new tab, in front, and wait for it to load", s.object({ url: s.string }), s.typed<BrowserAfter>(), 75_000),
     'browser.go': op('write', 'Load a URL in a tab', s.object({ ...tab, url: s.string }), s.typed<BrowserAfter>(), 75_000),
     'browser.click': op('write', 'Click an element (a real mouse click), then wait for a page it loads', s.object({ ...tab, ref: s.string }), s.typed<BrowserAfter>(), 75_000),

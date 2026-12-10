@@ -14,6 +14,43 @@ const BROWSER_PAGE = {
   /** The visible text and the interactive elements, each with a ref. */
   read: function (maxText, maxElements, guardSrc) {
     const GUARD = new RegExp(guardSrc, 'i');
+    const SENSITIVE_AC = /\b(cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|current-password|new-password|one-time-code)\b/i;
+    const SENSITIVE_HINT = /\b(card\s*number|cardnumber|cc[-_ ]?num|pan|cvv|cvc|csc|security\s*code|card\s*code|expir\w*|exp\s*date|mm\s*\/\s*yy|routing\s*number|account\s*number|ssn|social\s*security)\b/i;
+    const CARD_PREFIX = /^(?:4\d{12}(?:\d{3}|\d{6})?|5[1-5]\d{14}|2(?:22[1-9]|2[3-9]\d|[3-6]\d{2}|7[01]\d|720)\d{12}|3[47]\d{13}|6(?:011|5\d{2}|4[4-9]\d)\d{12}|3(?:0[0-5]|[68]\d)\d{11}|35\d{14}|62\d{14,17})$/;
+    const PAN_RE = /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g;
+    const luhn = (d) => {
+      if (!CARD_PREFIX.test(d)) return false;
+      let sum = 0;
+      let alt = false;
+      for (let i = d.length - 1; i >= 0; i--) {
+        let n = d.charCodeAt(i) - 48;
+        if (alt) {
+          n *= 2;
+          if (n > 9) n -= 9;
+        }
+        sum += n;
+        alt = !alt;
+      }
+      return sum % 10 === 0;
+    };
+    const hasPan = (s) => {
+      if (!s || s.length < 13) return false;
+      PAN_RE.lastIndex = 0;
+      let m;
+      while ((m = PAN_RE.exec(s)) !== null) {
+        const d = m[0].replace(/\D/g, '');
+        if (luhn(d)) return true;
+      }
+      return false;
+    };
+    const CVV_TEXT_RE = /\b(cvv|cvc|csc|security\s*code)(\s*[:#]?\s*)(\d{3,4})\b/gi;
+    const scrubText = (s) =>
+      String(s || '')
+        .replace(PAN_RE, (m) => {
+          const d = m.replace(/\D/g, '');
+          return luhn(d) ? `••••${d.slice(-4)}` : m;
+        })
+        .replace(CVV_TEXT_RE, (_m, label, sep, digits) => `${label}${sep}${'•'.repeat(digits.length)}`);
     const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
     const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
     const shown = (el) => {
@@ -55,6 +92,18 @@ const BROWSER_PAGE = {
           '',
       );
     };
+    const isSensitiveInput = (el, name) => {
+      if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA') return false;
+      const ty = (el.type || '').toLowerCase();
+      if (ty === 'password') return true;
+      if (['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file'].includes(ty)) return false;
+      const ac = el.getAttribute('autocomplete') || '';
+      if (SENSITIVE_AC.test(ac)) return true;
+      const hints = [name, el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.getAttribute('data-testid')].filter(Boolean).join(' ');
+      if (SENSITIVE_HINT.test(hints)) return true;
+      if (typeof el.value === 'string' && hasPan(el.value)) return true;
+      return false;
+    };
     const SEL = [
       'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary',
       '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=tab]', '[role=menuitem]', '[role=option]',
@@ -79,14 +128,17 @@ const BROWSER_PAGE = {
       const e = { ref, role, name, inView: r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth };
       if (role === 'checkbox' || role === 'radio') e.value = String(el.checked ?? el.getAttribute('aria-checked') === 'true');
       else if (el.tagName === 'SELECT') e.value = squash(el.selectedOptions[0]?.text);
-      else if (el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password') e.value = el.value ? '(filled)' : '';
-      else if (role === 'textbox' && typeof el.value === 'string') e.value = cut(el.value, 200);
+      else if (isSensitiveInput(el, name)) {
+        e.value = el.value ? '(filled)' : '';
+        e.sensitive = true;
+      } else if (role === 'textbox' && typeof el.value === 'string') e.value = cut(scrubText(el.value), 200);
       if (el.tagName === 'A' && el.href) e.href = el.href;
       if (el.disabled || el.getAttribute('aria-disabled') === 'true') e.disabled = true;
       if ((role === 'button' || role === 'link' || role === 'menuitem') && GUARD.test(name)) e.guarded = true;
       elements.push(e);
     }
-    const text = document.body ? document.body.innerText.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim() : '';
+    const rawText = document.body ? document.body.innerText.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim() : '';
+    const text = scrubText(rawText);
     return {
       url: location.href,
       title: document.title,
@@ -148,15 +200,208 @@ const BROWSER_PAGE = {
     return { chosen: o.text.trim() };
   },
 
-  /** What the page asks only a person to do, when it looks like a captcha, a checkpoint or a code. */
+  /** What the page asks only a person to do, when it looks like a visible captcha, a checkpoint or a code. */
   challenge: function () {
-    const q = 'iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="arkoselabs"],iframe[src*="funcaptcha"],iframe[src*="challenges.cloudflare.com"],#captchacharacters,form[action*="validateCaptcha"]';
-    if (document.querySelector(q)) return 'a captcha';
+    const visible = (el, minSize) => {
+      const r = el.getBoundingClientRect();
+      if (r.width < minSize || r.height < minSize) return false;
+      // Ignore widgets pushed far off-screen horizontally (e.g. left: -9999px invisible Turnstile/reCAPTCHA).
+      if (r.right < -500 || r.left > innerWidth + 500) return false;
+      for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) <= 0.05) return false;
+      }
+      return true;
+    };
+    const frames = document.querySelectorAll(
+      'iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="arkoselabs"],iframe[src*="funcaptcha"],iframe[src*="challenges.cloudflare.com"]',
+    );
+    for (const el of frames) {
+      if (el.closest && el.closest('.grecaptcha-badge')) continue;
+      const src = el.getAttribute('src') || '';
+      if (/[?&]size=invisible\b/i.test(src)) continue;
+      if (visible(el, 20)) return 'a captcha';
+    }
+    for (const el of document.querySelectorAll('#captchacharacters,form[action*="validateCaptcha"]')) {
+      if (visible(el, 1)) return 'a captcha';
+    }
     const p = location.pathname;
     if (/validatecaptcha|\/ap\/cvf|\/checkpoint|\/challenge/i.test(p)) return 'a checkpoint';
     const t = document.body ? document.body.innerText.slice(0, 4000) : '';
     const m = t.match(/\bI am human\b|verify (that )?you('re| are) (a )?human|enter the characters you see|unusual (browser )?activity|enter (the )?(verification|security|one-time) code|we('ve| have) sent (you )?(a|an) (code|OTP)/i);
     return m ? m[0] : null;
+  },
+
+  /**
+   * Place opaque fixed-position redaction overlays over visible sensitive fields, payment iframes,
+   * and Luhn-valid card PAN / CVV text before taking a screenshot. Never mutates page DOM or values.
+   */
+  redact: async function () {
+    const ROOT_ID = '__redact_mask_root';
+    for (const old of document.querySelectorAll(`[data-redact-mask],#${ROOT_ID}`)) old.remove();
+    if (!document.documentElement) return { count: 0 };
+
+    const SENSITIVE_AC = /\b(cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|current-password|new-password|one-time-code)\b/i;
+    const SENSITIVE_HINT = /\b(card\s*number|cardnumber|cc[-_ ]?num|pan|cvv|cvc|csc|security\s*code|card\s*code|expir\w*|exp\s*date|mm\s*\/\s*yy|routing\s*number|account\s*number|ssn|social\s*security)\b/i;
+    const PAYMENT_IFRAME =
+      /(stripe\.com|stripe\.network|braintreegateway\.com|braintree-api\.com|adyen\.com|paypal\.com|checkout\.com|cybersource\.com|spreedly\.com|recurly\.com|authorize\.net|squareup\.com|squarecdn\.com|pay\.google\.com|cardinalcommerce\.com|3dsecure|zuora\.com|chargify\.com|paddle\.com|worldpay\.com|klarna\.com|affirm\.com|vgs\.io|verygoodvault\.com|evervault\.com|skyflow\.com|tokenex\.com|bluesnap\.com|fastspring\.com|chargebee\.com|__privateStripeFrame|card[-_ ]?(num|exp|cvc|cvv|input|field|element|frame)|credit[-_ ]?card|debit[-_ ]?card|payment[-_ ]?(element|frame|form|input)|secure[-_ ]?(card|field|payment|pay))/i;
+    const CARD_PREFIX = /^(?:4\d{12}(?:\d{3}|\d{6})?|5[1-5]\d{14}|2(?:22[1-9]|2[3-9]\d|[3-6]\d{2}|7[01]\d|720)\d{12}|3[47]\d{13}|6(?:011|5\d{2}|4[4-9]\d)\d{12}|3(?:0[0-5]|[68]\d)\d{11}|35\d{14}|62\d{14,17})$/;
+    const PAN_RE = /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g;
+    const CVV_TEXT_RE = /\b(?:cvv|cvc|csc|security\s*code)\s*[:#]?\s*(\d{3,4})\b/gi;
+
+    const luhn = (d) => {
+      if (!CARD_PREFIX.test(d)) return false;
+      let sum = 0;
+      let alt = false;
+      for (let i = d.length - 1; i >= 0; i--) {
+        let n = d.charCodeAt(i) - 48;
+        if (alt) {
+          n *= 2;
+          if (n > 9) n -= 9;
+        }
+        sum += n;
+        alt = !alt;
+      }
+      return sum % 10 === 0;
+    };
+    const hasPan = (s) => {
+      if (!s || s.length < 13) return false;
+      PAN_RE.lastIndex = 0;
+      let m;
+      while ((m = PAN_RE.exec(s)) !== null) {
+        if (luhn(m[0].replace(/\D/g, ''))) return true;
+      }
+      return false;
+    };
+    const inViewport = (r, minSize) => {
+      if (r.width < minSize || r.height < minSize) return false;
+      return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+    };
+    const visibleEl = (el, minSize) => {
+      const r = el.getBoundingClientRect();
+      if (!inViewport(r, minSize)) return null;
+      for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+        const cs = getComputedStyle(cur);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) <= 0.05) return null;
+      }
+      return r;
+    };
+    const labelOf = (el) => {
+      const by = el.getAttribute('aria-labelledby');
+      const labelled = by ? by.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ') : '';
+      const label = el.labels && el.labels[0] ? el.labels[0].innerText : '';
+      return [el.getAttribute('aria-label'), labelled, label, el.placeholder, el.name, el.id, el.getAttribute('data-testid')].filter(Boolean).join(' ');
+    };
+    const isSensitiveInput = (el) => {
+      const ty = (el.type || '').toLowerCase();
+      if (ty === 'password') return true;
+      if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file'].includes(ty)) return false;
+      if (SENSITIVE_AC.test(el.getAttribute('autocomplete') || '')) return true;
+      if (SENSITIVE_HINT.test(labelOf(el))) return true;
+      if (typeof el.value === 'string' && hasPan(el.value)) return true;
+      return false;
+    };
+
+    const boxes = [];
+    const pushRect = (r, pad) => {
+      const left = Math.max(0, Math.floor(r.left - pad));
+      const top = Math.max(0, Math.floor(r.top - pad));
+      const right = Math.min(innerWidth, Math.ceil(r.right + pad));
+      const bottom = Math.min(innerHeight, Math.ceil(r.bottom + pad));
+      const width = right - left;
+      const height = bottom - top;
+      if (width >= 4 && height >= 4) boxes.push({ left, top, width, height });
+    };
+
+    // 1. Sensitive inputs / textareas
+    for (const el of document.querySelectorAll('input,textarea')) {
+      if (!isSensitiveInput(el)) continue;
+      const r = visibleEl(el, 4);
+      if (r) pushRect(r, 2);
+    }
+
+    // 2. Cross-origin / payment iframes
+    for (const el of document.querySelectorAll('iframe')) {
+      const meta = [el.getAttribute('src'), el.getAttribute('name'), el.getAttribute('title'), el.id, el.getAttribute('aria-label')].filter(Boolean).join(' ');
+      if (!PAYMENT_IFRAME.test(meta)) continue;
+      const r = visibleEl(el, 10);
+      if (r) pushRect(r, 2);
+    }
+
+    // 3. Visible text nodes containing Luhn-valid PANs or labeled CVVs
+    if (document.body) {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const parent = node.parentElement;
+        if (!parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
+        const val = node.nodeValue;
+        if (!val || val.length < 4) continue;
+        const ranges = [];
+        if (val.length >= 13) {
+          PAN_RE.lastIndex = 0;
+          let m;
+          while ((m = PAN_RE.exec(val)) !== null) {
+            if (luhn(m[0].replace(/\D/g, ''))) ranges.push([m.index, m.index + m[0].length]);
+          }
+        }
+        CVV_TEXT_RE.lastIndex = 0;
+        let cm;
+        while ((cm = CVV_TEXT_RE.exec(val)) !== null) {
+          const digits = cm[1];
+          const start = cm.index + cm[0].lastIndexOf(digits);
+          ranges.push([start, start + digits.length]);
+        }
+        if (!ranges.length) continue;
+        if (!visibleEl(parent, 1)) continue;
+        for (const [s, e] of ranges) {
+          const range = document.createRange();
+          range.setStart(node, s);
+          range.setEnd(node, e);
+          for (const rect of range.getClientRects()) {
+            if (inViewport(rect, 2)) pushRect(rect, 2);
+          }
+        }
+      }
+    }
+
+    if (!boxes.length) return { count: 0 };
+
+    const root = document.createElement('div');
+    root.id = ROOT_ID;
+    root.setAttribute('data-redact-mask', '1');
+    root.style.cssText =
+      'position:fixed !important;inset:0 !important;pointer-events:none !important;z-index:2147483647 !important;display:block !important;visibility:visible !important;opacity:1 !important;margin:0 !important;padding:0 !important;border:0 !important;background:transparent !important;transform:none !important;clip:auto !important;clip-path:none !important;';
+    for (const b of boxes) {
+      const mask = document.createElement('div');
+      mask.setAttribute('data-redact-box', '1');
+      mask.style.cssText =
+        `position:fixed !important;left:${b.left}px !important;top:${b.top}px !important;width:${b.width}px !important;height:${b.height}px !important;` +
+        'background:repeating-linear-gradient(135deg,#111827 0 6px,#1f2937 6px 12px) !important;border:1.5px solid #f59e0b !important;border-radius:4px !important;' +
+        'box-sizing:border-box !important;display:flex !important;align-items:center !important;justify-content:center !important;overflow:hidden !important;' +
+        'color:#f8fafc !important;font:700 10px/1 monospace !important;letter-spacing:0.08em !important;opacity:1 !important;visibility:visible !important;pointer-events:none !important;';
+      if (b.width >= 68 && b.height >= 16) mask.textContent = 'REDACTED';
+      root.appendChild(mask);
+    }
+    document.documentElement.appendChild(root);
+    await Promise.race([
+      new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+      new Promise((r) => setTimeout(r, 250)),
+    ]);
+    return { count: boxes.length };
+  },
+
+  /** Remove any temporary screenshot redaction overlays. */
+  unredact: async function () {
+    const nodes = document.querySelectorAll('[data-redact-mask],#__redact_mask_root');
+    for (const n of nodes) n.remove();
+    if (nodes.length) {
+      await Promise.race([
+        new Promise((r) => requestAnimationFrame(r)),
+        new Promise((r) => setTimeout(r, 150)),
+      ]);
+    }
+    return { removed: nodes.length };
   },
 };
 

@@ -219,8 +219,11 @@ async function main() {
         out = await call('browser.shot', t);
         const file = args[0] ?? 'shot.png';
         writeFileSync(file, Buffer.from(out.base64, 'base64'));
-        if (!json) console.log(file);
-        out = { tabId: out.tabId, file };
+        if (!json) {
+          console.log(file);
+          if (out.redactedCount) console.error(`(${out.redactedCount} sensitive region${out.redactedCount === 1 ? '' : 's'} redacted)`);
+        }
+        out = { tabId: out.tabId, file, redactedCount: out.redactedCount };
         break;
       }
       case 'tabs':

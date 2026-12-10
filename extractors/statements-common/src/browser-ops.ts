@@ -109,8 +109,18 @@ export class BrowserOps {
         const id = await this.tab(i.tabId);
         this.notBusy();
         await this.front(id);
-        await sleep(300);
-        return { tabId: id, mime: 'image/png', base64: (await this.screen()).toString('base64') };
+        await sleep(250);
+        const { count: redactedCount } = await this.call<{ count: number }>(id, 'redact');
+        let png: Buffer;
+        try {
+          // Give Xvfb/compositor one frame after DOM paint before grabbing the display PNG.
+          if (redactedCount > 0) await sleep(80);
+          png = await this.screen();
+        } finally {
+          if (redactedCount > 0) await this.call(id, 'unredact').catch(() => {});
+        }
+        if (redactedCount > 0) this.o.log('info', `browser.shot: redacted ${redactedCount} sensitive region(s)`);
+        return { tabId: id, mime: 'image/png', base64: png.toString('base64'), redactedCount };
       }
       case 'browser.open': {
         this.notBusy();

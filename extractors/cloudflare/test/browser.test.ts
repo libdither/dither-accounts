@@ -11,6 +11,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
 import type { Server, ServerWebSocket, Subprocess } from 'bun';
 import { browserBins } from '../../../test/needs.ts';
 import manifest from '../manifest.ts';
@@ -121,12 +122,76 @@ const it = test.skipIf(!bins);
 interface FakeCloudflare {
   origin: string;
   created: { name: string; trusted: boolean }[];
+  domChecks: { cc: string; cvv: string; overlays: number }[];
   navigate(path: string): void;
   stop(): void;
 }
 
+/** Counts pure-red pixels (R>220, G<40, B<40) in an 8-bit RGB/RGBA PNG buffer. */
+function countPureRedPixels(png: Buffer): number {
+  let off = 8;
+  let w = 0;
+  let h = 0;
+  let colorType = 0;
+  const idat: Buffer[] = [];
+  while (off + 8 <= png.length) {
+    const len = png.readUInt32BE(off);
+    const type = png.subarray(off + 4, off + 8).toString('ascii');
+    const data = png.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') {
+      w = data.readUInt32BE(0);
+      h = data.readUInt32BE(4);
+      colorType = data[9]!;
+    } else if (type === 'IDAT') {
+      idat.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    off += 12 + len;
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
+  if (!w || !h || !bpp) throw new Error(`unsupported PNG format: ${w}x${h} colorType=${colorType}`);
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = w * bpp;
+  const prev = new Uint8Array(stride);
+  const cur = new Uint8Array(stride);
+  let red = 0;
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * (stride + 1);
+    const filter = raw[rowOff]!;
+    for (let i = 0; i < stride; i++) {
+      const x = raw[rowOff + 1 + i]!;
+      const a = i >= bpp ? cur[i - bpp]! : 0;
+      const b = prev[i]!;
+      const c = i >= bpp ? prev[i - bpp]! : 0;
+      let v = x;
+      if (filter === 1) v = (x + a) & 0xff;
+      else if (filter === 2) v = (x + b) & 0xff;
+      else if (filter === 3) v = (x + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        const pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+        v = (x + pr) & 0xff;
+      }
+      cur[i] = v;
+    }
+    for (let x = 0; x < w; x++) {
+      const r = cur[x * bpp]!;
+      const g = cur[x * bpp + 1]!;
+      const b = cur[x * bpp + 2]!;
+      if (r > 220 && g < 40 && b < 40) red++;
+    }
+    prev.set(cur);
+  }
+  return red;
+}
+
 function startFakeCloudflare(): FakeCloudflare {
   const created: FakeCloudflare['created'] = [];
+  const domChecks: FakeCloudflare['domChecks'] = [];
   const waiters: Array<(path: string) => void> = [];
   let pendingNav: string | null = null;
 
@@ -214,6 +279,53 @@ function startFakeCloudflare(): FakeCloudflare {
           { headers: { 'content-type': 'text/html; charset=utf-8' } },
         );
       }
+      if (u.pathname === '/acct123/billing/payment') {
+        return new Response(
+          `<!doctype html><html><head><title>Payment — Cloudflare</title></head><body style="background:#ffffff;color:#111;margin:20px;font-family:sans-serif">
+            <h1>Billing Payment</h1>
+            <label for="bname">Billing name</label>
+            <input id="bname" type="text" value="Acme Corp" /><br/>
+            <label for="cc">Card number</label>
+            <input id="cc" autocomplete="cc-number" value="4111 1111 1111 1111" style="background:#ff0000;color:#ffffff;width:240px;height:32px;border:0" /><br/>
+            <label for="cvv">CVV</label>
+            <input id="cvv" name="cvv" value="123" style="background:#ff0000;color:#ffffff;width:80px;height:32px;border:0" /><br/>
+            <p>Backup card: 4242 4242 4242 4242 (CVV: 987)</p>
+            <iframe title="Secure card payment input frame" srcdoc="<html><body style='margin:0;background:#ff0000'></body></html>" style="width:400px;height:140px;border:0;display:block"></iframe>
+            <!-- Hidden / invisible captchas must NOT trigger challenge -->
+            <iframe src="https://challenges.cloudflare.com/turnstile/v0/invisible" style="display:none;width:300px;height:65px"></iframe>
+            <iframe src="https://challenges.cloudflare.com/turnstile/v0/zero" style="width:0;height:0;border:0"></iframe>
+            <div class="grecaptcha-badge"><iframe src="https://www.google.com/recaptcha/api2/anchor?size=invisible" style="width:256px;height:60px"></iframe></div>
+            <button id="check-dom">Verify DOM</button>
+            <script>
+              document.getElementById('check-dom').addEventListener('click', async () => {
+                await fetch('/_domcheck', {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    cc: document.getElementById('cc').value,
+                    cvv: document.getElementById('cvv').value,
+                    overlays: document.querySelectorAll('[data-dither-redact]').length,
+                  }),
+                });
+              });
+            </script>
+          </body></html>`,
+          { headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (u.pathname === '/_domcheck' && req.method === 'POST') {
+        domChecks.push((await req.json()) as { cc: string; cvv: string; overlays: number });
+        return Response.json({ ok: true });
+      }
+      if (u.pathname === '/acct123/billing/visible-captcha') {
+        return new Response(
+          `<!doctype html><html><head><title>Captcha — Cloudflare</title></head><body>
+            <h1>Please verify</h1>
+            <iframe src="https://challenges.cloudflare.com/turnstile/v0/widget" srcdoc="<html><body>turnstile</body></html>" style="width:300px;height:65px;border:1px solid #999"></iframe>
+          </body></html>`,
+          { headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
       return new Response('not found', { status: 404 });
     },
   });
@@ -221,6 +333,7 @@ function startFakeCloudflare(): FakeCloudflare {
   return {
     origin: `http://127.0.0.1:${server.port}`,
     created,
+    domChecks,
     navigate(path: string) {
       if (waiters.length) {
         for (const w of waiters.splice(0)) w(path);
@@ -357,10 +470,47 @@ it(
 
     const shot = await call('browser.shot');
     expect(Buffer.from(shot.base64, 'base64').subarray(1, 4).toString()).toBe('PNG');
+    expect(shot.redactedCount).toBe(0);
 
     const after = await call('browser.click', { ref: el('Create tunnel').ref });
     expect(after.url).toBe(`${fake.origin}/acct123/networks/tunnels/created`);
     expect(fake.created).toEqual([{ name: 'edge-tunnel', trusted: true }]);
+
+    // Payment page: hidden/invisible Turnstile & reCAPTCHA badges do NOT trigger challenge;
+    // browser.read masks card/CVV inputs and scrubs PAN/CVV text; browser.shot masks all red
+    // card inputs and payment iframes with opaque overlays and restores DOM untouched afterward.
+    fake.domChecks.length = 0;
+    const payNav = await call('browser.go', { tabId, url: `${fake.origin}/acct123/billing/payment` });
+    expect(payNav.challenge).toBeNull();
+
+    const payPage = await call('browser.read', { tabId });
+    expect(payPage.challenge).toBeNull();
+    expect(payPage.text).not.toContain('4242 4242 4242 4242');
+    expect(payPage.text).toContain('••••4242');
+    expect(payPage.text).not.toContain('987');
+    expect(payPage.text).toContain('CVV: •••');
+    const payEl = (name: string) => payPage.elements.find((e: any) => e.name === name);
+    expect(payEl('Billing name')).toMatchObject({ role: 'textbox', value: 'Acme Corp' });
+    expect(payEl('Billing name').sensitive).toBeUndefined();
+    expect(payEl('Card number')).toMatchObject({ role: 'textbox', value: '(filled)', sensitive: true });
+    expect(payEl('CVV')).toMatchObject({ role: 'textbox', value: '(filled)', sensitive: true });
+    expect(JSON.stringify(payPage)).not.toContain('4111 1111 1111 1111');
+    expect(JSON.stringify(payPage)).not.toContain('"123"');
+
+    const payShot = await call('browser.shot', { tabId });
+    expect(payShot.redactedCount).toBeGreaterThanOrEqual(4);
+    const payPng = Buffer.from(payShot.base64, 'base64');
+    expect(payPng.subarray(1, 4).toString()).toBe('PNG');
+    // Every pure-red card input and payment iframe region must be completely covered by opaque overlays.
+    expect(countPureRedPixels(payPng)).toBe(0);
+
+    // Clicking Verify DOM confirms overlays were removed and original input values were never mutated.
+    await call('browser.click', { tabId, ref: payEl('Verify DOM').ref });
+    expect(fake.domChecks).toEqual([{ cc: '4111 1111 1111 1111', cvv: '123', overlays: 0 }]);
+
+    // Visible Turnstile captcha iframe DOES trigger challenge.
+    const capNav = await call('browser.go', { tabId, url: `${fake.origin}/acct123/billing/visible-captcha` });
+    expect(capNav.challenge).toBe('a captcha');
 
     expect(await call('browser.close', { tabId })).toEqual({ closed: true });
     await expect(call('browser.read', { tabId })).rejects.toThrow(/not one this interface opened|closed/);

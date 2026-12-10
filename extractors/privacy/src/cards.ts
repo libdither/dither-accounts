@@ -41,15 +41,20 @@ const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 
-/** Normalizes a Privacy card object (official API snake_case or web app camelCase) without PAN/CVV/expiry. */
-export function normalizeCard(raw: Record<string, unknown>): PrivacyCard {
+/**
+ * Normalizes a Privacy card object (official API snake_case or web app camelCase) without PAN/CVV/expiry.
+ * Official API (`/v1/cards`) reports `spend_limit` in integer cents; the web app API (`/api/v2/cards`,
+ * `/api/v1/card`) reports `spendLimit` in whole dollars, so browser mode scales by 100 into cents.
+ */
+export function normalizeCard(raw: Record<string, unknown>, mode: PrivacyCardMode = 'api'): PrivacyCard {
   const funding = obj(raw.funding) ?? obj(raw.fundingAccount) ?? obj(raw.funding_account);
   const id = str(raw.token) ?? str(raw.cardUuid) ?? str(raw.card_token) ?? str(raw.uuid) ?? str(raw.id) ?? '';
   const memo = str(raw.memo) ?? str(raw.nickname) ?? '';
   const lastFour = str(raw.last_four) ?? str(raw.lastFour) ?? null;
   const type = str(raw.type) ?? str(raw.cardType) ?? 'UNKNOWN';
   const state = str(raw.state) ?? str(raw.cardState) ?? 'UNKNOWN';
-  const spendLimit = num(raw.spend_limit) ?? num(raw.spendLimit);
+  const rawSpendLimit = num(raw.spend_limit) ?? num(raw.spendLimit);
+  const spendLimit = rawSpendLimit === null ? null : mode === 'browser' ? Math.round(rawSpendLimit * 100) : rawSpendLimit;
   const spendLimitDuration = str(raw.spend_limit_duration) ?? str(raw.spendLimitDuration) ?? null;
   const hostname = str(raw.hostname) ?? null;
   const createdAt = str(raw.created) ?? str(raw.createdAt) ?? str(raw.dateCreated) ?? null;
@@ -243,6 +248,14 @@ export class CardsController {
     return { limitCents: centsRaw, limitDuration: durRaw as CardDuration };
   }
 
+  private browserLimitDollars(limitCents: number | undefined): number | undefined {
+    if (limitCents === undefined) return undefined;
+    if (limitCents % 100 !== 0) {
+      throw new StatusError('Privacy browser-session mode only supports whole-dollar spend limits (multiples of 100 cents)', 400);
+    }
+    return Math.round(limitCents / 100);
+  }
+
   async list(): Promise<{ cards: PrivacyCard[]; mode: PrivacyCardMode }> {
     const mode = this.mode();
     const all: PrivacyCard[] = [];
@@ -252,7 +265,7 @@ export class CardsController {
         const [status, text] = await this.apiReq('GET', `/v1/cards?page=${page}&page_size=100`);
         const parsed = this.checkHttp(status, text, 'privacy.cards.list');
         for (const r of listOf(parsed)) {
-          const c = normalizeCard(r);
+          const c = normalizeCard(r, mode);
           if (c.id) all.push(c);
         }
         const totalPages = num(obj(parsed)?.total_pages) ?? 1;
@@ -263,7 +276,7 @@ export class CardsController {
       const [status, text] = await this.browserTry('GET', ['/api/v2/cards?cardStates=OPEN&cardStates=PAUSED&limit=100', '/api/v2/cards', '/api/v1/card', '/api/v1/cards']);
       const parsed = this.checkHttp(status, text, 'privacy.cards.list');
       for (const r of listOf(parsed)) {
-        const c = normalizeCard(r);
+        const c = normalizeCard(r, mode);
         if (c.id) all.push(c);
       }
     }
@@ -288,6 +301,8 @@ export class CardsController {
     }
     const type = cmd.type as CardType;
     const { limitCents, limitDuration } = this.validateLimit(cmd.spendLimit, cmd.spendLimitDuration);
+    const mode = this.mode();
+    const browserDollars = mode === 'browser' ? this.browserLimitDollars(limitCents) : undefined;
     let funding: string | undefined;
     if (cmd.fundingToken !== undefined && cmd.fundingToken !== null) {
       if (typeof cmd.fundingToken !== 'string' || !CARD_ID_RE.test(cmd.fundingToken)) {
@@ -302,7 +317,6 @@ export class CardsController {
     if (funding !== undefined) expected.funding = funding;
     await this.authorize(cmd.approval, expected);
 
-    const mode = this.mode();
     let parsed: unknown;
     if (mode === 'api') {
       const body: Record<string, unknown> = { type, memo };
@@ -315,9 +329,9 @@ export class CardsController {
       parsed = this.checkHttp(status, text, 'privacy.cards.create');
     } else {
       const body: Record<string, unknown> = { type, memo };
-      if (limitCents !== undefined) {
-        body.spendLimit = limitCents;
-        body.spend_limit = limitCents;
+      if (browserDollars !== undefined) {
+        body.spendLimit = browserDollars;
+        body.spend_limit = browserDollars;
         body.spendLimitDuration = limitDuration;
         body.spend_limit_duration = limitDuration;
       }
@@ -332,7 +346,7 @@ export class CardsController {
 
     const raw = cardObjectOf(parsed);
     if (!raw) throw new StatusError('privacy.cards.create: unexpected response shape', 502);
-    const card = normalizeCard(raw);
+    const card = normalizeCard(raw, mode);
     const secret = extractSecret(raw, card.id) ?? undefined;
     this.deps.emitChanged({ op: 'create', cardId: card.id, memo: card.memo });
     return secret ? { card, secret, mode } : { card, mode };
@@ -345,6 +359,8 @@ export class CardsController {
     if (memo === undefined && limitCents === undefined) {
       throw new StatusError('update requires at least memo or spendLimit+spendLimitDuration', 400);
     }
+    const mode = this.mode();
+    const browserDollars = mode === 'browser' ? this.browserLimitDollars(limitCents) : undefined;
 
     const expected: CardPayload = { account: this.deps.accountId, op: 'update', cardId };
     if (memo !== undefined) expected.memo = memo;
@@ -352,7 +368,6 @@ export class CardsController {
     if (limitDuration !== undefined) expected.limitDuration = limitDuration;
     await this.authorize(cmd.approval, expected);
 
-    const mode = this.mode();
     let parsed: unknown;
     if (mode === 'api') {
       const body: Record<string, unknown> = { card_token: cardId };
@@ -366,9 +381,9 @@ export class CardsController {
     } else {
       const body: Record<string, unknown> = { cardUuid: cardId, card_token: cardId };
       if (memo !== undefined) body.memo = memo;
-      if (limitCents !== undefined) {
-        body.spendLimit = limitCents;
-        body.spend_limit = limitCents;
+      if (browserDollars !== undefined) {
+        body.spendLimit = browserDollars;
+        body.spend_limit = browserDollars;
         body.spendLimitDuration = limitDuration;
         body.spend_limit_duration = limitDuration;
       }
@@ -387,7 +402,7 @@ export class CardsController {
 
     const raw = cardObjectOf(parsed);
     if (!raw) throw new StatusError('privacy.cards.update: unexpected response shape', 502);
-    const card = normalizeCard(raw);
+    const card = normalizeCard(raw, mode);
     this.deps.emitChanged({ op: 'update', cardId: card.id || cardId, memo: card.memo });
     return { card, mode };
   }
@@ -417,7 +432,7 @@ export class CardsController {
     const parsed = this.checkHttp(status, text, 'privacy.cards.state');
     const raw = cardObjectOf(parsed);
     if (!raw) throw new StatusError('privacy.cards.state: unexpected response shape', 502);
-    const card = normalizeCard(raw);
+    const card = normalizeCard(raw, mode);
     this.deps.emitChanged({ op, cardId: card.id || cardId, memo: card.memo });
     return { card, mode };
   }
@@ -443,7 +458,7 @@ export class CardsController {
     const parsed = this.checkHttp(status, text, 'privacy.cards.close');
     const raw = cardObjectOf(parsed);
     if (!raw) throw new StatusError('privacy.cards.close: unexpected response shape', 502);
-    const card = normalizeCard(raw);
+    const card = normalizeCard(raw, mode);
     this.deps.emitChanged({ op: 'close', cardId: card.id || cardId, memo: card.memo });
     return { card, mode };
   }
@@ -458,7 +473,7 @@ export class CardsController {
       const [status, text] = await this.apiReq('GET', `/v1/cards?card_token=${encodeURIComponent(cardId)}`);
       const parsed = this.checkHttp(status, text, 'privacy.cards.reveal');
       const items = listOf(parsed);
-      raw = items.find((r) => normalizeCard(r).id === cardId) ?? items[0] ?? cardObjectOf(parsed);
+      raw = items.find((r) => normalizeCard(r, mode).id === cardId) ?? items[0] ?? cardObjectOf(parsed);
     } else {
       const [status, text] = await this.browserTry('GET', [
         `/api/v2/cards/${encodeURIComponent(cardId)}`,
@@ -470,7 +485,7 @@ export class CardsController {
       } else if (status === 404) {
         const [ls, lt] = await this.browserTry('GET', ['/api/v2/cards?cardStates=OPEN&cardStates=PAUSED&limit=100', '/api/v2/cards', '/api/v1/card', '/api/v1/cards']);
         const parsed = this.checkHttp(ls, lt, 'privacy.cards.reveal');
-        raw = listOf(parsed).find((r) => normalizeCard(r).id === cardId) ?? null;
+        raw = listOf(parsed).find((r) => normalizeCard(r, mode).id === cardId) ?? null;
       } else {
         this.checkHttp(status, text, 'privacy.cards.reveal');
       }

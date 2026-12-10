@@ -332,9 +332,10 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
     expect(apiCalls).toBe(before + 1);
   });
 
-  test('browser-session mode works on free Personal tier with camelCase web API and /api/v1/cards fallback', async () => {
+  test('browser-session mode works on free Personal tier with whole-dollar web API and /api/v1/cards fallback', async () => {
     const { pair, device } = await makeApprover();
     let used: Record<string, number> = {};
+    const sentBodies: Record<string, any>[] = [];
     const webCards: Record<string, any>[] = [
       {
         cardUuid: 'web_card_1',
@@ -342,7 +343,8 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
         lastFour: '8888',
         cardType: 'MERCHANT_LOCKED',
         cardState: 'OPEN',
-        spendLimit: 1200,
+        // Privacy web app reports spendLimit in whole dollars (12 = $12.00 = 1200 cents).
+        spendLimit: 12,
         spendLimitDuration: 'MONTHLY',
         pan: '4000000000008888',
         cvv: '777',
@@ -364,6 +366,7 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
         }
         if (path === '/api/v1/card' && method === 'POST') {
           const b = body as Record<string, any>;
+          sentBodies.push(b);
           const created = {
             cardUuid: 'web_card_2',
             memo: b.memo,
@@ -379,6 +382,15 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
           };
           webCards.push(created);
           return [200, JSON.stringify({ card: created })];
+        }
+        if (path === '/api/v1/card' && method === 'PUT') {
+          const b = body as Record<string, any>;
+          sentBodies.push(b);
+          const c = webCards.find((x) => x.cardUuid === b.cardUuid);
+          if (!c) return [404, '{}'];
+          if (typeof b.spendLimit === 'number') c.spendLimit = b.spendLimit;
+          if (typeof b.spendLimitDuration === 'string') c.spendLimitDuration = b.spendLimitDuration;
+          return [200, JSON.stringify({ card: c })];
         }
         if (path === '/api/v1/card/web_card_1' && method === 'GET') {
           return [200, JSON.stringify(webCards[0])];
@@ -411,18 +423,59 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
     expect(funding.mode).toBe('browser');
     expect(funding.funding[0]?.id).toBe('bank_1');
 
-    const createPayload: CardPayload = { account: ACCOUNT, op: 'create', memo: 'New Web Card', type: 'MERCHANT_LOCKED', limitCents: 350, limitDuration: 'MONTHLY' };
+    // Fractional-dollar limits are refused before consuming the approval or hitting Privacy's web API
+    const fracPayload: CardPayload = { account: ACCOUNT, op: 'create', memo: 'Frac Card', type: 'MERCHANT_LOCKED', limitCents: 350, limitDuration: 'MONTHLY' };
+    await expect(
+      ctrl.create({
+        t: 'privacy.cards.create',
+        memo: 'Frac Card',
+        type: 'MERCHANT_LOCKED',
+        spendLimit: 350,
+        spendLimitDuration: 'MONTHLY',
+        approval: await sign(fracPayload, pair, device.id),
+      }),
+    ).rejects.toThrow(/whole-dollar/);
+    expect(Object.keys(used)).toEqual([]);
+    expect(sentBodies).toEqual([]);
+
+    // Whole-dollar limit (500 cents = $5) is sent as 5 dollars and normalized back to 500 cents
+    const createPayload: CardPayload = { account: ACCOUNT, op: 'create', memo: 'New Web Card', type: 'MERCHANT_LOCKED', limitCents: 500, limitDuration: 'MONTHLY' };
     const created = await ctrl.create({
       t: 'privacy.cards.create',
       memo: 'New Web Card',
       type: 'MERCHANT_LOCKED',
-      spendLimit: 350,
+      spendLimit: 500,
       spendLimitDuration: 'MONTHLY',
       approval: await sign(createPayload, pair, device.id),
     });
     expect(created.mode).toBe('browser');
     expect(created.card.id).toBe('web_card_2');
+    expect(created.card.spendLimit).toBe(500);
+    expect(sentBodies[0]).toMatchObject({ spendLimit: 5, spend_limit: 5 });
     expect(created.secret?.pan).toBe('4000000000007777');
+
+    // Update also converts cents -> dollars and rejects fractional dollars
+    const badUpd: CardPayload = { account: ACCOUNT, op: 'update', cardId: 'web_card_1', limitCents: 1550, limitDuration: 'MONTHLY' };
+    await expect(
+      ctrl.update({
+        t: 'privacy.cards.update',
+        cardId: 'web_card_1',
+        spendLimit: 1550,
+        spendLimitDuration: 'MONTHLY',
+        approval: await sign(badUpd, pair, device.id),
+      }),
+    ).rejects.toThrow(/whole-dollar/);
+
+    const goodUpd: CardPayload = { account: ACCOUNT, op: 'update', cardId: 'web_card_1', limitCents: 2500, limitDuration: 'MONTHLY' };
+    const updated = await ctrl.update({
+      t: 'privacy.cards.update',
+      cardId: 'web_card_1',
+      spendLimit: 2500,
+      spendLimitDuration: 'MONTHLY',
+      approval: await sign(goodUpd, pair, device.id),
+    });
+    expect(updated.card.spendLimit).toBe(2500);
+    expect(sentBodies[1]).toMatchObject({ spendLimit: 25, spend_limit: 25 });
 
     const revealed = await ctrl.reveal({
       t: 'privacy.cards.reveal',
@@ -441,7 +494,7 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
       lastFour: '1234',
       type: 'MERCHANT_LOCKED',
       state: 'OPEN',
-      spendLimit: 500,
+      spendLimit: 5,
       spendLimitDuration: 'MONTHLY',
       PAN: '4222222222221234',
       CVV: '909',
@@ -483,7 +536,7 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
     });
 
     const listed = await ctrl.list();
-    expect(listed.cards[0]).toMatchObject({ id: 'v2_card_1', memo: 'Storage Box', fundingId: 'fsrc_1', fundingName: 'Demo Bank' });
+    expect(listed.cards[0]).toMatchObject({ id: 'v2_card_1', memo: 'Storage Box', spendLimit: 500, fundingId: 'fsrc_1', fundingName: 'Demo Bank' });
     expect(JSON.stringify(listed)).not.toContain('4222222222221234');
 
     const fund = await ctrl.funding();

@@ -1715,7 +1715,7 @@
    },
    "browser.shot": {
     "input": "{ tabId?: number }",
-    "output": "{ tabId: number; mime: \"image/png\"; base64: string }",
+    "output": "{ tabId: number; mime: \"image/png\"; base64: string; redactedCount: number }",
     "example": {}
    },
    "browser.open": {
@@ -1787,7 +1787,7 @@
    "status": "Record<string, unknown>"
   },
   "defs": {
-   "BrowserElement": "type BrowserElement = {\n  /** What click/type take: e1, e2… */\n  ref: string;\n  /** link, button, textbox, checkbox, radio, combobox, option, tab, menuitem… (the role, else the tag). */\n  role: string;\n  /** Its accessible name or text, cut to 120 characters. */\n  name: string;\n  /** A field's value, a checkbox's checked state, a select's chosen option. */\n  value?: string;\n  href?: string;\n  disabled?: boolean;\n  /** Inside the window right now (else a click scrolls it in first). */\n  inView: boolean;\n  /** Pressing it buys, pays, sends or deletes, by its words: only browser.press (manage) presses it. */\n  guarded?: boolean;\n};",
+   "BrowserElement": "type BrowserElement = {\n  /** What click/type take: e1, e2… */\n  ref: string;\n  /** link, button, textbox, checkbox, radio, combobox, option, tab, menuitem… (the role, else the tag). */\n  role: string;\n  /** Its accessible name or text, cut to 120 characters. */\n  name: string;\n  /** A field's value, a checkbox's checked state, a select's chosen option. */\n  value?: string;\n  href?: string;\n  disabled?: boolean;\n  /** Inside the window right now (else a click scrolls it in first). */\n  inView: boolean;\n  /** Pressing it buys, pays, sends or deletes, by its words: only browser.press (manage) presses it. */\n  guarded?: boolean;\n  /** Password, card, CVV, expiry, routing or SSN field: its value is never returned (only `(filled)` or empty). */\n  sensitive?: boolean;\n};",
    "BrowserTab": "type BrowserTab = {\n  tabId: number;\n  /** The whole URL. */\n  url: string;\n  title: string;\n  /** In front on the display (the live view shows it). */\n  active: boolean;\n};"
   }
  },

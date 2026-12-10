@@ -17,7 +17,7 @@ its `onCommand`, and `'browser'` in its manifest's and hello's `interfaces`.
 |---|---|---|
 | `browser.tabs` | read | the tabs this interface opened, newest first |
 | `browser.read` | read | the page's text and its interactive elements, each with a ref (`e1`, `e2`…) |
-| `browser.shot` | read | a PNG of the account's display, with the tab in front: what the live view shows |
+| `browser.shot` | read | a PNG of the account's display, with the tab in front and sensitive card/password fields, payment iframes and PAN text automatically masked |
 | `browser.open` / `browser.go` | write | load a URL of the account's site, in a new tab (in front) or in one of its own |
 | `browser.click` | write | a real mouse click on an element, then wait for a page it loads |
 | `browser.type` | write | click a field and type into it with real key presses (`clear`, `enter`) |
@@ -36,10 +36,14 @@ something only a person may give.
   backend, through the live view's own socket on the wayland one (below). So the site gets trusted events from an
   ordinary window, as it does from the owner: no synthetic events, no DevTools and no automation flags. The one exception is `browser.select`, which sets a `<select>`'s value and fires its input and
   change events, because a native select's list is a popup outside the page.
-- **Refs.** `browser.read` lists links, buttons, fields, selects, checkboxes and ARIA widgets that are shown, in page
-  order, with their role, accessible name and value. A password field shows only whether it is filled. The refs live
-  in the extension's isolated world, which the page can't see, and they hold until the next read or a page load.
-  After that a ref answers 404 "read the page again".
+- **Refs and redaction.** `browser.read` lists links, buttons, fields, selects, checkboxes and ARIA widgets that are
+  shown, in page order, with their role, accessible name and value. Password, card, CVV, expiry, routing and SSN fields
+  are marked `sensitive` and show only `(filled)` or empty, and Luhn-valid card numbers or labeled CVVs in page text are
+  scrubbed. `browser.shot` places temporary opaque overlays over visible sensitive fields, payment processor iframes
+  (Stripe, Braintree, Adyen, PayPal, etc.), and card PAN / CVV text before grabbing the display PNG and removes them
+  immediately afterward without mutating page DOM or form values; `redactedCount` reports how many regions were masked.
+  The refs live in the extension's isolated world, which the page can't see, and they hold until the next read or a page
+  load. After that a ref answers 404 "read the page again".
 - **Its own tabs only.** The kind's own tabs (a pull, a sign-in) are never read or touched. A tab id this interface
   didn't open answers 403. A tab left idle for 15 minutes is closed.
 - **The account's site only.** A URL outside the extension's `host_permissions` answers 403. A page that leaves the
@@ -359,9 +363,10 @@ and wayvnc's control socket); the next start on that account empties it.
   Return or space key pressed while it has the focus (403 `guarded`). Only `browser.press` presses it, and that op
   is at `manage`. This is best effort, going by the button's words; the grant is the real line. Give agents
   `write`.
-- **Solve a challenge.** A captcha, an "I am human" checkpoint, a code by text or email or an unusual-activity page
-  comes back as `challenge` and is logged. Nothing here answers one: the owner clears it in the live view. The
-  kind's own pulls see the same page and hold the account as they always do.
+- **Solve a challenge.** A visible captcha (ignoring hidden or invisible Turnstile/reCAPTCHA widgets and badges), an
+  "I am human" checkpoint, a code by text or email or an unusual-activity page comes back as `challenge` and is logged.
+  Nothing here answers one: the owner clears it in the live view. The kind's own pulls see the same page and hold the
+  account as they always do.
 - **Log what it reads or types.** The log names the op, the site and counts, never typed text or page contents.
 
 ## From the command line: `scripts/browse.ts`

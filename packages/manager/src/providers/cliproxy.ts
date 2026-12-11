@@ -61,6 +61,8 @@ export interface HubFile {
   email: string | null;
   disabled: boolean;
   status: string | null;
+  statusMessage: string | null;
+  unavailable: boolean;
   needsSignIn: boolean;
   refreshError: string | null;
   priority: number | null;
@@ -111,23 +113,35 @@ export function weeklyReset(signals: unknown): number | null {
 /** An auth-files entry, as far as this provider needs it. */
 export function hubFile(e: Record<string, any>): HubFile {
   const re = e.refresh_error && typeof e.refresh_error === 'object' ? e.refresh_error : null;
+  const statusMessage = typeof e.status_message === 'string' && e.status_message.trim() ? e.status_message.trim().slice(0, 200) : null;
+  const refreshError = re
+    ? [re.code, re.http_status, re.message].filter((x) => x !== undefined && x !== null && x !== '').join(' ').slice(0, 200) || null
+    : typeof e.refresh_error === 'string' && e.refresh_error.trim()
+      ? e.refresh_error.trim().slice(0, 200)
+      : null;
   return {
     name: String(e.name ?? e.id ?? ''),
     provider: String(e.provider ?? e.type ?? '').toLowerCase(),
     email: typeof e.email === 'string' ? e.email : typeof e.account === 'string' && e.account.includes('@') ? e.account : null,
     disabled: !!e.disabled,
     status: typeof e.status === 'string' ? e.status : null,
+    statusMessage,
+    unavailable: !!e.unavailable,
     needsSignIn: e.next_action === 'sign_in',
-    refreshError: re ? [re.code, re.http_status, re.message].filter((x) => x !== undefined && x !== null && x !== '').join(' ').slice(0, 200) : null,
+    refreshError,
     priority: num(e.priority ?? e.attributes?.priority),
     weeklyResetAt: weeklyReset(e.quota?.signals),
   };
 }
 
 const isClaude = (f: HubFile) => f.provider === 'claude' || f.provider === 'anthropic';
+const AUTH_ERROR = /\b(400|401|invalid[_ ]grant|unauthorized|refresh[_ ]token[_ ](?:expired|revoked|invalid))\b/i;
 
 /** The hub can no longer renew this sign-in by itself. */
-export const needsRelink = (f: HubFile) => f.needsSignIn || /\b(400|401|invalid_grant|unauthorized)\b/i.test(f.refreshError ?? '');
+export const needsRelink = (f: HubFile) =>
+  f.needsSignIn ||
+  AUTH_ERROR.test(f.refreshError ?? '') ||
+  ((f.status !== 'active' || f.unavailable) && AUTH_ERROR.test(f.statusMessage ?? ''));
 
 /**
  * Priorities for soonest-reset-first: the enabled Claude credentials with a known weekly reset, soonest first, get
@@ -336,6 +350,19 @@ class CliproxyProvider implements Provider {
     }
   }
 
+  private async signIn(job: Job, cfg: Record<string, any>, force: boolean): Promise<boolean> {
+    const mail = this.mailAccountFor(cfg.email, cfg.mailAccount);
+    if (!mail) throw new Error(`no mail account here has ${cfg.email}; add it, or pass mailAccount`);
+    this.set(job, 'signing-in');
+    const start = await this.call<{ already: boolean; requestedAt: number | null }>(job.account, 'claude.signin.start', force ? { force: true } : {});
+    if (start.already) return false;
+    this.set(job, 'waiting-for-mail');
+    const link = await this.awaitLink(mail.id, start.requestedAt ?? Date.now());
+    this.set(job, 'opening-link');
+    await this.call(job.account, 'claude.signin.finish', { link });
+    return true;
+  }
+
   private async run(job: Job): Promise<void> {
     try {
       if (!this.hub()) throw new Error('no hub configured');
@@ -345,22 +372,30 @@ class CliproxyProvider implements Provider {
 
       this.set(job, 'signing-in');
       const sess = await this.call<{ signedIn: boolean | null; email: string | null }>(job.account, 'claude.session');
+      let signedInFresh = false;
       if (!(sess.signedIn && sameEmail(sess.email, cfg.email))) {
-        const mail = this.mailAccountFor(cfg.email, cfg.mailAccount);
-        if (!mail) throw new Error(`no mail account here has ${cfg.email}; add it, or pass mailAccount`);
-        const start = await this.call<{ already: boolean; requestedAt: number | null }>(job.account, 'claude.signin.start');
-        if (!start.already) {
-          this.set(job, 'waiting-for-mail');
-          const link = await this.awaitLink(mail.id, start.requestedAt ?? Date.now());
-          this.set(job, 'opening-link');
-          await this.call(job.account, 'claude.signin.finish', { link });
-        }
+        signedInFresh = await this.signIn(job, cfg, false);
       }
 
-      this.set(job, 'authorizing');
-      const auth = await this.api<{ url?: string; state?: string }>('GET', '/anthropic-auth-url');
-      if (!auth.url || !auth.state) throw new Error('the hub gave no authorize URL');
-      const { callbackUrl } = await this.call<{ callbackUrl: string }>(job.account, 'claude.authorize', { url: auth.url });
+      let auth: { url?: string; state?: string };
+      let callbackUrl: string;
+      for (let attempt = 0; ; attempt++) {
+        this.set(job, 'authorizing');
+        auth = await this.api<{ url?: string; state?: string }>('GET', '/anthropic-auth-url');
+        if (!auth.url || !auth.state) throw new Error('the hub gave no authorize URL');
+        try {
+          ({ callbackUrl } = await this.call<{ callbackUrl: string }>(job.account, 'claude.authorize', { url: auth.url }));
+          break;
+        } catch (e) {
+          const code = e instanceof CallFailure ? e.error.code : null;
+          if (code === 'signed-out' && !signedInFresh && attempt === 0) {
+            console.log(`[cliproxy] ${job.id} ${job.account}: claude.ai asked for a fresh sign-in to authorize; signing in with a magic link`);
+            signedInFresh = await this.signIn(job, cfg, true);
+            continue;
+          }
+          throw e;
+        }
+      }
 
       this.set(job, 'exchanging');
       await this.api('POST', '/oauth-callback', { provider: 'anthropic', redirect_url: callbackUrl });
@@ -431,7 +466,8 @@ class CliproxyProvider implements Provider {
       if (!f || !needsRelink(f) || f.disabled) continue;
       if (Date.now() - (this.lastAuto.get(a.id) ?? 0) < RELINK_EVERY) continue;
       this.lastAuto.set(a.id, Date.now());
-      console.log(`[cliproxy] ${a.id}: the hub can no longer renew its sign-in (${f.needsSignIn ? 'sign_in' : f.refreshError}); linking it again`);
+      const why = f.needsSignIn ? 'sign_in' : f.refreshError || f.statusMessage || f.status || 'error';
+      console.log(`[cliproxy] ${a.id}: the hub can no longer renew its sign-in (${why}); linking it again`);
       this.link(a.id, true);
     }
     for (const [name, p] of soonestResetPriorities(files)) {

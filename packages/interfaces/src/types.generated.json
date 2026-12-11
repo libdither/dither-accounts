@@ -1676,7 +1676,7 @@
     "example": {}
    },
    "claude.signin.start": {
-    "input": "{}",
+    "input": "{ force?: boolean }",
     "output": "{ already: boolean; email: null | string; requestedAt: null | number }",
     "example": {}
    },

@@ -372,7 +372,7 @@ async function cliproxy(up: boolean) {
     console.log(`hub: ${st.hub ? st.hub.url : 'none (cli.ts cliproxy connect)'}${st.hubError ? `  error: ${st.hubError}` : ''}`);
     for (const a of st.accounts) {
       const f = a.authFile;
-      const hub = f ? `${f.disabled ? 'disabled' : f.status || 'in'}${f.needsSignIn ? ', needs sign-in' : ''}${f.refreshError ? `, refresh: ${f.refreshError}` : ''}${f.priority ? `, priority ${f.priority}` : ''}${f.weeklyResetAt ? `, weekly reset ${new Date(f.weeklyResetAt).toISOString()}` : ''}` : 'not signed in';
+      const hub = f ? `${f.disabled ? 'disabled' : f.status || 'in'}${f.statusMessage ? ` (${f.statusMessage})` : ''}${f.needsSignIn ? ', needs sign-in' : ''}${f.refreshError ? `, refresh: ${f.refreshError}` : ''}${f.priority ? `, priority ${f.priority}` : ''}${f.weeklyResetAt ? `, weekly reset ${new Date(f.weeklyResetAt).toISOString()}` : ''}` : 'not signed in';
       console.log(`${a.id}  ${String(a.email).padEnd(32)} hub: ${hub}${a.job ? `  last job ${a.job.id}: ${a.job.step}${a.job.error ? ` (${a.job.error})` : ''}` : ''}`);
     }
     for (const f of st.otherFiles ?? []) console.log(`(hub only) ${f.name}  ${f.provider} ${f.email ?? ''}${f.disabled ? ' disabled' : ''}`);

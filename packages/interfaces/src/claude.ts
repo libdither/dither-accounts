@@ -48,8 +48,8 @@ export const claude = iface({
     'claude.survey': op('read', "The tab's page as structure (headings, fields, buttons; never a value)", s.object({}), s.typed<ClaudeSurvey>(), 30_000),
     'claude.signin.start': op(
       'manage',
-      "Ask claude.ai to email this account's address a sign-in link (nothing is done when it is signed in already)",
-      s.object({}),
+      "Ask claude.ai to email this account's address a sign-in link (nothing is done when it is signed in already, unless force is set)",
+      s.object({ force: s.optional(s.boolean) }),
       s.typed<{ already: boolean; email: string | null; requestedAt: number | null }>(),
       90_000,
     ),

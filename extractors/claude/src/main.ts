@@ -16,7 +16,7 @@ import { displayName } from '@dither-accounts/browser';
 import { type Command, linkManager, StatusError } from '@dither-accounts/link';
 import { BrowserHost, sleep } from '@dither-accounts/statements-common/tabs';
 import { join } from 'node:path';
-import { authorizeTarget, isCallback, magicLinkOk, NEEDS_YOU, sameEmail, signedInLayer, state as statusOf } from './flow.ts';
+import { authorizeTarget, isCallback, isLoginPath, MAGIC_LINK_BUTTON, magicLinkOk, magicLinkStep, NEEDS_YOU, sameEmail, signedInLayer, state as statusOf } from './flow.ts';
 
 interface Probe {
   path: string;
@@ -146,27 +146,38 @@ async function survey(tab: number) {
   return host.exec<unknown>(tab, 'survey', [], 'ISOLATED', 15_000).catch(() => null);
 }
 
-async function signinStart() {
+async function signinStart(force = false) {
   if (!expectedEmail) throw new StatusError('this account has no email in its config', 400, 'no-email');
   return step('signing in', async () => {
     const tab = await workTab();
     await host.activate(tab).catch(() => {});
+    if (!force) {
+      await host.go(tab, `${BASE}/`, 60_000);
+      if ((await probe(tab))?.challenge) needsYou();
+      const w = await who(tab);
+      learn(w);
+      if (w?.signedIn) {
+        if (!sameEmail(w.email, expectedEmail)) throw new StatusError(`claude.ai is signed in as another account (${w.email}); sign out in the live view`, 409, 'wrong-account');
+        log('info', 'signin.start: signed in already');
+        return { already: true, email: w.email, requestedAt: null };
+      }
+    }
     await host.go(tab, `${BASE}/login`, 60_000);
-    const w = await who(tab);
-    learn(w);
-    if (w?.signedIn) {
-      if (!sameEmail(w.email, expectedEmail)) throw new StatusError(`claude.ai is signed in as another account (${w.email}); sign out in the live view`, 409, 'wrong-account');
-      log('info', 'signin.start: signed in already');
-      return { already: true, email: w.email, requestedAt: null };
+    if (force) {
+      const w = await who(tab);
+      if (w?.signedIn && w.email && !sameEmail(w.email, expectedEmail)) {
+        learn(w);
+        throw new StatusError(`claude.ai is signed in as another account (${w.email}); sign out in the live view`, 409, 'wrong-account');
+      }
     }
     const form = await until(tab, 30_000, 1000, async (p) => (p?.emailField ? p : null));
     if (!form) throw new StatusError(`claude.ai's sign-in page has no email field (${JSON.stringify(await survey(tab))})`, 409, 'no-form');
+    const requestedAt = Date.now();
     const r = await host.exec<{ ok: boolean; why?: string }>(tab, 'enterEmail', [expectedEmail], 'ISOLATED', 15_000);
     if (!r?.ok) throw new StatusError(`could not send the email form: ${r?.why ?? 'no answer'}`, 409, 'no-form');
-    const requestedAt = Date.now();
-    const sent = await until(tab, 30_000, 1000, async (p) => (p && (p.checkEmail || (!p.emailField && p.path !== '/login')) ? p : null));
+    const sent = await until(tab, 30_000, 1000, async (p) => (p && (p.checkEmail || (!p.emailField && !isLoginPath(p.path))) ? p : null));
     if (!sent) throw new StatusError(`claude.ai did not say it sent the link (${JSON.stringify(await survey(tab))})`, 409, 'no-form');
-    log('info', `signin.start: link requested (page ${sent.path})`);
+    log('info', `signin.start: link requested (page ${sent.path}${force ? ', forced' : ''})`);
     return { already: false, email: null, requestedAt };
   });
 }
@@ -180,14 +191,16 @@ async function signinFinish(raw: unknown) {
     await host.go(tab, l, 60_000);
     let pressed = false;
     const w = await until(tab, 45_000, 1500, async (p) => {
-      const x = await who(tab);
-      if (x?.signedIn) return x;
-      // A "continue" on the link's page, pressed once (not a check: those stop the step above).
-      if (!pressed && p?.path === '/magic-link' && p.buttons.some((b) => /^(continue|sign in|log in|verify)/i.test(b))) {
-        pressed = true;
-        await host.exec(tab, 'press', ['^(continue|sign in|log in|verify)'], 'ISOLATED', 10_000).catch(() => null);
+      const act = magicLinkStep(p, pressed);
+      if (act === 'press') {
+        // A "continue" on the link's page, pressed once (not a check: those stop the step above).
+        const r = await host.exec<{ ok?: boolean }>(tab, 'press', [MAGIC_LINK_BUTTON.source], 'ISOLATED', 10_000).catch(() => null);
+        if (r?.ok) pressed = true;
+        return null;
       }
-      return null;
+      if (act === 'wait') return null;
+      const x = await who(tab);
+      return x?.signedIn ? x : null;
     });
     if (!w) throw new StatusError(`the sign-in link did not sign claude.ai in (${JSON.stringify(await survey(tab))})`, 409, 'no-form');
     learn(w);
@@ -214,7 +227,7 @@ async function authorize(raw: unknown) {
     const cb = await until(tab, 60_000, 700, async (p) => {
       const now = (await host.get(tab).catch(() => null))?.url ?? '';
       if (isCallback(now, t.redirect)) return now;
-      if (p?.path === '/login') throw new StatusError('claude.ai asked to sign in again', 409, 'signed-out');
+      if (p && isLoginPath(p.path)) throw new StatusError('claude.ai asked to sign in again', 409, 'signed-out');
       if (p?.authorize && pressed < 2) {
         pressed++;
         await host.exec(tab, 'press', ['^(authorize|allow|approve)$'], 'ISOLATED', 10_000).catch(() => null);
@@ -272,7 +285,7 @@ async function onCommand(cmd: Command): Promise<unknown> {
       return survey(a.id);
     }
     case 'claude.signin.start':
-      return signinStart();
+      return signinStart(Boolean(cmd.force));
     case 'claude.signin.finish':
       return signinFinish(cmd.link);
     case 'claude.authorize':

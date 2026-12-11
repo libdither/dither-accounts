@@ -215,8 +215,11 @@ export class BrowserBroker {
       ],
     };
 
-    const outcome = await this.approvals.askAndWait(ask, display);
+    const outcome = await this.approvals.askAndWait(ask, display, { requirePhone: true });
     if (outcome.kind === 'ended') {
+      if (outcome.outcome === 'denied') {
+        fail('denied', outcome.message ? `denied: ${outcome.message}` : 'card-fill approval was denied', 403);
+      }
       fail('denied', outcome.outcome === 'expired' ? 'card-fill approval timed out' : 'card-fill approval was cancelled', 408);
     }
     const ans = outcome.answer;
@@ -224,9 +227,10 @@ export class BrowserBroker {
       fail('denied', ans.ok && ans.message ? `denied: ${ans.message}` : 'card-fill approval was denied on device', 403);
     }
     const signed = { statement: ans.statement, payload, signature: ans.signature };
+    const phoneKeys = this.approvers.approvalKeys().filter((k) => k.kind === 'phone');
     const verified = await verifyFillCardApproval(
       signed,
-      this.approvers.approvalKeys(),
+      phoneKeys,
       {
         app: c.app.id === PAGE_APP.id ? 'app_page' : c.app.id,
         browserAccount: c.account.id,
@@ -366,17 +370,22 @@ export class BrowserBroker {
       ...(shot.base64.length <= MAX_IMAGE_BASE64 ? { image: { mime: 'image/png', base64: shot.base64 } } : {}),
     };
 
-    const outcome = await this.approvals.askAndWait(ask, display);
+    const requirePhone = i.requirePhone === true;
+    const outcome = await this.approvals.askAndWait(ask, display, { requirePhone });
     if (outcome.kind === 'ended') {
+      if (outcome.outcome === 'denied') {
+        fail('denied', outcome.message ? `denied: ${outcome.message}` : 'button press was denied', 403);
+      }
       fail('denied', outcome.outcome === 'expired' ? 'press approval timed out' : 'press approval was cancelled', 408);
     }
     const ans = outcome.answer;
     if (!ans.ok || ans.action !== 'approve' || !ans.statement || !ans.signature) {
       fail('denied', ans.ok && ans.message ? `denied: ${ans.message}` : 'button press was denied on device', 403);
     }
+    const allowedKeys = requirePhone ? this.approvers.approvalKeys().filter((k) => k.kind === 'phone') : this.approvers.approvalKeys();
     const verified = await verifyPressApproval(
       { statement: ans.statement, payload, signature: ans.signature },
-      this.approvers.approvalKeys(),
+      allowedKeys,
       { app: appId, account: c.account.id, url: inspected.url, button, shotSha256 },
       this.now(),
     );

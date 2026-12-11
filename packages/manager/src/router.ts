@@ -487,6 +487,16 @@ export class Router {
 
   // ---------------------------------------------------------------- events
 
+  /** True when at least one app with a grant for `iface` on `accountId` has a live WebSocket connection. */
+  hasOnlineSubscriber(accountId: string, iface: string): boolean {
+    const account = this.store.account(accountId);
+    if (!account) return false;
+    for (const [appId, socks] of this.sockets) {
+      if (socks.size && this.grantFor(appId, account, iface)) return true;
+    }
+    return false;
+  }
+
   /** An extractor's event: to every app whose grant covers it, now or when it is back. */
   event(accountId: string, ev: { t: string; [k: string]: unknown }) {
     const account = this.store.account(accountId);

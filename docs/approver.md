@@ -343,13 +343,20 @@ asks `{ interface: "approvals", level: "write", accounts: ["approver"] }`.
 ```
 approvals.devices   read   {}                               → { devices: [{ id, name, kind, approvalKey, fingerprint, online }] }
                                                               (kind, approvalKey and fingerprint null until a keys frame came)
-approvals.ask       write  { ask, display, expiresAt? }     → { devices: n }   how many devices it went to now
+approvals.waiting   read   {}                               → { items: [{ id, ask, display, expiresAt, requirePhone? }] }
+approvals.ask       write  { ask, display, expiresAt?, requirePhone? } → { devices: n }   how many devices it went to now
 approvals.cancel    write  { id, reason? }                  → {}               (an id it doesn't hold is fine)
-approvals.intent    write  { id, action, message? }         → { sent: n }      desk devices online that hold it
+approvals.deny      write  { id, message? }                 → { denied: bool } unsigned page denial (works without a desk signer)
+approvals.intent    write  { id, action, message? }         → { sent: n }      desk devices online that hold it (409 when requirePhone)
 approvals.answers   read   { ids: [...] }                   → { answers: [answer…] }   good answers of the last day
+event approvals.asked      { id, ask, display, expiresAt, requirePhone? }
+event approvals.ended      { id, outcome: "expired"|"cancelled"|"denied", message? }
 event approvals.answer     { id, ok:true, action, message, signed, signature?, statement?, device, deviceName, deviceKind }
                          | { id, ok:false, reason, message?, device, deviceName }
 ```
+
+- **Phone-only tier (`requirePhone`)**: high-risk manager-originated requests (`browser.fillCard`, financial/card leases, and leases with a spend cap) set `requirePhone: true`: desk signers never receive them, `approvals.intent` refuses them (409), and signatures must verify against a `phone` device's key.
+- **Smart phone wake-up (`PATCH /api/approvers/settings`, `wakeMode`)**: `smart` (default) delays direct UnifiedPush phone wakes by 20 s when a `desk` signer is online, allowed (`!requirePhone`), and a subscriber (`dither-chat`) is connected, so answering on the laptop never double-buzzes the phone; `always` wakes offline phones immediately; `chat-only` suppresses direct UnifiedPush wakes so `dither-chat` handles all approval notifications through its own filtering.
 
 - `approvals.ask` refuses (`invalid`) an ask that fails the device's checks above, or whose `expiresAt` is not its
   `expires`; at most 200 wait at once (`limited`). The same id asked again while it waits is sent to whoever lacks it

@@ -325,6 +325,7 @@ export interface ApprovalInfo {
 export interface ApproversState {
   devices: ApproverDeviceInfo[];
   approvals: ApprovalInfo[];
+  wakeMode?: 'smart' | 'always' | 'chat-only';
 }
 /** POST /api/approvers/pair: a one-time code, and the link the app opens (shown as a QR). */
 export interface ApproverPairing {

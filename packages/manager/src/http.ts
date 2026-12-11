@@ -179,6 +179,8 @@ export class Http {
   signIns: import('./signin.ts').SignInRelays | null = null;
   /** Ephemeral phone-signed capability leases (leases.ts): set by createManager. */
   leases: import('./leases.ts').Leases | null = null;
+  /** Signed approval requests (approvals.ts): set by createManager. */
+  approvals: import('./approvals.ts').Approvals | null = null;
 
   constructor(
     private store: Store,
@@ -535,6 +537,15 @@ export class Http {
     // The approver: paired phones, a new pairing code, forgetting one, and the recent requests (docs/approver.md).
     if (path === '/api/approvers' && req.method === 'GET') return json(await this.approversState());
     if (path === '/api/approvers/pair' && req.method === 'POST') return json(this.approvers.newPairing());
+    if (path === '/api/approvers/settings' && req.method === 'PATCH') {
+      if (!this.approvals) return bad('approvals are not enabled', 503);
+      const b = await body<{ wakeMode?: unknown }>(req);
+      if (b.wakeMode !== 'smart' && b.wakeMode !== 'always' && b.wakeMode !== 'chat-only') {
+        return bad('wakeMode must be "smart", "always", or "chat-only"');
+      }
+      this.approvals.setWakeMode(b.wakeMode);
+      return json(await this.approversState());
+    }
     if ((m = path.match(/^\/api\/approvers\/([\w-]+)$/)) && req.method === 'DELETE') {
       if (!this.approvers.remove(m[1])) return bad('no such device', 404);
       return json(await this.approversState());
@@ -942,7 +953,11 @@ export class Http {
   }
 
   private async approversState(): Promise<ApproversState> {
-    return { devices: await this.approvers.list(), approvals: this.approvers.approvals(100) };
+    return {
+      devices: await this.approvers.list(),
+      approvals: this.approvers.approvals(100),
+      ...(this.approvals ? { wakeMode: this.approvals.wakeMode() } : {}),
+    };
   }
 
   /**

@@ -23,6 +23,25 @@ export interface ApprovalDisplay {
   urgency?: 'high' | 'normal' | 'low';
   /** deny always among them, needing no signature. */
   actions: ApprovalAction[];
+  /** Optional redacted PNG preview (e.g. `press` approvals bound to `shot-sha256`). */
+  image?: { mime: 'image/png'; base64: string };
+}
+
+/** An in-flight approval request mirrored to subscribers (e.g. dither-chat). */
+export interface ApprovalWaiting {
+  id: string;
+  ask: string;
+  display: ApprovalDisplay;
+  expiresAt: number;
+  /** When true, only a `phone` device may sign this request (laptop `desk` signing is rejected). */
+  requirePhone?: boolean;
+}
+
+/** A waiting request ended without a device answer (expired, cancelled, or denied from the page). */
+export interface ApprovalEnded {
+  id: string;
+  outcome: 'expired' | 'cancelled' | 'denied';
+  message?: string | null;
 }
 
 export interface ApprovalDevice {
@@ -55,19 +74,28 @@ export const approvals = iface({
   },
   ops: {
     'approvals.devices': op('read', 'The paired devices, their kind and approval key', s.object({}), s.typed<{ devices: ApprovalDevice[] }>()),
+    'approvals.waiting': op('read', 'Approval requests currently waiting for an answer (catch-up on connect)', s.object({}), s.typed<{ items: ApprovalWaiting[] }>()),
     'approvals.ask': op(
       'write',
       'Send a request to every device with an approval key (the ask is the statement’s eight asker lines)',
-      s.object({ ask: s.string, display: s.typed<ApprovalDisplay>(), expiresAt: s.optional(s.number) }),
+      s.object({ ask: s.string, display: s.typed<ApprovalDisplay>(), expiresAt: s.optional(s.number), requirePhone: s.optional(s.boolean) }),
       s.typed<{ devices: number }>(),
     ),
     'approvals.cancel': op('write', 'Withdraw a request from every device', s.object({ id: s.string, reason: s.optional(s.string) }), s.object({})),
+    'approvals.deny': op(
+      'write',
+      'Deny a waiting request unsigned (from the page, with an optional message)',
+      s.object({ id: s.string, message: s.optional(s.nullable(s.string)) }),
+      s.typed<{ denied: boolean }>(),
+    ),
     'approvals.intent': op('write', 'Ask the desk signers that hold a request to sign this action (after your finger)', s.object({ id: s.string, action: s.string, message: s.optional(s.nullable(s.string)) }), s.typed<{ sent: number }>()),
     'approvals.answers': op('read', 'The answers given in the last day to these requests (catch-up after a gap)', s.object({ ids: s.array(s.string, 500) }), s.typed<{ answers: ApprovalAnswer[] }>()),
   },
   events: {
     hello: ev('The manager started', s.typed<Record<string, unknown>>(), true),
     status: ev("The account's state", s.typed<Record<string, unknown>>(), true),
+    'approvals.asked': ev('A new approval request is waiting for an answer', s.typed<ApprovalWaiting>()),
+    'approvals.ended': ev('A waiting approval request expired, was cancelled, or was denied', s.typed<ApprovalEnded>()),
     'approvals.answer': ev('A device answered a request (or refused it: ok false)', s.typed<ApprovalAnswer>()),
   },
 });

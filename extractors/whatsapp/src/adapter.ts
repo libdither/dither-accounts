@@ -615,6 +615,34 @@ export class WhatsAppAdapter {
     this.groupFetch.set(jid, p);
   }
 
+  private rosterSent = new Map<string, string>();
+  private emitRoster(g: WaGroup) {
+    if (!g.participants.length) return;
+    const seen = new Set<string>();
+    const members: P.MemberFact[] = [];
+    for (const p of g.participants) {
+      const who = this.mapper.who(p.jid);
+      if (!who || seen.has(who)) continue;
+      seen.add(who);
+      const caps: P.MemberCapability[] = p.superAdmin ? ['owner', 'admin', 'approveJoins'] : p.admin ? ['admin', 'approveJoins'] : [];
+      members.push({ who, rank: p.superAdmin ? 110 : p.admin ? 100 : 0, capabilities: caps });
+    }
+    if (!members.length) return;
+    const sig = JSON.stringify(members);
+    if (this.rosterSent.get(g.jid) === sig) return;
+    this.rosterSent.set(g.jid, sig);
+    for (const m of members) if (m.capabilities?.length) this.publish(m.who);
+    this.host.emit({
+      t: 'members',
+      target: { kind: g.isParent ? 'space' : 'conversation', nativeId: g.jid },
+      source: 'roster',
+      complete: true,
+      adminsComplete: true,
+      total: g.count || members.length,
+      members,
+    });
+  }
+
   private putGroup(g: WaGroup) {
     this.groups.set(g.jid, { g, at: Date.now() });
     if (g.addressing) this.state.set(`addr:${g.jid}`, g.addressing);
@@ -632,6 +660,7 @@ export class WhatsAppAdapter {
       if (saved) this.state.set(`patch:${g.jid}`, null);
       this.putChat(g.jid, g.jid, { ...conversation, ...keep, ...(saved ? JSON.parse(saved) : {}) }, cur?.lastTs ?? 0);
     }
+    this.emitRoster(g);
   }
 
   private groupChange(ev: Extract<BridgeEvent, { t: 'group_change' }>) {

@@ -18,7 +18,7 @@ import { createGroupProblem, STICKER_PAGE_PACKS } from '@dither-chat/protocol';
 import { gifLimitOf, gifPageOf, stickerPageOf, voiceOut } from './media.ts';
 import type { BridgeUp, HookCommand, PageState, RawAbout, RawAddRecipients, RawCreateGroupDM, RawChannel, RawEmoji, RawFriend, RawGuild, RawInvite, RawJoin, RawPerson, RawProfile, RawGifPage, RawStickerPage, RawUser } from './discord-types.ts';
 import { addCapabilities, addCommand, answerCommand, answerOutcome, friendOutcome, invitePreview, isRelationshipEvent, isRequestEvent, joinOutcome, personPreview, RELATIONSHIP_EVENTS, relationshipEvents, relationshipsEvent, removeCommand, removeOutcome, requestsEvent, resolveCommand, snapshotRelationships, snapshotRequests } from './add.ts';
-import { aboutSeenMembers, aboutUsers, addPlan, configurePlan, mapAbout, NOT_GROUP, withChange, withRecipients } from './about.ts';
+import { aboutRoles, aboutSeenMembers, aboutUsers, addPlan, configurePlan, mapAbout, NOT_GROUP, withChange, withRecipients } from './about.ts';
 import { mapMentionables, mentionablesCommand, mentionCapabilities, type RawMentionables } from './mentionables.ts';
 import { checkBio, mapProfile, profileUsers } from './profile.ts';
 import { bansOutcome, clearPlan, moderatePlan, withModeration } from './moderation.ts';
@@ -1124,6 +1124,8 @@ function pictureDataUri(url: unknown): string {
 async function readAbout(target: P.AboutTarget): Promise<RawAbout> {
   const raw = await bridge.request<RawAbout>({ kind: 'about', target: target.kind, id: target.nativeId }, 15_000);
   for (const ev of userFacts(aboutUsers(raw), st)) hub.emit(ev);
+  const roles = aboutRoles(raw);
+  if (roles) hub.emit({ t: 'roles', target: { kind: 'space', nativeId: roles.guildId }, roles: roles.roles });
   // The members it had loaded anyway, passively: the hub keeps them only with its adversarial members setting.
   const seen = aboutSeenMembers(raw);
   if (seen) for (const ev of seenMembers(seen.guildId, seen.members, st, { total: seen.total })) hub.emit(ev);

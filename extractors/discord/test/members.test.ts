@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { aboutSeenMembers } from '../src/about.ts';
+import { aboutRoles, aboutSeenMembers } from '../src/about.ts';
 import { messageEvents, newState, seenMembers, translateDispatch } from '../src/ingest.ts';
 import type { RawAbout, RawMessage } from '../src/discord-types.ts';
 
@@ -101,13 +101,24 @@ describe("the About's loaded members", () => {
     can: {},
   };
 
-  test('role names, @everyone left out, and the member count', () => {
-    expect(aboutSeenMembers(raw)).toEqual({ guildId: GUILD, members: [{ user: alice, roles: ['Mod'] }, { user: bob, roles: [] }], total: 340 });
+  test('role names, role ids, @everyone left out, and the member count', () => {
+    expect(aboutRoles(raw)).toEqual({ guildId: GUILD, roles: [{ id: '1', name: 'Mod', position: 2 }] });
+    expect(aboutSeenMembers(raw)).toEqual({
+      guildId: GUILD,
+      members: [
+        { user: alice, roles: ['Mod'], role_ids: ['1'] },
+        { user: bob, roles: [], role_ids: [] },
+      ],
+      total: 340,
+    });
     const st = state();
     const s = aboutSeenMembers(raw)!;
     expect(members(seenMembers(s.guildId, s.members, st, { total: s.total }))).toEqual([
-      { t: 'members', space: GUILD, source: 'seen', members: [{ who: ALICE, roles: ['Mod'] }, { who: BOB, roles: [] }], total: 340 },
+      { t: 'members', space: GUILD, source: 'seen', members: [{ who: ALICE, roles: ['Mod'], roleIds: ['1'] }, { who: BOB, roles: [], roleIds: [] }], total: 340 },
     ]);
+    // Clearing a previously set nickname sends explicit null.
+    expect(members(seenMembers(GUILD, [{ user: bob, nick: 'bobby' }], st))).toEqual([{ t: 'members', space: GUILD, source: 'seen', members: [{ who: BOB, nick: 'bobby' }] }]);
+    expect(members(seenMembers(GUILD, [{ user: bob, nick: null }], st))).toEqual([{ t: 'members', space: GUILD, source: 'seen', members: [{ who: BOB, nick: null }] }]);
   });
 
   test('not a server: nothing', () => {

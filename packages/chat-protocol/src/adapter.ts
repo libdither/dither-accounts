@@ -232,16 +232,55 @@ export interface IdentityFact {
   sameAs?: string;
 }
 
-/** Someone seen as a member of a space. The identity fact for `who` is emitted first. */
+/** Normalized member/role capabilities understood across networks. */
+export type MemberCapability = 'owner' | 'admin' | 'approveJoins' | 'moderate' | 'manageMessages' | 'manageRoles' | 'timeout';
+
+export const MEMBER_CAPABILITIES: readonly MemberCapability[] = ['owner', 'admin', 'approveJoins', 'moderate', 'manageMessages', 'manageRoles', 'timeout'];
+
+/** One role definition in a space or conversation (Discord guild role, Zulip group, Matrix level, etc.). */
+export interface PlaceRoleFact {
+  /** Native role id (Discord role snowflake, Zulip group id, or well-known key like 'owner' / 'admin'). */
+  id: string;
+  name: string;
+  /** CSS hex colour ('#rrggbb'), when the role has one. */
+  color?: string | null;
+  /** Sort/hierarchy position: higher is more senior (Discord position, Matrix power level, 110 owner / 100 admin). */
+  position?: number;
+  iconUrl?: MediaUrl | null;
+  emoji?: string | null;
+  hoist?: boolean;
+  managed?: boolean;
+  capabilities?: MemberCapability[];
+}
+
+/** Someone seen or listed as a member of a space or conversation. The identity fact for `who` is emitted first. */
 export interface MemberFact {
   /** Native identity id. */
   who: string;
-  /** ms epoch: when they joined the space, where the network says. */
+  /** ms epoch: when they joined the place, where the network says. */
   joinedAt?: number;
-  /** Role names in the space. */
+  /** Role names in the space (legacy; prefer `roleIds` alongside a `roles` event when the place has a role catalog). */
   roles?: string[];
-  /** Their nickname in the space. */
-  nick?: string;
+  /** Native role ids referencing the place's `PlaceRoleFact` catalog (e.g. Discord role snowflakes). `[]` clears roles. */
+  roleIds?: string[];
+  /** Effective numeric power/standing (Matrix power level, 110 owner, 100 admin, 50 mod, 0 member). `null` clears. */
+  rank?: number | null;
+  /** Normalized capabilities held directly by this member (e.g. Signal admin, Telegram adminRights, Matrix answersKnocks). `[]` clears. */
+  capabilities?: MemberCapability[];
+  /** Their nickname or per-place display name. `null` clears a previously stored nickname. */
+  nick?: string | null;
+  /** Per-place avatar (Discord server avatar, Matrix room avatar). `null` clears. */
+  avatarUrl?: MediaUrl | null;
+  /** Per-place member label (Signal member label, Telegram custom admin title). `null` clears. */
+  label?: { text?: string; emoji?: string } | null;
+  /** ms epoch: timed out / muted until then (Discord timeout, Telegram restriction). `null` clears. */
+  timedOutUntil?: number | null;
+  /** ms epoch: boosting this server since then (Discord premium_since). `null` clears. */
+  boostingSince?: number | null;
+  /** Network-specific bitmask flags (e.g. pending membership screening). */
+  flags?: number;
+  /** Extensible network-specific metadata bag. `null` clears. */
+  extra?: Record<string, unknown> | null;
 }
 
 export interface SpaceRef {
@@ -579,16 +618,33 @@ export type AdapterEvent =
    */
   | { t: 'presence'; who: string; state: 'online' | 'idle' | 'dnd' | 'offline'; devices?: ('desktop' | 'mobile' | 'web')[]; ts?: number }
   /**
-   * People seen as members of a space (a Discord guild's native id).
-   * - source 'seen' (passive): members the network's client loaded anyway (the member list in view, message
-   *   authors' member objects, chunks it asked for itself). It makes no request of its own.
-   * - source 'walk' (active): members from a walk of the member list: an index job's `walkMembers` (hub jobs.ts).
-   * `total`: the network's member count, and `online` its online count, when known. `complete`: this walk reached
-   * the end of what the network will list. For a big Discord guild that may be only the online members, so complete
-   * means "all the network shows", not "everyone".
-   * Batches: at most 500 members per event. Kept only with the adversarial `members` setting on (docs/history.md).
+   * Role definitions for a space or conversation (Discord guild roles, Zulip groups, etc.): replaces the place's
+   * catalog. `[]` means no custom roles. Always kept (place metadata, not member tracking).
    */
-  | { t: 'members'; space: string; members: MemberFact[]; source: 'seen' | 'walk'; total?: number; online?: number; complete?: boolean; ts?: number }
+  | { t: 'roles'; target: { kind: 'space' | 'conversation'; nativeId: string }; roles: PlaceRoleFact[]; ts?: number }
+  /**
+   * Members of a space or conversation.
+   * - `target`: `{ kind: 'space' | 'conversation', nativeId }`, or legacy `space` (equivalent to `{ kind: 'space', nativeId: space }`).
+   * - source `'roster'`: authoritative group/room roster or admin list (Signal, WhatsApp, Matrix, Telegram). Always kept.
+   * - source `'seen'` (passive) / `'walk'` (active): Discord/Zulip big-space tracking; kept when adversarial `members` is on (or `'walk'`).
+   * `total`: the network's member count, and `online` its online count, when known. `complete`: for `'roster'`, this
+   * event carries the full current roster (absent members are removed); for `'walk'`, reached the end of what the network
+   * will list. `adminsComplete`: all admins/approvers for this place are included in `members` (even when non-admins are
+   * omitted). `removed`: native identity ids that left or were removed.
+   */
+  | {
+      t: 'members';
+      space?: string;
+      target?: { kind: 'space' | 'conversation'; nativeId: string };
+      members: MemberFact[];
+      source: 'roster' | 'seen' | 'walk';
+      total?: number;
+      online?: number;
+      complete?: boolean;
+      adminsComplete?: boolean;
+      removed?: string[];
+      ts?: number;
+    }
   /** Someone else got, read or played (a voice note, a video) these messages. Matrix: read up to the last of them. */
   | { t: 'receipt'; conversation: string; messages: string[]; who: string; state: ReceiptState; ts: number }
   /**

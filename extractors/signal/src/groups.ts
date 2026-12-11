@@ -15,9 +15,40 @@ const ids = (list: { uuid?: string | null }[] | undefined) => [...new Set((list 
 export const ONLY_ADMINS = 'Only admins can do this.';
 export const ENDED = 'This group has been ended.';
 
+function adminIds(g: SigGroup): string[] {
+  const members = g.members ?? [];
+  const list = members.some((m) => typeof m.isAdmin === 'boolean') ? members.filter((m) => m.isAdmin) : (g.admins ?? []);
+  return ids(list);
+}
+
 /** Is this ACI an admin of the group, as listGroups says now? */
 export function isAdmin(g: SigGroup, aci: string): boolean {
-  return (g.members ?? []).some((m) => lc(m.uuid) === aci && m.isAdmin);
+  return adminIds(g).includes(aci);
+}
+
+/** Authoritative member roster for a Signal group: admin capabilities + member labels. */
+export function groupRoster(g: SigGroup): P.MemberFact[] {
+  const admins = new Set(adminIds(g));
+  const seen = new Set<string>();
+  const out: P.MemberFact[] = [];
+  for (const m of g.members ?? []) {
+    const aci = lc(m.uuid);
+    if (!aci || seen.has(aci)) continue;
+    seen.add(aci);
+    const admin = admins.has(aci);
+    out.push({
+      who: aci,
+      rank: admin ? 100 : 0,
+      capabilities: admin ? ['admin', 'approveJoins'] : [],
+      label: labelOf(m) ?? null,
+    });
+  }
+  for (const aci of admins) {
+    if (seen.has(aci)) continue;
+    seen.add(aci);
+    out.push({ who: aci, rank: 100, capabilities: ['admin', 'approveJoins'], label: null });
+  }
+  return out;
 }
 
 /** Why this account can do nothing in the group, or null. */

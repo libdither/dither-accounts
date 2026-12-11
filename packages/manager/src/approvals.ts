@@ -17,7 +17,7 @@
  *   message.
  */
 import { type Action, answerText, type Ask, checkRequest, type Display, fingerprint, MAX_MESSAGE, messageHash, verifySignature } from '@dither-accounts/approval';
-import { type ApprovalAnswer, type ApprovalDevice, approvals } from '@dither-accounts/interfaces';
+import { type ApprovalAnswer, type ApprovalDevice, type ApprovalEnded, type ApprovalWaiting, approvals } from '@dither-accounts/interfaces';
 import type { Approvers } from './approvers.ts';
 import { newToken, type Store } from './db.ts';
 import { type Kind, kindOf } from './kinds.ts';
@@ -31,8 +31,14 @@ export const APPROVER_LABEL = 'Approvers';
 export const KEEP_ANSWERS_MS = 86_400_000;
 /** At most this many requests wait at once. */
 export const MAX_HELD = 200;
+/** Delay before waking an offline phone when a desk signer and dither-chat subscriber are both online (smart wake mode). */
+export const DESK_WAKE_DELAY_MS = 20_000;
 /** setTimeout's longest wait; a later expiry re-arms. */
 const MAX_TIMER = 2 ** 31 - 1;
+const WAKE_MODE_KV = 'approver_wake_mode';
+
+export type WakeMode = 'smart' | 'always' | 'chat-only';
+export const WAKE_MODES = new Set<WakeMode>(['smart', 'always', 'chat-only']);
 
 /** The built-in kind: no directory, no entry, never started. */
 export function approverKind(): Kind {
@@ -44,12 +50,15 @@ interface Held {
   askText: string;
   ask: Ask;
   display: Display;
+  /** When true, only `phone` devices receive and may sign this request. */
+  requirePhone: boolean;
   /** Devices holding it on their current link. */
   sentTo: Set<string>;
   /** Devices that refused it or said it expired: it is not sent to them again. */
   doneBy: Set<string>;
   sent: boolean;
   timer: Timer;
+  wakeTimer?: Timer;
 }
 
 const fail = (code: 'invalid' | 'limited', message: string, status?: number): never => {
@@ -59,7 +68,7 @@ const REFUSALS = new Set(['expired', 'refused', 'error']);
 
 export type InternalApprovalOutcome =
   | { kind: 'answer'; answer: ApprovalAnswer }
-  | { kind: 'ended'; outcome: 'expired' | 'cancelled' };
+  | { kind: 'ended'; outcome: 'expired' | 'cancelled' | 'denied'; message?: string | null };
 
 export class Approvals {
   private held = new Map<string, Held>();
@@ -71,7 +80,7 @@ export class Approvals {
     private router: Router,
     private sup: Supervisor,
     private approvers: Approvers,
-    private opts: { dataDir: string; keepMs?: number },
+    private opts: { dataDir: string; keepMs?: number; wakeDelayMs?: number },
   ) {}
 
   /** Makes the account if it is missing, answers its operations, hears the links, says it is online. */
@@ -107,7 +116,10 @@ export class Approvals {
   stop() {
     this.on = false;
     this.approvers.hooks = null;
-    for (const h of this.held.values()) clearTimeout(h.timer);
+    for (const h of this.held.values()) {
+      clearTimeout(h.timer);
+      if (h.wakeTimer) clearTimeout(h.wakeTimer);
+    }
     for (const [id, set] of this.waiters) {
       for (const cb of set) cb({ kind: 'ended', outcome: 'cancelled' });
       this.waiters.delete(id);
@@ -115,11 +127,22 @@ export class Approvals {
     this.held.clear();
   }
 
+  wakeMode(): WakeMode {
+    const v = this.store.getKv(WAKE_MODE_KV);
+    return v && WAKE_MODES.has(v as WakeMode) ? (v as WakeMode) : 'smart';
+  }
+
+  setWakeMode(mode: WakeMode) {
+    if (!WAKE_MODES.has(mode)) throw new Error(`wakeMode must be one of ${[...WAKE_MODES].join(', ')}`);
+    this.store.setKv(WAKE_MODE_KV, mode);
+    this.approvers.changed();
+  }
+
   /**
-   * Internal manager helper: dispatches an approval ask to all paired approver devices and resolves when a device
-   * answers (approved or denied), the ask expires, or `signal` aborts.
+   * Internal manager helper: dispatches an approval ask to eligible paired approver devices (and mirrors it to
+   * subscribers like dither-chat) and resolves when answered, denied, expired, or aborted.
    */
-  askAndWait(askText: string, display: Display, opts?: { signal?: AbortSignal }): Promise<InternalApprovalOutcome> {
+  askAndWait(askText: string, display: Display, opts?: { signal?: AbortSignal; requirePhone?: boolean }): Promise<InternalApprovalOutcome> {
     const checked = checkRequest({ ask: askText, display });
     if (typeof checked === 'string') return Promise.reject(new CallFailure({ code: 'invalid', message: checked }));
     const id = checked.ask.id;
@@ -144,7 +167,7 @@ export class Approvals {
       if (opts?.signal?.aborted) return onAbort();
       opts?.signal?.addEventListener('abort', onAbort, { once: true });
     });
-    const res = this.ask({ ask: askText, display });
+    const res = this.ask({ ask: askText, display, ...(opts?.requirePhone ? { requirePhone: true } : {}) });
     if (res.answered) {
       const row = this.store.one<{ answer: string }>('SELECT answer FROM approval_answer WHERE id = ?', id);
       if (row) {
@@ -161,17 +184,25 @@ export class Approvals {
     return this.opts.keepMs ?? KEEP_ANSWERS_MS;
   }
 
+  private get wakeDelayMs() {
+    return this.opts.wakeDelayMs ?? DESK_WAKE_DELAY_MS;
+  }
+
   // ---------------------------------------------------------------- operations
 
   async handle(op: string, input: Record<string, unknown>): Promise<unknown> {
     switch (op) {
       case 'approvals.devices':
         return { devices: this.devices() };
+      case 'approvals.waiting':
+        return { items: this.waiting() };
       case 'approvals.ask':
         return this.ask(input);
       case 'approvals.cancel':
         this.cancel(String(input.id), 'cancelled');
         return {};
+      case 'approvals.deny':
+        return this.deny(String(input.id), input.message);
       case 'approvals.intent':
         return this.intent(String(input.id), String(input.action), input.message);
       case 'approvals.answers': {
@@ -189,11 +220,22 @@ export class Approvals {
     return this.approvers.all().map((d) => ({ id: d.id, name: d.name, kind: d.kind ?? null, approvalKey: d.approvalKey ?? null, fingerprint: d.approvalKey ? fingerprint(d.approvalKey) : null, online: this.approvers.online(d.id) }));
   }
 
+  waiting(): ApprovalWaiting[] {
+    const out: ApprovalWaiting[] = [];
+    for (const h of this.held.values()) out.push(this.waitingOf(h));
+    return out;
+  }
+
+  private waitingOf(h: Held): ApprovalWaiting {
+    return { id: h.id, ask: h.askText, display: h.display, expiresAt: h.ask.expires, ...(h.requirePhone ? { requirePhone: true } : {}) };
+  }
+
   private ask(input: Record<string, unknown>): { devices: number; answered?: true } {
     const checked = checkRequest({ ask: input.ask, display: input.display });
     if (typeof checked === 'string') return fail('invalid', checked);
     const { ask, display } = checked;
     if (input.expiresAt !== undefined && input.expiresAt !== ask.expires) return fail('invalid', 'expiresAt is not the ask’s expires');
+    const requirePhone = input.requirePhone === true;
     const text = input.ask as string;
     // Asked again (an app that lost its answer, or this manager restarted): the same request, never another.
     if (this.store.one('SELECT 1 FROM approval_answer WHERE id = ?', ask.id)) return { devices: 0, answered: true };
@@ -213,13 +255,45 @@ export class Approvals {
       ask.kind,
       now,
     );
-    const h: Held = { id: ask.id, askText: text, ask, display, sentTo: new Set(), doneBy: new Set(), sent: false, timer: this.arm(ask.id, ask.expires) };
+    const h: Held = { id: ask.id, askText: text, ask, display, requirePhone, sentTo: new Set(), doneBy: new Set(), sent: false, timer: this.arm(ask.id, ask.expires) };
     this.held.set(h.id, h);
     for (const d of this.approvers.all()) {
       if (!d.approvalKey) continue;
-      if (!this.deliver(h, d.id) && !this.approvers.online(d.id)) this.approvers.wakeUp(d.id);
+      this.deliver(h, d.id);
     }
+    this.schedulePhoneWake(h);
+    if (this.on) this.router.event(APPROVER_ID, { t: 'approvals.asked', ...this.waitingOf(h) });
     return { devices: h.sentTo.size };
+  }
+
+  /**
+   * Decides whether/when to send a direct UnifiedPush wake to offline phones.
+   * - `chat-only`: never send direct UnifiedPush wakes (dither-chat owns all notifications & filtering).
+   * - `smart` (default): if a desk signer is online, allowed for this request, and a subscriber (dither-chat) is
+   *   connected, delay waking offline phones so answering on the laptop never buzzes the phone.
+   * - `always`: wake offline phones immediately.
+   */
+  private schedulePhoneWake(h: Held) {
+    const mode = this.wakeMode();
+    if (mode === 'chat-only') return;
+    const hasOfflinePhone = this.approvers.all().some((d) => !!d.approvalKey && (d.kind ?? 'phone') === 'phone' && !this.approvers.online(d.id));
+    if (!hasOfflinePhone) return;
+    const hasDeskHeld = !h.requirePhone && [...h.sentTo].some((id) => this.approvers.device(id)?.kind === 'desk');
+    const delay = mode === 'smart' && hasDeskHeld && this.router.hasOnlineSubscriber(APPROVER_ID, 'approvals') && this.wakeDelayMs > 0;
+    if (delay) {
+      h.wakeTimer = setTimeout(() => {
+        if (this.held.get(h.id) === h) this.wakeOfflinePhones(h);
+      }, this.wakeDelayMs);
+    } else {
+      this.wakeOfflinePhones(h);
+    }
+  }
+
+  private wakeOfflinePhones(h: Held) {
+    for (const d of this.approvers.all()) {
+      if (!d.approvalKey || (d.kind ?? 'phone') !== 'phone') continue;
+      if (!h.sentTo.has(d.id) && !h.doneBy.has(d.id) && !this.approvers.online(d.id)) this.approvers.wakeUp(d.id);
+    }
   }
 
   private arm(id: string, expires: number): Timer {
@@ -236,7 +310,10 @@ export class Approvals {
 
   /** To one device, when it may have it and its link is ready for it (keys checked); whether it went now. */
   private deliver(h: Held, device: string): boolean {
-    if (h.sentTo.has(device) || h.doneBy.has(device) || !this.approvers.device(device)?.approvalKey || !this.approvers.keyedOnline(device)) return false;
+    const dev = this.approvers.device(device);
+    if (!dev?.approvalKey || !this.approvers.keyedOnline(device)) return false;
+    if (h.requirePhone && dev.kind !== 'phone') return false;
+    if (h.sentTo.has(device) || h.doneBy.has(device)) return false;
     const sent = this.approvers.send(device, { t: 'request', id: h.id, op: 'approve', ask: h.askText, display: h.display, expiresAt: h.ask.expires });
     if (!sent) return false;
     h.sentTo.add(device);
@@ -253,10 +330,22 @@ export class Approvals {
     if (h) this.end(h, outcome, null);
   }
 
+  /** Unsigned denial from a trusted UI (e.g. dither-chat page), even when no desk signer is online. */
+  private deny(id: string, message: unknown): { denied: boolean } {
+    const h = this.held.get(id);
+    if (!h) return { denied: false };
+    if (message != null && (typeof message !== 'string' || message.length > MAX_MESSAGE)) return fail('invalid', `a message is at most ${MAX_MESSAGE} characters`);
+    const msg = typeof message === 'string' && message.trim() ? message.trim() : null;
+    this.end(h, 'denied', null, msg);
+    return { denied: true };
+  }
+
   private intent(id: string, action: string, message: unknown): { sent: number } {
     const h = this.held.get(id);
     if (!h) return fail('invalid', `no request ${id.slice(0, 40)} waits here`, 404);
-    if (!h.display.actions.some((a) => a.id === action)) return fail('invalid', `${action.slice(0, 40)} is not one of its actions`);
+    const def = h.display.actions.find((a) => a.id === action);
+    if (!def) return fail('invalid', `${action.slice(0, 40)} is not one of its actions`);
+    if (h.requirePhone && def.needs === 'signed') return fail('invalid', 'this approval requires your phone (laptop signing is disabled for it)', 409);
     if (message != null && (typeof message !== 'string' || message.length > MAX_MESSAGE)) return fail('invalid', `a message is at most ${MAX_MESSAGE} characters`);
     let sent = 0;
     for (const d of h.sentTo) if (this.approvers.device(d)?.kind === 'desk' && this.approvers.send(d, { t: 'intent', id, action, message: message || null })) sent++;
@@ -264,18 +353,23 @@ export class Approvals {
   }
 
   /** It ends: cancelled on every device holding it (but the one that answered), audited, forgotten. */
-  private end(h: Held, outcome: string, by: { device: string; action: string } | null) {
+  private end(h: Held, outcome: string, by: { device: string; action: string } | null, message: string | null = null) {
     clearTimeout(h.timer);
+    if (h.wakeTimer) clearTimeout(h.wakeTimer);
     this.held.delete(h.id);
     for (const d of h.sentTo) if (d !== by?.device) this.approvers.send(d, { t: 'cancel', id: h.id });
-    this.store.run('UPDATE approval SET outcome = ?, message = ?, device = ?, decided_at = ? WHERE id = ?', outcome, by?.action ?? null, by?.device ?? '', Date.now(), h.id);
+    this.store.run('UPDATE approval SET outcome = ?, message = ?, device = ?, decided_at = ? WHERE id = ?', outcome, by?.action ?? message ?? null, by?.device ?? '', Date.now(), h.id);
     this.router.count('approver', APPROVER_ID, 'approve', outcome);
     this.approvers.changed();
-    if (!by && (outcome === 'expired' || outcome === 'cancelled')) {
+    if (!by && (outcome === 'expired' || outcome === 'cancelled' || outcome === 'denied')) {
+      if (this.on) {
+        const ev: ApprovalEnded = { id: h.id, outcome, ...(message ? { message } : {}) };
+        this.router.event(APPROVER_ID, { t: 'approvals.ended', ...ev });
+      }
       const set = this.waiters.get(h.id);
       if (set) {
         this.waiters.delete(h.id);
-        for (const cb of set) cb({ kind: 'ended', outcome });
+        for (const cb of set) cb({ kind: 'ended', outcome, ...(message ? { message } : {}) });
       }
     }
   }
@@ -314,6 +408,7 @@ export class Approvals {
     }
     const action: Action | undefined = h.display.actions.find((a) => a.id === m.action);
     if (!action) return drop('an action it was not offered');
+    if (h.requirePhone && dev.kind !== 'phone' && action.needs === 'signed') return drop('this request requires a phone device');
     if (m.message != null && (typeof m.message !== 'string' || m.message.length > MAX_MESSAGE)) return drop(`a message over ${MAX_MESSAGE} characters`);
     const message = (m.message as string | null | undefined) || null;
     const signature = typeof m.signature === 'string' && m.signature ? m.signature : null;

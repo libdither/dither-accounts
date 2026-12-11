@@ -1777,7 +1777,7 @@
     }
    },
    "browser.confirmPress": {
-    "input": "{ ref: string; tabId?: number; reason?: string; waitSec?: number }",
+    "input": "{ ref: string; tabId?: number; reason?: string; waitSec?: number; requirePhone?: boolean }",
     "output": "{\n  button: string;\n  shotSha256: string;\n  approvedBy: string;\n  tabId: number;\n  url: string;\n  title: string;\n  challenge: null | string;\n}",
     "example": {
      "ref": ""
@@ -1818,8 +1818,13 @@
     "output": "{ devices: ApprovalDevice[] }",
     "example": {}
    },
+   "approvals.waiting": {
+    "input": "{}",
+    "output": "{ items: ApprovalWaiting[] }",
+    "example": {}
+   },
    "approvals.ask": {
-    "input": "{ ask: string; display: ApprovalDisplay; expiresAt?: number }",
+    "input": "{ ask: string; display: ApprovalDisplay; requirePhone?: boolean; expiresAt?: number }",
     "output": "{ devices: number }",
     "example": {
      "ask": "",
@@ -1836,6 +1841,13 @@
    "approvals.cancel": {
     "input": "{ id: string; reason?: string }",
     "output": "{}",
+    "example": {
+     "id": ""
+    }
+   },
+   "approvals.deny": {
+    "input": "{ id: string; message?: null | string }",
+    "output": "{ denied: boolean }",
     "example": {
      "id": ""
     }
@@ -1859,13 +1871,16 @@
   "events": {
    "hello": "Record<string, unknown>",
    "status": "Record<string, unknown>",
+   "approvals.asked": "{\n  id: string;\n  ask: string;\n  display: ApprovalDisplay;\n  expiresAt: number;\n  /** When true, only a `phone` device may sign this request (laptop `desk` signing is rejected). */\n  requirePhone?: boolean;\n}",
+   "approvals.ended": "{ id: string; outcome: \"cancelled\" | \"expired\" | \"denied\"; message?: null | string }",
    "approvals.answer": "{\n  id: string;\n  ok: true;\n  action: string;\n  message: null | string;\n  signed: number;\n  signature?: string;\n  statement?: string;\n  device: string;\n  deviceName: string;\n  deviceKind: \"phone\" | \"desk\";\n}\n| { id: string; ok: false; reason: string; message?: string; device: string; deviceName: string }"
   },
   "defs": {
    "ApprovalAction": "type ApprovalAction = { id: string; label?: string; needs: \"signed\" | \"any\" };",
    "ApprovalAnswer": "/** A device's answer. `signed` is the statement's `signed` line (ms since the epoch) whether or not there is a */\ntype ApprovalAnswer = {\n  id: string;\n  ok: true;\n  action: string;\n  message: null | string;\n  signed: number;\n  signature?: string;\n  statement?: string;\n  device: string;\n  deviceName: string;\n  deviceKind: \"phone\" | \"desk\";\n}\n| { id: string; ok: false; reason: string; message?: string; device: string; deviceName: string };",
    "ApprovalDevice": "type ApprovalDevice = {\n  id: string;\n  name: string;\n  /** `phone` or `desk`; null until its keys frame came. */\n  kind: null | \"phone\" | \"desk\";\n  /** Its approval key's SPKI, base64; null until its keys frame came. */\n  approvalKey: null | string;\n  fingerprint: null | string;\n  online: boolean;\n};",
-   "ApprovalDisplay": "/** What a device shows; its hashes are in the ask (payload-sha256, display-sha256). */\ntype ApprovalDisplay = {\n  kind: string;\n  asker: string;\n  /** One line, at most 200 characters, as it was hashed. */\n  title: string;\n  body: string;\n  payload: string;\n  urgency?: \"normal\" | \"high\" | \"low\";\n  /** deny always among them, needing no signature. */\n  actions: ApprovalAction[];\n};"
+   "ApprovalDisplay": "/** What a device shows; its hashes are in the ask (payload-sha256, display-sha256). */\ntype ApprovalDisplay = {\n  kind: string;\n  asker: string;\n  /** One line, at most 200 characters, as it was hashed. */\n  title: string;\n  body: string;\n  payload: string;\n  urgency?: \"normal\" | \"high\" | \"low\";\n  /** deny always among them, needing no signature. */\n  actions: ApprovalAction[];\n  /** Optional redacted PNG preview (e.g. `press` approvals bound to `shot-sha256`). */\n  image?: { mime: \"image/png\"; base64: string };\n};",
+   "ApprovalWaiting": "/** An in-flight approval request mirrored to subscribers (e.g. dither-chat). */\ntype ApprovalWaiting = {\n  id: string;\n  ask: string;\n  display: ApprovalDisplay;\n  expiresAt: number;\n  /** When true, only a `phone` device may sign this request (laptop `desk` signing is rejected). */\n  requirePhone?: boolean;\n};"
   }
  },
  "test.echo": {

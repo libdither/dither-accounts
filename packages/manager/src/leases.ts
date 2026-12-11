@@ -82,6 +82,19 @@ function urlMatchesPrefix(urlRaw: unknown, prefix: string): boolean {
   }
 }
 
+/** Operations whose leases require a phone approval (laptop `desk` signing is rejected). */
+const PHONE_ONLY_LEASE_OPS = new Set([
+  'privacy.cards.create',
+  'privacy.cards.update',
+  'privacy.cards.state',
+  'privacy.cards.close',
+  'privacy.cards.reveal',
+  'browser.fillCard',
+]);
+
+export const leaseRequiresPhone = (ops: readonly string[], maxCents?: number | null): boolean =>
+  (maxCents !== null && maxCents !== undefined) || ops.some((op) => PHONE_ONLY_LEASE_OPS.has(op));
+
 export class Leases {
   private pendingByApp = new Map<string, number>();
   private recentRequests = new Map<string, number[]>();
@@ -187,6 +200,9 @@ export class Leases {
 
     const scope = this.validateScope(res.lease.account, res.lease.interface, res.lease.ops);
     if (typeof scope === 'string') return { ok: false, status: 400, error: scope };
+    if (leaseRequiresPhone(scope.ops, res.lease.maxCents) && res.device.kind !== 'phone') {
+      return { ok: false, status: 403, error: 'this lease requires a phone approval (laptop signing is disabled for financial/card operations)' };
+    }
 
     // Anti-replay check + atomic insert inside one transaction.
     const id = newId('lse');
@@ -335,8 +351,12 @@ export class Leases {
         ],
       };
 
-      const outcome = await this.approvals.askAndWait(ask, display, { signal });
+      const requirePhone = leaseRequiresPhone(scope.ops, raw.maxCents);
+      const outcome = await this.approvals.askAndWait(ask, display, { signal, requirePhone });
       if (outcome.kind === 'ended') {
+        if (outcome.outcome === 'denied') {
+          return { ok: false, status: 403, outcome: 'denied', message: outcome.message ? `denied: ${outcome.message}` : 'lease request was denied' };
+        }
         return {
           ok: false,
           status: outcome.outcome === 'expired' ? 408 : 499,

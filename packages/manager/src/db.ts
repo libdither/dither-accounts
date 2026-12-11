@@ -204,6 +204,14 @@ export class Store {
     return this.one<{ value: string }>('SELECT value FROM kv WHERE key = ?', key)!.value;
   }
 
+  getKv(key: string): string | null {
+    return this.one<{ value: string }>('SELECT value FROM kv WHERE key = ?', key)?.value ?? null;
+  }
+
+  setKv(key: string, value: string) {
+    this.run('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)', key, value);
+  }
+
   /** A manager setting kept here (a choice made on the page): its value, or null when none is set. */
   setting(key: string): string | null {
     return this.one<{ value: string }>('SELECT value FROM kv WHERE key = ?', `setting:${key}`)?.value ?? null;

@@ -39,6 +39,8 @@ export interface ManagerOpts {
   approverRequestMs?: number;
   /** Tests only: how long approvals' answers are kept for approvals.answers (a day). */
   approvalAnswersMs?: number;
+  /** Tests only: delay before waking offline phones in smart wake mode (default 20 s). */
+  approvalWakeDelayMs?: number;
   /** Tests only: poll interval for browser.waitClear (default 1000 ms). */
   brokerPollMs?: number;
   /**
@@ -249,7 +251,7 @@ export async function createManager(o: ManagerOpts): Promise<Manager> {
   const pageUrl = /^https?:\/\/(localhost|127\.[\d.]+|\[::1\])(:\d+)?$/.test(publicUrl) ? null : publicUrl;
   notices = new Notices(store, router, sup, { dataDir: o.dataDir, publicUrl: pageUrl, times: o.noticeTimes });
   notices.start();
-  const approvals = new Approvals(store, router, sup, approvers, { dataDir: o.dataDir, keepMs: o.approvalAnswersMs });
+  const approvals = new Approvals(store, router, sup, approvers, { dataDir: o.dataDir, keepMs: o.approvalAnswersMs, wakeDelayMs: o.approvalWakeDelayMs });
   approvals.start();
   const leases = new Leases(store, kinds, approvers, approvals, { onChange: () => router.accountsChanged() });
   router.leases = leases;
@@ -274,6 +276,7 @@ export async function createManager(o: ManagerOpts): Promise<Manager> {
   http.notices = notices;
   http.signIns = signIns;
   http.leases = leases;
+  http.approvals = approvals;
   http.codeRestarts = () => sup.codeRestarts();
   http.start();
   if (o.startAccounts !== false) {

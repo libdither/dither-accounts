@@ -505,6 +505,38 @@ export function inviteFact(inv: Invite): P.RequestFact {
 
 const knockId = (room: string, user: string) => `knock|${room}|${user}`;
 
+/** Authoritative member roster for a joined Matrix room or space (power levels, knock approvers, per-room nick/avatar). */
+export function roomRoster(dir: Directory, room: Room): { event: Extract<P.AdapterEvent, { t: 'members' }>; people: P.IdentityFact[] } | null {
+  if (room.membership !== 'join') return null;
+  const members: P.MemberFact[] = [];
+  const people: P.IdentityFact[] = [];
+  for (const ev of room.ofType('m.room.member')) {
+    const user = ev.state_key!;
+    if (ev.content?.membership !== 'join' || !user) continue;
+    const pl = room.powerLevel(user);
+    const can = admits(room, user);
+    const caps: P.MemberCapability[] = [];
+    if (pl >= 100) caps.push('admin');
+    if (can.invite && can.kick) caps.push('approveJoins', 'moderate');
+    const nick = str(ev.content?.displayname) ?? null;
+    const avatarUrl = mxc(ev.content?.avatar_url) ?? null;
+    members.push({ who: user, rank: pl, capabilities: caps, nick, avatarUrl });
+    if (caps.length) people.push(dir.identity(room, user));
+  }
+  if (!members.length) return null;
+  return {
+    event: {
+      t: 'members',
+      target: { kind: room.isSpace ? 'space' : 'conversation', nativeId: room.id },
+      source: 'roster',
+      adminsComplete: true,
+      ...(typeof room.joinedCount === 'number' ? { total: room.joinedCount } : {}),
+      members,
+    },
+    people,
+  };
+}
+
 /**
  * Knocks on joined rooms that take them, from the stored room state: this account's to answer where it moderates,
  * else its moderators' (forOthers, no answers).

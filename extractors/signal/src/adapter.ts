@@ -24,7 +24,7 @@ import { SchemaWatch } from '@dither-accounts/manager/schema-drift';
 import { watchSignalEnvelope } from '@dither-accounts/manager/schema-drift-signal';
 import { ADD_MEMBERS_MAX, createGroupProblem, GROUP_RULES, PIN_DURATIONS, pollDraftProblem, previewsRemovable, signalStickerLink, STICKER_PAGE_PACKS, STORIES_ACTION } from '@dither-chat/protocol';
 import { errorText, groupIdOfLink, isMessageRequest, joinError, lookupError, signalError, wantsCaptcha } from './add.ts';
-import { answerJoinParams, approvalParams, groupLeaving, groupModeration, isAdmin, joinRequests, labelOf, labelParams, moderateParams, ownLabel, parseJoinRequest, picturePath, quitParams } from './groups.ts';
+import { answerJoinParams, approvalParams, groupLeaving, groupModeration, groupRoster, isAdmin, joinRequests, labelOf, labelParams, moderateParams, ownLabel, parseJoinRequest, picturePath, quitParams } from './groups.ts';
 import { attachmentArg } from './attach.ts';
 import { ChildRegistry, type Logger, signalCliEnv } from './cli.ts';
 import { Daemon, type DaemonExit } from './daemon.ts';
@@ -809,6 +809,7 @@ export class SignalAdapter {
     }
     const before = this.state.groups.get(g.id);
     this.emitFact({ t: 'conversation', conversation: groupConversation(g, { avatarUrl: this.groupAvatar(g.id) }) });
+    this.emitRoster(g);
     this.knownGroups.add(g.id);
     this.state.groups.set(g.id, g);
     this.timers.set(`group:${g.id}`, g.messageExpirationTime ?? 0);
@@ -818,6 +819,27 @@ export class SignalAdapter {
     const { given, taken } = adminChanges(before, g);
     for (const member of given) this.host.emit({ t: 'role', target, member, role: 'Admin', given: true, ...cause });
     for (const member of taken) this.host.emit({ t: 'role', target, member, role: 'Admin', given: false, ...cause });
+  }
+
+  /** Emit the group's authoritative roster (admins + labels) when it changed since last sent. */
+  private rosterSent = new Map<string, string>();
+  private emitRoster(g: SigGroup) {
+    if (g.isMember === false || g.isTerminated) return;
+    const members = groupRoster(g);
+    if (!members.length) return;
+    const sig = JSON.stringify(members);
+    if (this.rosterSent.get(g.id) === sig) return;
+    this.rosterSent.set(g.id, sig);
+    for (const m of members) if (m.capabilities?.length) this.emitIdentityOf(m.who);
+    this.host.emit({
+      t: 'members',
+      target: { kind: 'conversation', nativeId: groupConvId(g.id) },
+      source: 'roster',
+      complete: true,
+      adminsComplete: true,
+      total: members.length,
+      members,
+    });
   }
 
   /**

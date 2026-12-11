@@ -254,7 +254,15 @@ export interface RawSeenMember {
   nick?: string | null;
   /** Role names, @everyone left out. Absent: the client had not the roles' names. */
   roles?: string[];
+  /** Native role ids, @everyone left out. */
+  role_ids?: string[];
   joined_at?: string | null;
+  /** ISO time their timeout ends, or null when cleared. */
+  timeout_until?: string | null;
+  /** ISO time they started boosting this server, or null when cleared. */
+  premium_since?: string | null;
+  /** Per-server avatar URL, or null when cleared. */
+  avatar_url?: string | null;
 }
 
 /**

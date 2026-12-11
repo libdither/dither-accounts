@@ -181,16 +181,38 @@ export function seenMembers(guildId: string, list: RawSeenMember[], st: AdapterS
     if (!m?.user?.id) continue;
     const key = `${guildId}:${m.user.id}`;
     const was = st.members.get(key);
-    const prev = was ? (JSON.parse(was) as [string | null, string[] | null, string | null]) : [null, null, null];
+    const prev = was
+      ? (JSON.parse(was) as [string | null, string[] | null, string | null, string[] | null, string | null, string | null, string | null])
+      : [null, null, null, null, null, null, null];
     // What a source leaves out stays as it was, as the hub keeps it.
-    const now: [string | null, string[] | null, string | null] = [m.nick !== undefined ? m.nick : prev[0], m.roles ?? prev[1], m.joined_at ?? prev[2]];
+    const now: [string | null, string[] | null, string | null, string[] | null, string | null, string | null, string | null] = [
+      m.nick !== undefined ? m.nick : prev[0],
+      m.roles ?? prev[1],
+      m.joined_at ?? prev[2],
+      m.role_ids ?? prev[3],
+      m.timeout_until !== undefined ? m.timeout_until : prev[4],
+      m.premium_since !== undefined ? m.premium_since : prev[5],
+      m.avatar_url !== undefined ? m.avatar_url : prev[6],
+    ];
     const sig = JSON.stringify(now);
     if (was === sig) continue;
     if (st.members.size >= MEMBER_MEMORY) st.members.clear();
     st.members.set(key, sig);
     users.push(m.user);
     const joined = m.joined_at ? Date.parse(m.joined_at) : NaN;
-    fresh.push({ who: m.user.id, ...(m.nick ? { nick: m.nick } : {}), ...(m.roles ? { roles: m.roles } : {}), ...(Number.isFinite(joined) ? { joinedAt: joined } : {}) });
+    const timeout = m.timeout_until ? Date.parse(m.timeout_until) : NaN;
+    const boost = m.premium_since ? Date.parse(m.premium_since) : NaN;
+    const nickClear = m.nick === null && prev[0] !== null;
+    fresh.push({
+      who: m.user.id,
+      ...(m.nick ? { nick: m.nick } : nickClear ? { nick: null } : {}),
+      ...(m.roles ? { roles: m.roles } : {}),
+      ...(m.role_ids ? { roleIds: m.role_ids } : {}),
+      ...(Number.isFinite(joined) ? { joinedAt: joined } : {}),
+      ...(m.timeout_until === null && prev[4] !== null ? { timedOutUntil: null } : Number.isFinite(timeout) ? { timedOutUntil: timeout } : {}),
+      ...(m.premium_since === null && prev[5] !== null ? { boostingSince: null } : Number.isFinite(boost) ? { boostingSince: boost } : {}),
+      ...(m.avatar_url === null && prev[6] !== null ? { avatarUrl: null } : m.avatar_url ? { avatarUrl: m.avatar_url } : {}),
+    });
   }
   const count = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined);
   const total = count(counts.total);

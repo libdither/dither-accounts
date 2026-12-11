@@ -2885,7 +2885,64 @@ export class TelegramAdapter {
       offsetDate = last.date;
       offsetUser = this.inputUser(Number(last.userId));
     }
+    if (out.length) await this.syncChatAdmins(peer, conv);
     return out;
+  }
+
+  /** Emit the chat's authoritative admin roster so the hub knows who can approve joins and their admin titles. */
+  private rosterSent = new Map<string, string>();
+  private async syncChatAdmins(peer: PeerRef, conv: string): Promise<void> {
+    try {
+      const members: P.MemberFact[] = [];
+      const seen = new Set<number>();
+      if (peer.kind === 'chat') {
+        const full = await this.call({ _: 'messages.getFullChat', chatId: peer.id }, { background: true });
+        this.ingest(full.users, []);
+        if (full.fullChat._ !== 'chatFull' || full.fullChat.participants._ !== 'chatParticipants') return;
+        for (const p of full.fullChat.participants.participants) {
+          if (p._ !== 'chatParticipantCreator' && p._ !== 'chatParticipantAdmin') continue;
+          const uid = Number(p.userId);
+          if (seen.has(uid)) continue;
+          seen.add(uid);
+          const owner = p._ === 'chatParticipantCreator';
+          members.push({
+            who: userId(uid),
+            rank: owner ? 110 : 100,
+            capabilities: owner ? ['owner', 'admin', 'approveJoins', 'moderate', 'manageMessages'] : ['admin', 'approveJoins'],
+          });
+        }
+      } else {
+        const res = await this.call({ _: 'channels.getParticipants', channel: this.inputChannel(peer.id), filter: { _: 'channelParticipantsAdmins' }, offset: 0, limit: 50, hash: ZERO }, { background: true });
+        if (res._ !== 'channels.channelParticipants') return;
+        this.ingest(res.users, []);
+        for (const p of res.participants) {
+          if (p._ !== 'channelParticipantCreator' && p._ !== 'channelParticipantAdmin') continue;
+          const uid = Number(p.userId);
+          if (seen.has(uid)) continue;
+          seen.add(uid);
+          const owner = p._ === 'channelParticipantCreator';
+          const r = owner ? null : p.adminRights;
+          const caps: P.MemberCapability[] = owner ? ['owner', 'admin', 'approveJoins', 'moderate', 'manageMessages'] : ['admin'];
+          if (!owner && r?.inviteUsers) caps.push('approveJoins');
+          if (!owner && r?.banUsers) caps.push('moderate');
+          if (!owner && r?.deleteMessages) caps.push('manageMessages');
+          const title = 'rank' in p && typeof p.rank === 'string' && p.rank.trim() ? p.rank.trim() : null;
+          members.push({ who: userId(uid), rank: owner ? 110 : 100, capabilities: caps, label: title ? { text: title } : null });
+        }
+      }
+      const sig = JSON.stringify(members);
+      if (this.rosterSent.get(conv) === sig) return;
+      this.rosterSent.set(conv, sig);
+      this.host.emit({
+        t: 'members',
+        target: { kind: 'conversation', nativeId: conv },
+        source: 'roster',
+        adminsComplete: true,
+        members,
+      });
+    } catch {
+      // Telegram refused or rate-limited the admin read; leave admins_known unset.
+    }
   }
 
   /** A request new or changed goes out. */

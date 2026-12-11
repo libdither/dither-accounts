@@ -1246,6 +1246,9 @@ test('join requests at connect: one read per group you admin with approval on, p
     { nativeId: carolReq, kind: 'join', from: CAROL_LID, target, ts: carolTs, answers: ['accept', 'decline'] },
     { nativeId: daveReq, kind: 'join', from: DAVE, target, ts: daveTs, answers: ['accept', 'decline'] },
   ]);
+  const roster = ofType(h.events, 'members').find((e) => e.target?.nativeId === BOOKS && e.source === 'roster');
+  expect(roster).toMatchObject({ complete: true, adminsComplete: true });
+  expect(roster!.members.find((m: P.MemberFact) => m.who === BOB_LID)).toMatchObject({ rank: 110, capabilities: ['owner', 'admin', 'approveJoins'] });
   const at = h.events.indexOf(reqs[0]);
   for (const who of [CAROL_LID, DAVE]) expect(h.events.findIndex((e) => e.t === 'identity' && e.identity.nativeId === who)).toBeGreaterThan(-1);
   for (const who of [CAROL_LID, DAVE]) expect(h.events.findIndex((e) => e.t === 'identity' && e.identity.nativeId === who)).toBeLessThan(at);

@@ -647,9 +647,12 @@ describe('requests', () => {
       const { hs, step, cmd, events, of } = await startAdapter();
       const s = knockSync();
       delete (s.rooms.join as any)[QUIET];
-      s.rooms.join[KNOCKY] = room({ name: 'Knocky', rule: 'knock', members: [ME, ALICE], extra: [levels(0, { invite: 0 }), member(BOB, 'knock', {}, 6000)] });
+      s.rooms.join[KNOCKY] = room({ name: 'Knocky', rule: 'knock', members: [ME, ALICE], extra: [levels(0, { users: { [ME]: 0, [ALICE]: 50 }, invite: 0 }), member(BOB, 'knock', {}, 6000)] });
       await step(s);
       expect(of('requests')[0].requests.map((r: P.RequestFact) => [r.nativeId, r.answers, r.forOthers])).toEqual([[`knock|${KNOCKY}|${BOB}`, [], true]]);
+      const roster = of('members').find((e) => e.target?.nativeId === KNOCKY && e.source === 'roster');
+      expect(roster).toMatchObject({ adminsComplete: true });
+      expect(roster!.members.find((m: P.MemberFact) => m.who === ALICE)).toMatchObject({ rank: 50, capabilities: ['approveJoins', 'moderate'] });
       await expect(cmd({ t: 'answer', request: `knock|${KNOCKY}|${BOB}`, answer: 'accept' })).rejects.toThrow("The room's moderators answer this request");
       expect(hs.writes()).toEqual([]);
       // Made a moderator: the same knock is this account's to answer now.

@@ -21,7 +21,7 @@ import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey } from '@dither-chat/protocol';
 import type { HubLink } from '@dither-chat/protocol/client';
 import { addMembers, configureAbout, createGroup, readAbout, type AboutHost, type GroupHost } from './about.ts';
-import { add, answer, Requests, resolve, takesKnocks, type AddHost } from './add.ts';
+import { add, answer, Requests, resolve, roomRoster, takesKnocks, type AddHost } from './add.ts';
 import { AdapterDb, type ThreadRow, type UtdRow } from './db.ts';
 import type { E2ee, VerificationState } from './e2ee.ts';
 import { markdownToMatrix, snippet } from './format.ts';
@@ -676,6 +676,7 @@ export class MatrixAdapter {
       this.knocksLoaded = true;
       await this.loadKnocks();
     }
+    this.emitRosters();
     this.requests.ready();
     this.requests.flush();
     for (const ev of res.presence?.events ?? []) {
@@ -777,6 +778,18 @@ export class MatrixAdapter {
   private conversationIn(room: Room, eventId: string): string | undefined {
     const row = this.db.event(eventId);
     return row?.room === room.id ? row.conv : undefined;
+  }
+
+  private emitRosters() {
+    for (const room of this.dir.joined()) {
+      if (!room.isSpace && this.dir.peerOf(room)) continue;
+      const r = roomRoster(this.dir, room);
+      if (!r) continue;
+      const key = `roster:${room.id}`;
+      if (this.emitted.get(key) === JSON.stringify(r.event)) continue;
+      for (const p of r.people) this.emitIdentity(p);
+      this.emitOnce(key, r.event, () => r.event);
+    }
   }
 
   /**

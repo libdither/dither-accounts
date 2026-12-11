@@ -193,6 +193,10 @@ test('join requests at connect: the whole list from the chats it admins, each an
   // Only chats it admins were asked (dither devs, the forum), never the ones it is a member of.
   const asked = (await calls({ method: 'messages.getChatInviteImporters', full: true })).map((c) => c.req.peer.channelId ?? c.req.peer.chatId);
   expect(asked.map(Number).sort()).toEqual([FAKE_IDS.devs, FAKE_IDS.forum]);
+  // Admin rosters for those chats were emitted with adminsComplete so the hub knows who else can approve.
+  const devsRoster = evs(id).find((e) => e.t === 'members' && e.target?.nativeId === DEVS && e.source === 'roster');
+  expect(devsRoster).toMatchObject({ adminsComplete: true });
+  expect(devsRoster!.members.some((m: any) => m.who === String(FAKE_IDS.alice) && m.capabilities.includes('approveJoins'))).toBe(true);
 });
 
 test('resolve an invite link: what it leads to, already in, asks first, a peek, expired and unknown; nothing done', async () => {

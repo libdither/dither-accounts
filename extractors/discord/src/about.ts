@@ -43,14 +43,39 @@ export function aboutUsers(raw: RawAbout): RawUser[] {
   return [...(raw.members ?? []).map((m) => m.user), ...(raw.channel?.recipients ?? []), ...(raw.guild?.owner ? [raw.guild.owner] : [])];
 }
 
-/** The server's members the client had loaded, as seen members: role names, @everyone left out. */
+/** The server's role catalog from a raw about, for the hub's `roles` event. */
+export function aboutRoles(raw: RawAbout): { guildId: string; roles: P.PlaceRoleFact[] } | null {
+  const g = raw.guild;
+  if (!g?.id || !raw.roles?.length) return null;
+  const roles: P.PlaceRoleFact[] = raw.roles
+    .filter((r) => r.id && r.id !== g.id)
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      ...(r.color ? { color: r.color } : {}),
+      position: r.position,
+      ...(r.hoist ? { hoist: true } : {}),
+      ...(r.managed ? { managed: true } : {}),
+    }));
+  return { guildId: g.id, roles };
+}
+
+/** The server's members the client had loaded, as seen members: role names + role ids, @everyone left out. */
 export function aboutSeenMembers(raw: RawAbout): { guildId: string; members: RawSeenMember[]; total?: number } | null {
   const g = raw.guild;
   if (!g?.id) return null;
   const names = new Map((raw.roles ?? []).map((r) => [r.id, r.name]));
   const members = (raw.members ?? [])
     .filter((m) => m.user?.id)
-    .map((m) => ({ user: m.user, ...(names.size ? { roles: m.roles.filter((id) => id !== g.id && names.has(id)).map((id) => names.get(id)!) } : {}) }));
+    .map((m) => {
+      const ids = m.roles.filter((id) => id !== g.id);
+      return {
+        user: m.user,
+        ...(names.size ? { roles: ids.filter((id) => names.has(id)).map((id) => names.get(id)!) } : {}),
+        ...(ids.length || names.size ? { role_ids: ids } : {}),
+        ...(m.timeout_until ? { timeout_until: m.timeout_until } : {}),
+      };
+    });
   return { guildId: g.id, members, ...(typeof raw.memberCount === 'number' ? { total: raw.memberCount } : {}) };
 }
 

@@ -624,10 +624,10 @@ test("a moved account that comes back without its live view stops its kind's mov
   await until(() => seen.started.length === 1 && (m.sup as any).rollingKinds.size === 0, 15_000, 'the moves stopped');
   const [moved] = seen.started;
   const other = ids.find((id) => id !== moved)!;
-  // The moved one is back online on wayland, with no live view; the other was not moved: same process, on x11.
+  // The moved one is back online on wayland, with no live view; the other was not moved: same process, on kasmvnc.
   expect(m.sup.details(moved!)).toMatchObject({ displayBackend: 'wayland' });
   expect(online(m, moved!) && !m.router.liveView(moved!)).toBe(true);
-  expect(m.sup.details(other)).toMatchObject({ pid: pids[other], displayBackend: 'x11' });
+  expect(m.sup.details(other)).toMatchObject({ pid: pids[other], displayBackend: 'kasmvnc' });
   expect(!!m.router.liveView(other)).toBe(true);
   const log = readFileSync(join(dir, 'accounts', moved!, 'adapter.log'), 'utf8');
   expect(log).toMatch(/not back with its screen on wayland in 2 s: the 1 other fake account\(s\) waiting keep running on their screen/);

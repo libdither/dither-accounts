@@ -19,8 +19,8 @@
  * is a class here and a line in SCREENS.
  */
 import type { Subprocess } from 'bun';
-import { mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DISPLAY_BINS, type Log, noHostSession, resolveBin, run, tryBin, withoutDisplays } from './bins.ts';
 import { BACKENDS, type DisplayBackend, displayIsOurs, type FreeDisplay, type WaylandBackend, type WaylandDisplay, type XBackend, type XDisplay } from './display.ts';
 import { KeptServer, prepareVncSocket, vncSocketPath, waitForRfbBanner, waitForVncSocket, x11vncArgs, xvncArgs, type XvncBackend } from './vnc.ts';
@@ -191,7 +191,6 @@ class XScreen implements Screen {
   readonly protocol = 'x11' as const;
   readonly display: number;
   readonly vncSocket: string;
-  readonly procNames: readonly string[];
   readonly needsOwnBus = true;
   readonly runtimeDir: string;
   /** Where privateDir starts checking runtimeDir (the account's directory, the runtime directory or /tmp). */
@@ -203,6 +202,9 @@ class XScreen implements Screen {
   /** An Xvnc's process, and why it is gone once it is (health()). */
   private xvnc: Subprocess | null = null;
   private xvncGone: string | null = null;
+  /** True once bspwm was spawned on this X display (provides EWMH _NET_ACTIVE_WINDOW and borderless monocle layout). */
+  private wmSpawned = false;
+  private wmActive = false;
   private server: (typeof X_SERVERS)[XBackend];
 
   constructor(
@@ -213,10 +215,16 @@ class XScreen implements Screen {
     this.display = free.display;
     this.vncSocket = o.vncSocket ?? vncSocketPath(o.dir);
     this.server = X_SERVERS[free.backend];
-    this.procNames = this.server.procNames;
     const place = socketPlace(o.dir, X_RUNTIME_DIR, 'dither-x', [SESSION_LONGEST]);
     this.runtimeDir = place.dir;
     this.root = place.root;
+  }
+
+  get procNames(): readonly string[] {
+    if (!this.wmSpawned) return this.server.procNames;
+    // Stop live-view server, then bspwm, then the X server itself.
+    const base = this.server.procNames;
+    return base.length === 2 ? [base[0]!, 'bspwm', base[1]!] : ['bspwm', ...base];
   }
 
   get socket() {
@@ -243,10 +251,69 @@ class XScreen implements Screen {
     return this.vnc?.health() ?? { ok: true };
   }
 
-  start() {
+  async start() {
     // Fresh and this user's own at every level, before anything (the X server's environment names it) is started.
     privateDir(this.runtimeDir, this.root, { fresh: true });
-    return this.server.start(this);
+    await this.server.start(this);
+    await this.startWm();
+  }
+
+  /**
+   * Minimal EWMH window manager (bspwm, ~0.5 MB PSS) on this display: maintains _NET_ACTIVE_WINDOW so popup menus
+   * (<select>, context menus, extension/app menus) do not lose focus and auto-close, maximizes normal windows
+   * borderless in monocle layout, floats dialogs, binds no hotkeys or pointer modifiers, and keeps its control socket
+   * inside runtimeDir (0600, nothing in /tmp). Skipped cleanly if bspwm is unavailable outside Nix.
+   */
+  private async startWm() {
+    const bspwmBin = tryBin(DISPLAY_BINS.bspwm, this.o.log);
+    if (!bspwmBin) return;
+    const bspcBin = join(dirname(bspwmBin), 'bspc');
+    const sock = join(this.runtimeDir, 'bspwm.sock');
+    const rc = join(this.runtimeDir, 'bspwmrc');
+    const sh = tryBin({ name: 'bash', env: 'BASH_BIN', nix: 'bash', pinned: true }, this.o.log) ?? '/bin/sh';
+    const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const bspc = q(bspcBin);
+    writeFileSync(
+      rc,
+      `#!${sh}\n` +
+        `${bspc} monitor -d 1\n` +
+        `${bspc} desktop 1 -l monocle\n` +
+        `${bspc} config border_width 0\n` +
+        `${bspc} config window_gap 0\n` +
+        `${bspc} config top_padding 0\n` +
+        `${bspc} config bottom_padding 0\n` +
+        `${bspc} config left_padding 0\n` +
+        `${bspc} config right_padding 0\n` +
+        `${bspc} config focus_follows_pointer false\n` +
+        `${bspc} config pointer_follows_focus false\n` +
+        `${bspc} config click_to_focus any\n` +
+        `${bspc} config pointer_action1 none\n` +
+        `${bspc} config pointer_action2 none\n` +
+        `${bspc} config pointer_action3 none\n`,
+      { mode: 0o700 },
+    );
+    const d = `:${this.display}`;
+    const p = this.o.spawn('bspwm', [bspwmBin, '-c', rc], {
+      match: rc,
+      env: { ...noHostSession(this.runtimeDir), DISPLAY: d, WAYLAND_DISPLAY: undefined, BSPWM_SOCKET: sock, HOME: this.runtimeDir },
+    });
+    this.wmSpawned = true;
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      if (p.exitCode !== null || p.signalCode) {
+        this.o.log('warn', `bspwm exited (${p.signalCode ?? p.exitCode}) on ${d}; continuing without window manager`);
+        return;
+      }
+      if (existsSync(sock)) {
+        try {
+          chmodSync(sock, 0o600);
+        } catch {}
+        this.wmActive = true;
+        return;
+      }
+      await Bun.sleep(25);
+    }
+    this.o.log('warn', `bspwm socket did not appear on ${d} within 3000 ms; continuing without window manager`);
   }
 
   /** Xvfb, then x11vnc beside it — lazily on first live view connection by default (X_SERVERS: x11). */
@@ -423,6 +490,9 @@ class XScreen implements Screen {
   }
 
   async fit(windowName: string) {
+    // When bspwm is managing the display, monocle layout keeps normal windows full-screen and floats dialogs cleanly;
+    // running xdotool windowmove/windowsize in a loop would only fight the WM and disturb open popups.
+    if (this.wmActive) return;
     const ids = (await this.xdo(['search', '--onlyvisible', '--name', windowName], 'finding the window').catch(() => '')).split('\n').filter(Boolean);
     let best: { id: string; x: number; y: number; w: number; h: number } | null = null;
     for (const id of ids) {

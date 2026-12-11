@@ -45,6 +45,19 @@ export function x11vncs(pids: number[]): number[] {
   });
 }
 
+const VNC_SERVER_COMMS = new Set(['x11vnc', 'Xvnc', 'Xkasmvnc', 'wayvnc', 'w0vncserver']);
+
+/** The pids among these that are a live-view VNC server (any backend). */
+export function vncServers(pids: number[]): number[] {
+  return pids.filter((p) => {
+    try {
+      return VNC_SERVER_COMMS.has(readFileSync(`/proc/${p}/comm`, 'utf8').trim());
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** What a VNC server says first, over its Unix socket. */
 export function rfbBanner(path: string): Promise<string> {
   return new Promise((resolve, reject) => {

@@ -47,7 +47,7 @@ exec sleep 600
 
 beforeAll(async () => {
   if (!ok) return;
-  const free = await pickFreeDisplay();
+  const free = await pickFreeDisplay(undefined, [], 'x11');
   const sh = resolveBin(BINS.sh, () => {});
   const appDir = join(root, 'app');
   mkdirSync(appDir);
@@ -165,7 +165,7 @@ const hasSystemdScope =
     const sdir = mkdtempSync(join(root, 'scoped-'));
     const scoped = new AppSandbox({
       dir: sdir,
-      display: await pickFreeDisplay(),
+      display: await pickFreeDisplay(undefined, [], 'x11'),
       width: 640,
       height: 480,
       command: ['/bin/sh', '-c', 'echo "ready" > "$HOME/scoped.txt"; sleep 60'],

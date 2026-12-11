@@ -39,9 +39,9 @@ afterAll(async () => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-test('the backend: DITHER_DISPLAY_BACKEND, x11 when unset or empty, an error for anything else', async () => {
-  expect(displayBackend({})).toBe('x11');
-  expect(displayBackend({ DITHER_DISPLAY_BACKEND: '' })).toBe('x11');
+test('the backend: DITHER_DISPLAY_BACKEND, kasmvnc when unset or empty, an error for anything else', async () => {
+  expect(displayBackend({})).toBe('kasmvnc');
+  expect(displayBackend({ DITHER_DISPLAY_BACKEND: '' })).toBe('kasmvnc');
   expect(displayBackend({ DITHER_DISPLAY_BACKEND: ' Wayland ' })).toBe('wayland');
   expect(() => displayBackend({ DITHER_DISPLAY_BACKEND: 'xorg' })).toThrow(/one of x11, tigervnc, kasmvnc, wayland, wayland-tigervnc/);
   expect(parseBackend('x11')).toBe('x11');

@@ -135,6 +135,9 @@ export const DISPLAY_BINS = {
   grim: { name: 'grim', env: 'GRIM_BIN', nix: 'grim', pinned: true },
   // Puts characters a US keyboard lacks on keys of their own for typing on X (screen.ts, XScreen.type).
   xmodmap: { name: 'xmodmap', env: 'XMODMAP_BIN', nix: 'xmodmap', pinned: true },
+  // Minimal EWMH tiling window manager for X11 displays (~0.5 MB PSS): maintains _NET_ACTIVE_WINDOW so popup menus
+  // do not auto-close on missing-WM FocusOut, tiles the main window borderless and floats dialogs (screen.ts XScreen).
+  bspwm: { name: 'bspwm', env: 'BSPWM_BIN', nix: 'bspwm', pinned: true },
   // TigerVNC's Xvnc (the tigervnc backend), from nixpkgs as it ships it. Not from PATH: other Xvnc builds share the name.
   tigervnc: { name: 'Xvnc', env: 'TIGERVNC_XVNC_BIN', nix: 'tigervnc', path: false, pinned: true },
   // KasmVNC's Xvnc (the kasmvnc backend), built from the owner's fork (nix/kasmvnc.nix).

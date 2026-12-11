@@ -12,7 +12,7 @@ import { AccountsClient, register } from '@dither-accounts/client';
 import { chat } from '@dither-accounts/interfaces';
 import { createManager, kindOf, type Manager } from '@dither-accounts/manager';
 import { markerName } from '../packages/browser/src/index.ts';
-import { inetSockets, rfbBanner, x11vncs } from '../packages/browser/test/inet.ts';
+import { inetSockets, rfbBanner, vncServers } from '../packages/browser/test/inet.ts';
 import { pageMarkerKey } from '../packages/manager/src/supervisor.ts';
 import { ALICE, BOB, CAROL, DAVE, DIRECT, ERIN, type FakeX, GROUP, LEGACY, PIXEL, REQUEST, SELF, startFakeX } from './fake-x.ts';
 import { ANN, CARA, DEV, EMI, FINN, HAL, IDA, TRANSLATIONS } from './fake-x-feed.ts';
@@ -166,7 +166,7 @@ it(
     const lv = m!.router.liveView(acc)!;
     expect(lv).toEqual({ vncSocket: join(m!.store.account(acc)!.dir, 'vnc.sock'), width: 1280, height: 800 });
     expect(await rfbBanner(lv.vncSocket)).toMatch(/^RFB \d{3}\.\d{3}/);
-    const vnc = x11vncs(processesOf([acc]));
+    const vnc = vncServers(processesOf([acc]));
     expect(vnc.length).toBe(1);
     expect(inetSockets(vnc[0]!)).toEqual([]);
   },

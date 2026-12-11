@@ -16,7 +16,7 @@ import { AccountsClient, type CallFailed, register } from '@dither-accounts/clie
 import { mail } from '@dither-accounts/interfaces';
 import { createManager, type Manager } from '@dither-accounts/manager';
 import { openpgp } from '../extractors/proton/src/pgp.ts';
-import { inetSockets, rfbBanner, x11vncs } from '../packages/browser/test/inet.ts';
+import { inetSockets, rfbBanner, vncServers } from '../packages/browser/test/inet.ts';
 import { ACCEPT, APP_VERSION, type FakeProton, type SentPackage, startFakeProton } from './fake-proton.ts';
 import { browserBins } from './needs.ts';
 
@@ -113,7 +113,7 @@ it(
     const lv = m!.router.liveView(signedIn)!;
     expect(lv).toEqual({ vncSocket: join(m!.store.account(signedIn)!.dir, 'vnc.sock'), width: 1280, height: 800 });
     expect(await rfbBanner(lv.vncSocket)).toMatch(/^RFB \d{3}\.\d{3}/);
-    const vnc = x11vncs(processesOf([signedIn]));
+    const vnc = vncServers(processesOf([signedIn]));
     expect(vnc.length).toBe(1);
     expect(inetSockets(vnc[0]!)).toEqual([]);
     expect(st.layers.map((l: any) => l.name)).toEqual(['display', 'browser', 'extension', 'signed in', 'keys unlocked', 'Proton API', 'app modules', 'send path']);

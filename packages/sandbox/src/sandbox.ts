@@ -250,7 +250,10 @@ export class AppSandbox {
       spawn: (name, cmd, o) => this.spawn(name, cmd, o.match, undefined, o.env),
       log: this.o.log,
       onHealth: () => this.o.onScreenHealth?.(),
-      onViewerChange: this.o.onViewerChange,
+      onViewerChange: (active) => {
+        this.viewerActive = active;
+        this.o.onViewerChange?.(active);
+      },
     });
     this.screen_ = screen;
     await screen.start();
@@ -730,9 +733,10 @@ exec ${this.bins.dbusSend} --session --print-reply=literal --reply-timeout=10000
 
   // ---------------------------------------------------------------- the window
 
-  /** Keep the app's main window (fitWindow) the size of the display (screen.ts: X has no window manager to). */
+  /** Keep the app's main window (fitWindow) the size of the display (skipped while a live viewer is open so popups stay untouched). */
+  private viewerActive = false;
   private async fit() {
-    if (!this.screen_ || !this.appAlive) return;
+    if (!this.screen_ || !this.appAlive || this.viewerActive) return;
     try {
       await this.screen_.fit(this.o.fitWindow!);
     } catch (e) {

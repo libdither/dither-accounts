@@ -61,9 +61,9 @@ screen of its own, made by one of the backends behind one abstraction (`packages
 the same things: a live view on `<account>/vnc.sock` (or `<account>/desktop/vnc.sock`) that the manager's page
 shows unchanged, real clicks at an element's middle, typed text, xdotool's key names, and a PNG of the screen.
 
-| | `x11` (the default) | `tigervnc`, `kasmvnc` | `wayland`, `wayland-tigervnc` |
+| | `x11` | `tigervnc`, `kasmvnc` (`kasmvnc` is the default) | `wayland`, `wayland-tigervnc` |
 |---|---|---|---|
-| screen | Xvfb on a free display number (`:80`–`:89`, `:100`–`:159`; Discord `:91`–`:99`) | an Xvnc on a free display number from the same ranges: X server and VNC server in one process | a headless sway of the sandbox's own; its sockets in `<account>/wl` (0700), or in `$XDG_RUNTIME_DIR/dither-wl/<hash>` when the account's path leaves no room for sway's socket names; no display number, nothing in /tmp |
+| screen | Xvfb on a free display number (`:80`–`:89`, `:100`–`:159`; Discord `:91`–`:99`), with `bspwm` (borderless monocle WM, ~0.5 MB PSS) | an Xvnc on a free display number from the same ranges (X server + VNC server in one process), with `bspwm` | a headless sway of the sandbox's own; its sockets in `<account>/wl` (0700), or in `$XDG_RUNTIME_DIR/dither-wl/<hash>` when the account's path leaves no room for sway's socket names; no display number, nothing in /tmp |
 | live view | x11vnc on the socket | the same Xvnc, on the socket (`-rfbunixpath`), with no TCP port (`-rfbport -1`) | wayvnc (`wayland`) or TigerVNC's w0vncserver (`wayland-tigervnc`) on the same socket (no TCP or UDP port, no abstract socket) |
 | input | xdotool | xdotool | an RFB client of the sandbox's own on that socket: the live view's server turns it into the seat's virtual pointer and keyboard |
 | text no US key makes (é, €, emoji) | xdotool's keysyms, each character first put on a key of its own for the screen's life (xmodmap): bound and unbound around each press, as xdotool does alone, an app can miss it | the same | an input method (input-method-v2 → the field's text-input-v3), as a person with an IME types it |
@@ -74,7 +74,7 @@ shows unchanged, real clicks at an element's middle, typed text, xdotool's key n
 
 **Choosing.** The default for every account is, first, the one picked on the manager's page (**Screens**, at the
 foot of the home page: `PUT /api/display` with `{ "default": "<backend>" }`, or `null` to go back), then the
-manager's `display_backend` (`--display-backend`, `DITHER_ACCOUNTS_DISPLAY_BACKEND`, or config.toml), then `x11`:
+manager's `display_backend` (`--display-backend`, `DITHER_ACCOUNTS_DISPLAY_BACKEND`, or config.toml), then `kasmvnc`:
 `x11`, `tigervnc`, `kasmvnc`, `wayland` or `wayland-tigervnc`. The page's pick is kept in the manager's database, so
 it outlives a restart, and it wins over config.toml until **config.toml's** is picked again. Changing it restarts the
 running accounts that follow it, one at a time per kind (docs/supervisor.md). An account's config can name its own,
@@ -178,6 +178,23 @@ headless Chromium, through a WebSocket bridged to a sandbox's socket as the mana
 
 A Wayland server types only keysyms on its keymap's keys, so what the live view types beyond them is lost there (the
 sandbox's own typing sends any text through the input method instead).
+
+**Live view UX (`packages/manager/web/src/ui/LiveView.tsx`, `liveview-input.ts`).**
+- **Window management on X11:** `XScreen` runs `bspwm` (~0.5 MB PSS, borderless monocle layout, no hotkeys or pointer
+  modifiers, socket inside `<runtimeDir>/bspwm.sock`) so `_NET_ACTIVE_WINDOW` and ICCCM focus work properly and popup
+  menus (`<select>`, context menus, extension/app menus) do not auto-close on missing-WM focus loss. Native sandboxes
+  also skip the periodic `fit()` check while `bspwm` manages the display or a live viewer is open.
+- **Scrolling:** `WheelAccumulator` intercepts browser `wheel` events before noVNC's `_handleWheel`, preserving
+  fractional remainders across trackpad micro-deltas, emitting multiple ticks proportionally on fast flicks, resetting
+  on idle or direction flip, and suppressing incidental cross-axis drift.
+- **Bidirectional clipboard:** On Extended Clipboard backends (`kasmvnc`, `tigervnc`, `wayland`, `wayland-tigervnc`),
+  `Ctrl+V` / `Cmd+V` pastes UTF-8 directly over RFB without keystroke typing or wiping the clipboard afterward (only
+  masked password-bar sends are typed or cleared). Copies inside the sandbox update the local clipboard automatically
+  when the browser permits and surface a one-click **Copy** button in the header otherwise; an opt-in **Clipboard
+  sync** toggle mirrors local clipboard changes into the sandbox on focus so right-click Paste works too.
+- **Clicks and Actual Size:** Uses native W3C Pointer Capture instead of noVNC's full-screen `#noVNC_mouse_capture_elem`
+  overlay, avoids re-focusing an already focused canvas on `mousedown`, and makes Actual Size natively scrollable
+  instead of hijacking left-clicks with `dragViewport`.
 
 **What a page sees.** Chromium 155 compared on both, same flags, same machine:
 

@@ -155,8 +155,9 @@ test('a first build that fails is tried again: kinds with a screen wait, the pag
   rmSync(join(nix, 'fail'));
   await m.bins!.ready;
   expect(m.bins!.state).toMatchObject({ state: 'ready', dir: join(dir, 'bins'), why: null, retryAt: null });
+  await m.forkBins!.ready;
   await until('the kind with a screen running', () => !!m.sup.details(id).pid);
-  expect(envOf(m.sup.details(id).pid!).DITHER_BINS).toBe(join(dir, 'bins'));
+  expect(envOf(m.sup.details(id).pid!).DITHER_BINS).toBe(`${join(dir, 'bins')}:${join(dir, 'bins-forks')}`);
 });
 
 test("the forks' servers are a build of their own: asked for only when one is picked, after the rest; failing, it leaves x11 as it was", async () => {

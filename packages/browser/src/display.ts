@@ -15,7 +15,7 @@ import { backendList, DEFAULT_DISPLAY_BACKEND, DISPLAY_BACKEND_ENV, type Display
 
 export { BACKENDS, DISPLAY_BACKEND_ENV, DISPLAY_BACKENDS, type DisplayBackend, isWaylandBackend, isXBackend, parseBackend, type WaylandBackend, type XBackend } from '@dither-accounts/spec/display';
 
-/** This process's backend: DITHER_DISPLAY_BACKEND, else x11. A value that is none of them is an error, not a quiet x11. */
+/** This process's backend: DITHER_DISPLAY_BACKEND, else kasmvnc (DEFAULT_DISPLAY_BACKEND). A value that is none of them is an error. */
 export function displayBackend(env: Record<string, string | undefined> = process.env): DisplayBackend {
   const v = env[DISPLAY_BACKEND_ENV];
   if (v === undefined || v.trim() === '') return DEFAULT_DISPLAY_BACKEND;

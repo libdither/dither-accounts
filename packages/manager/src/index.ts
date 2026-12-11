@@ -1,6 +1,6 @@
 /** The manager as a library: main.ts runs it, tests make one on a temp dir and port. */
 import { join, resolve } from 'node:path';
-import type { DisplayBackend } from '@dither-accounts/spec/display';
+import { DEFAULT_DISPLAY_BACKEND, type DisplayBackend, fromFork, parseBackend } from '@dither-accounts/spec/display';
 import { Approvals, APPROVER_KIND, approverKind } from './approvals.ts';
 import { Approvers } from './approvers.ts';
 import { BrowserBroker } from './browser-broker.ts';
@@ -16,7 +16,7 @@ import { Router } from './router.ts';
 import { SignInRelays } from './signin.ts';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { procAlive, procStat } from './procs.ts';
-import { acquireManagerLock, chooseLaunch, type CodeRestarts, type Launch, releaseManagerLock, type SleepOpts, Supervisor } from './supervisor.ts';
+import { acquireManagerLock, chooseLaunch, type CodeRestarts, DISPLAY_BACKEND_SETTING, type Launch, releaseManagerLock, type SleepOpts, Supervisor } from './supervisor.ts';
 import { NdjsonFile, setTraceSink, StallWatch } from './trace.ts';
 
 export interface ManagerOpts {
@@ -175,13 +175,14 @@ export async function createManager(o: ManagerOpts): Promise<Manager> {
         onChange: () => router?.accountsChanged(),
       })
     : null;
+  const effectiveDefault = parseBackend(store.setting(DISPLAY_BACKEND_SETTING)) ?? o.displayBackend ?? DEFAULT_DISPLAY_BACKEND;
   const forkBins = bins
     ? new KeptBins({
         repoRoot,
         dataDir: o.dataDir,
         ...(typeof o.prepareBins === 'object' ? o.prepareBins : {}),
         attr: 'dither-bins-forks',
-        lazy: true,
+        lazy: !fromFork(effectiveDefault),
         after: bins.ready,
         log: (l, m) => console.log(`${l}: ${m}`),
         onChange: () => router?.accountsChanged(),

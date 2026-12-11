@@ -451,7 +451,7 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
     expect(created.mode).toBe('browser');
     expect(created.card.id).toBe('web_card_2');
     expect(created.card.spendLimit).toBe(500);
-    expect(sentBodies[0]).toMatchObject({ spendLimit: 5, spend_limit: 5 });
+    expect(sentBodies[0]).toMatchObject({ spendLimit: 5, spendLimitDuration: 'MONTHLY' });
     expect(created.secret?.pan).toBe('4000000000007777');
 
     // Update also converts cents -> dollars and rejects fractional dollars
@@ -475,7 +475,7 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
       approval: await sign(goodUpd, pair, device.id),
     });
     expect(updated.card.spendLimit).toBe(2500);
-    expect(sentBodies[1]).toMatchObject({ spendLimit: 25, spend_limit: 25 });
+    expect(sentBodies[1]).toMatchObject({ spendLimit: 25, spendLimitDuration: 'MONTHLY' });
 
     const revealed = await ctrl.reveal({
       t: 'privacy.cards.reveal',
@@ -485,7 +485,7 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
     expect(revealed.secret).toEqual({ cardId: 'web_card_1', pan: '4000000000008888', cvv: '777', expMonth: '05', expYear: '2029' });
   });
 
-  test('browser-session mode handles real Privacy v2 web API shape (uppercase PAN/CVV, fundingSourceUuid, PATCH)', async () => {
+  test('browser-session mode handles real Privacy v2 web API shape (strict POST + PATCH limit/funding + /state)', async () => {
     const { pair, device } = await makeApprover();
     let used: Record<string, number> = {};
     const v2Card: Record<string, any> = {
@@ -504,25 +504,41 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
       fundingBank: 'Demo Bank',
       fundingAccount: 'Checking',
     };
+    const calls: { method: string; path: string; body?: unknown }[] = [];
 
     const ctrl = new CardsController({
       accountId: ACCOUNT,
       apiKey: () => '',
       browserReq: async (method, path, body) => {
+        calls.push({ method, path, body });
         if (method === 'GET' && path.startsWith('/api/v2/cards?')) return [200, JSON.stringify({ total: 1, data: [v2Card] })];
         if (method === 'GET' && path === '/api/v2/funding') {
           return [
             200,
             JSON.stringify({
               total: 1,
-              data: [{ fundingSourceUuid: 'fsrc_1', fundingType: 'DEPOSITORY_CHECKING', state: 'ENABLED', name: 'Checking', institution: 'Demo Bank', number: '4321' }],
+              data: [{ fundingSourceUuid: 'fsrc_1', bankAccountID: 42, fundingType: 'DEPOSITORY_CHECKING', state: 'ENABLED', name: 'Checking', institution: 'Demo Bank', number: '4321' }],
             }),
           ];
         }
-        if (method === 'PATCH' && path === '/api/v2/cards/v2_card_1') {
+        if (method === 'POST' && path === '/api/v2/cards') {
+          const b = body as Record<string, any>;
+          // Strict v2 check: rejects any fields beyond type and memo (just like real Privacy.com!)
+          if (Object.keys(b).some((k) => k !== 'type' && k !== 'memo')) {
+            return [400, JSON.stringify({ message: 'Invalid options for card creation' })];
+          }
+          const created = { ...v2Card, cardUuid: 'v2_card_new', memo: b.memo, type: b.type, spendLimit: 0, spendLimitDuration: 'FOREVER' };
+          return [200, JSON.stringify(created)];
+        }
+        if (method === 'PATCH' && path === '/api/v2/cards/v2_card_new') {
+          const b = body as Record<string, any>;
+          const updated = { ...v2Card, cardUuid: 'v2_card_new', memo: 'New Box', spendLimit: b.spendLimit ?? 5, spendLimitDuration: b.spendLimitDuration ?? 'MONTHLY' };
+          return [200, JSON.stringify(updated)];
+        }
+        if (method === 'PATCH' && path === '/api/v2/cards/v2_card_1/state') {
           const b = body as Record<string, any>;
           if (b.state) v2Card.state = b.state;
-          return [200, JSON.stringify({ data: v2Card })];
+          return [200, JSON.stringify(v2Card)];
         }
         return [404, '{}'];
       },
@@ -549,6 +565,23 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
       lastFour: '4321',
     });
 
+    // Create on v2 sends ONLY { type, memo }, then PATCHes spendLimit/spendLimitDuration and bankAccountID
+    const v2CreatePayload: CardPayload = { account: ACCOUNT, op: 'create', memo: 'New Box', type: 'MERCHANT_LOCKED', limitCents: 500, limitDuration: 'MONTHLY', funding: 'fsrc_1' };
+    const v2Created = await ctrl.create({
+      t: 'privacy.cards.create',
+      memo: 'New Box',
+      type: 'MERCHANT_LOCKED',
+      spendLimit: 500,
+      spendLimitDuration: 'MONTHLY',
+      fundingToken: 'fsrc_1',
+      approval: await sign(v2CreatePayload, pair, device.id),
+    });
+    expect(v2Created.card.id).toBe('v2_card_new');
+    expect(v2Created.card.spendLimit).toBe(500);
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/api/v2/cards' && JSON.stringify(c.body) === JSON.stringify({ type: 'MERCHANT_LOCKED', memo: 'New Box' }))).toBe(true);
+    expect(calls.some((c) => c.method === 'PATCH' && c.path === '/api/v2/cards/v2_card_new' && JSON.stringify(c.body) === JSON.stringify({ spendLimit: 5, spendLimitDuration: 'MONTHLY' }))).toBe(true);
+    expect(calls.some((c) => c.method === 'PATCH' && c.path === '/api/v2/cards/v2_card_new' && JSON.stringify(c.body) === JSON.stringify({ bankAccountID: 42 }))).toBe(true);
+
     const paused = await ctrl.setState({
       t: 'privacy.cards.state',
       cardId: 'v2_card_1',
@@ -556,6 +589,7 @@ describe('CardsController (official API + browser mode + signed approvals)', () 
       approval: await sign({ account: ACCOUNT, op: 'pause', cardId: 'v2_card_1' }, pair, device.id),
     });
     expect(paused.card.state).toBe('PAUSED');
+    expect(calls.some((c) => c.method === 'PATCH' && c.path === '/api/v2/cards/v2_card_1/state')).toBe(true);
 
     // Reveal falls back cleanly to listing v2 cards when /api/v2/cards/:id is 404, extracting uppercase PAN/CVV
     const rev = await ctrl.reveal({

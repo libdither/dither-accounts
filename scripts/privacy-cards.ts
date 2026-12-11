@@ -137,10 +137,10 @@ function parseLimit(): { spendLimit?: number; spendLimitDuration?: PrivacyCardDu
 
 function findDitherAsk(): string[] {
   if (process.env.DITHER_ASK_BIN) return [process.env.DITHER_ASK_BIN];
-  const which = Bun.which('dither-ask');
-  if (which) return [which];
   const deployed = join(homedir(), '.local/share/dither-deploy/chat/current/packages/approvals/src/cli.ts');
   if (existsSync(deployed)) return ['bun', deployed];
+  const which = Bun.which('dither-ask');
+  if (which) return [which];
   die('cannot find dither-ask (set $DITHER_ASK_BIN or pass --approval-file <json>)');
 }
 
@@ -163,6 +163,7 @@ async function getApproval(p: {
   const askCmd = findDitherAsk();
   const waitSec = opt('wait') ?? '300';
   const askArgs = [...askCmd, 'card', '--account', p.account, '--op', p.op, '--wait', waitSec];
+  if (!process.env.DITHER_ASK_URL) askArgs.push('--url', 'http://127.0.0.1:8460');
   const cardTokenFile = join(homedir(), '.config/dither-ask/card-token');
   if (!process.env.DITHER_ASK_TOKEN_FILE && existsSync(cardTokenFile)) {
     askArgs.push('--token-file', cardTokenFile);
@@ -170,8 +171,8 @@ async function getApproval(p: {
   if (p.cardId) askArgs.push('--card-id', p.cardId);
   if (p.memo) askArgs.push('--memo', p.memo);
   if (p.type) askArgs.push('--type', p.type);
-  if (p.spendLimit !== undefined) askArgs.push('--limit-cents', String(p.spendLimit));
-  if (p.spendLimitDuration) askArgs.push('--limit-duration', p.spendLimitDuration);
+  if (p.spendLimit !== undefined) askArgs.push('--limit', (p.spendLimit / 100).toFixed(2).replace(/\.00$/, ''));
+  if (p.spendLimitDuration) askArgs.push('--duration', p.spendLimitDuration);
   if (p.fundingToken) askArgs.push('--funding', p.fundingToken);
   const reason = opt('reason');
   if (reason) askArgs.push('--reason', reason);

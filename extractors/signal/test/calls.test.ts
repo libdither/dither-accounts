@@ -117,4 +117,15 @@ describe('Signal calls', () => {
     expect(states(evs)).toEqual([]);
     expect(lines(evs)).toEqual(['📞 Incoming voice call']);
   });
+
+  test('finishFromHistory updates an elsewhere-answered call with end time and duration', () => {
+    const { hear, calls } = world();
+    hear(ANN, T0, { offerMessage: { id: '95' } });
+    expect(lines(hear(ANN, T0 + 3_000, { hangupMessage: { id: '95', type: 'ACCEPTED', deviceId: 1 } }))).toEqual(['📞 Call, answered on another device']);
+    const done = calls.finishFromHistory('95', { outcome: 'answered', endedAt: T0 + 3_000 + 7 * 60_000 });
+    expect(states(done)).toMatchObject([{ state: 'ended', outcome: 'answered', endedAt: T0 + 3_000 + 7 * 60_000 }]);
+    expect(lines(done)).toEqual(['📞 Call, 7 min']);
+    // Second call with same id does nothing.
+    expect(calls.finishFromHistory('95', { outcome: 'answered', endedAt: T0 + 9 * 60_000 })).toEqual([]);
+  });
 });

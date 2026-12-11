@@ -8,8 +8,9 @@
  * come from Desktop.
  */
 import type * as P from '@dither-chat/protocol';
-import { parseConversation } from '../mapping.ts';
-import type { CallsHost, HookEvent, HookTarget } from './desktop.ts';
+import { callLine } from '@dither-chat/protocol';
+import { directConversation, msgId, parseConversation } from '../mapping.ts';
+import type { CallsHost, HookCallHistory, HookEvent, HookTarget } from './desktop.ts';
 
 type Log = (level: 'debug' | 'info' | 'warn' | 'error', msg: string, data?: unknown) => void;
 
@@ -28,11 +29,35 @@ export interface CallsOptions {
   addDevice: (uri: string) => Promise<void>;
   /** A call through Desktop in a chat ended (left, hung up, or Desktop gone), at `at`. */
   left?: (conversation: string, at: number) => void;
+  /** Whether signal-cli already recorded this 1:1 call id (avoid duplicates when Desktop syncs it too). */
+  knownCall?: (callId: string) => boolean;
+  /** Whether an incoming 1:1 call is currently ringing in this conversation. */
+  ringingIn?: (conversation: string) => boolean;
+  /** Update a call signal-cli already heard when Desktop's synced history learns how/when it ended. */
+  finishKnownCall?: (callId: string, o: { outcome: P.CallOutcome; endedAt?: number; video?: boolean }) => void;
 }
+
+interface OutgoingCall {
+  conversation: string;
+  peer: string;
+  startedAt: number;
+  answeredAt?: number;
+  video: boolean;
+  message: P.MessageFact;
+}
+
+/** How long after starting a call from dither-chat Desktop's callHistory entry still matches it. */
+const OUTGOING_DEDUP_MS = 30_000;
 
 export class DesktopCalls {
   /** The call the device is in, by the hub's call id: its conversation. */
   private calls = new Map<string, string>();
+  /** Outgoing 1:1 calls placed through Desktop from dither-chat, keyed by hub call id. */
+  private outgoing = new Map<string, OutgoingCall>();
+  /** Recent outgoing 1:1 calls placed from dither-chat so Desktop's callHistory does not emit a second line. */
+  private recentOutgoing: { conversation: string; startedAt: number; callId?: string }[] = [];
+  /** Synced 1:1 call messages emitted from Desktop's callHistory, keyed by Signal callId (newest 50). */
+  private historyMessages = new Map<string, P.MessageFact>();
   private linkingUrl: string | null = null;
   /** Group rings heard, by ring id: when each started. */
   private rings = new Map<string, number>();
@@ -50,6 +75,31 @@ export class DesktopCalls {
     if (conversation === undefined) return;
     this.calls.delete(call);
     if (this.calls.size === 0) this.o.host.setCallActive?.(false);
+    const oc = this.outgoing.get(call);
+    if (oc) {
+      this.outgoing.delete(call);
+      const now = Date.now();
+      const endedAt = Math.max(now, oc.answeredAt ?? oc.startedAt);
+      const outcome: P.CallOutcome = oc.answeredAt !== undefined ? 'answered' : 'cancelled';
+      const body = callLine({ state: 'ended', outcome, video: oc.video, outgoing: true, startedAt: oc.startedAt, answeredAt: oc.answeredAt, endedAt });
+      this.o.emit({
+        t: 'callState',
+        call: {
+          nativeId: `desktop:${call}`,
+          conversation: oc.conversation,
+          caller: oc.message.author,
+          startedAt: oc.startedAt,
+          state: 'ended',
+          outgoing: true,
+          ...(oc.video ? { video: true } : {}),
+          ...(oc.answeredAt !== undefined ? { answeredAt: oc.answeredAt } : {}),
+          outcome,
+          endedAt,
+          message: oc.message.nativeId,
+        },
+      });
+      this.o.emit({ t: 'message', message: { ...oc.message, body }, live: true });
+    }
     this.o.left?.(conversation, Date.now());
   }
 
@@ -97,13 +147,40 @@ export class DesktopCalls {
       case 'join': {
         if (cmd.mode !== 'bridge') throw new Error('Signal calls go through bridge mode');
         const target = this.targetOf(cmd.conversation);
+        const wasRinging = !!this.o.ringingIn?.(cmd.conversation);
         this.calls.set(cmd.call, cmd.conversation);
         this.o.host.setCallActive?.(true);
+        let res: { ok?: boolean; answered?: boolean } | undefined;
         try {
-          await this.o.host.request('join', { call: cmd.call, target, ring: !!cmd.ring, muted: !!cmd.muted, deafened: !!cmd.deafened }, 40_000);
+          res = await this.o.host.request<{ ok?: boolean; answered?: boolean }>('join', { call: cmd.call, target, ring: !!cmd.ring, muted: !!cmd.muted, deafened: !!cmd.deafened }, 40_000);
         } catch (e) {
           this.done(cmd.call);
           throw e;
+        }
+        // Outgoing 1:1 call placed through dither-chat: signal-cli never sees outgoing offers, so log it here.
+        if (!res?.answered && !wasRinging && 'peer' in target) {
+          const self = this.o.self();
+          if (self) {
+            const startedAt = Date.now();
+            const peer = target.peer.toLowerCase();
+            const message: P.MessageFact = {
+              nativeId: msgId(self, startedAt),
+              conversation: cmd.conversation,
+              author: self,
+              ts: startedAt,
+              kind: 'call',
+              body: callLine({ state: 'ringing', outgoing: true, startedAt }),
+            };
+            this.outgoing.set(cmd.call, { conversation: cmd.conversation, peer, startedAt, video: false, message });
+            this.recentOutgoing.push({ conversation: cmd.conversation, startedAt });
+            if (this.recentOutgoing.length > 20) this.recentOutgoing.shift();
+            this.o.emit({ t: 'conversation', conversation: directConversation(self, peer) });
+            this.o.emit({ t: 'message', message, live: true });
+            this.o.emit({
+              t: 'callState',
+              call: { nativeId: `desktop:${cmd.call}`, conversation: cmd.conversation, caller: self, startedAt, state: 'ringing', outgoing: true, message: message.nativeId },
+            });
+          }
         }
         return {};
       }
@@ -139,12 +216,37 @@ export class DesktopCalls {
         const conversation = this.calls.get(ev.call) ?? this.conversationOf(ev.state.target);
         if (!conversation) return;
         const { target: _t, ...rest } = ev.state;
+        const oc = this.outgoing.get(ev.call);
+        if (oc) {
+          if (rest.self.camera || rest.participants.some((p) => p.video)) oc.video = true;
+          if (rest.self.connected && oc.answeredAt === undefined) {
+            oc.answeredAt = Date.now();
+            this.o.emit({
+              t: 'callState',
+              call: {
+                nativeId: `desktop:${ev.call}`,
+                conversation: oc.conversation,
+                caller: oc.message.author,
+                startedAt: oc.startedAt,
+                state: 'ongoing',
+                outgoing: true,
+                ...(oc.video ? { video: true } : {}),
+                answeredAt: oc.answeredAt,
+                message: oc.message.nativeId,
+              },
+            });
+          }
+        }
         this.o.emit({ t: 'call', call: ev.call, state: { conversation, ...rest } });
       }
       if (ev.ended !== undefined) {
         this.done(ev.call);
         this.o.emit({ t: 'call', call: ev.call, ended: ev.ended });
       }
+      return;
+    }
+    if (ev.ev === 'history') {
+      this.onHistory(ev.call);
       return;
     }
     if (ev.ev === 'ring') {
@@ -164,5 +266,85 @@ export class DesktopCalls {
       };
       this.o.emit({ t: 'callState', call: fact });
     }
+  }
+
+  /**
+   * One 1:1 call history update from Signal Desktop (e.g. an outgoing call placed on the phone, or a phone-side hangup
+   * that signal-cli never receives). Deduplicates against signal-cli's CallBook and calls started from dither-chat.
+   */
+  private onHistory(h: HookCallHistory) {
+    if (h.mode !== 'Direct' || !('peer' in h.target)) return;
+    const self = this.o.self();
+    if (!self) return;
+    const peer = h.target.peer.toLowerCase();
+    const conversation = this.conversationOf(h.target);
+    if (!conversation) return;
+    const video = h.type === 'Video';
+    const outgoing = h.direction === 'Outgoing';
+    let state: P.CallFact['state'];
+    let outcome: P.CallOutcome | undefined;
+    switch (h.status) {
+      case 'Pending':
+        state = 'ringing';
+        break;
+      case 'Accepted':
+        if (h.endedTimestamp !== null) {
+          state = 'ended';
+          outcome = 'answered';
+        } else {
+          state = 'ongoing';
+        }
+        break;
+      case 'Declined':
+        state = 'ended';
+        outcome = 'declined';
+        break;
+      case 'Missed':
+      case 'MissedNotificationProfile':
+        state = 'ended';
+        outcome = outgoing ? 'cancelled' : 'missed';
+        break;
+      default:
+        return;
+    }
+    if (this.o.knownCall?.(h.callId)) {
+      if (state === 'ended' && outcome) {
+        this.o.finishKnownCall?.(h.callId, { outcome, ...(h.endedTimestamp !== null ? { endedAt: h.endedTimestamp } : {}), video });
+      }
+      return;
+    }
+    if (outgoing) {
+      const mine = this.recentOutgoing.find((r) => r.callId === h.callId || (!r.callId && r.conversation === conversation && Math.abs(r.startedAt - h.timestamp) <= OUTGOING_DEDUP_MS));
+      if (mine) {
+        mine.callId = h.callId;
+        return;
+      }
+    }
+    const author = outgoing ? self : peer;
+    const existing = this.historyMessages.get(h.callId);
+    const endedAt = h.endedTimestamp !== null ? Math.max(h.endedTimestamp, h.timestamp) : undefined;
+    const body = callLine({ state, outcome, video, outgoing, startedAt: h.timestamp, endedAt });
+    const message: P.MessageFact = existing ? { ...existing, body } : { nativeId: msgId(author, h.timestamp), conversation, author, ts: h.timestamp, kind: 'call', body };
+    if (!existing) {
+      this.historyMessages.set(h.callId, message);
+      if (this.historyMessages.size > 50) this.historyMessages.delete(this.historyMessages.keys().next().value!);
+      this.o.emit({ t: 'conversation', conversation: directConversation(self, peer) });
+    }
+    this.o.emit({ t: 'message', message, live: true });
+    this.o.emit({
+      t: 'callState',
+      call: {
+        nativeId: h.callId,
+        conversation,
+        caller: author,
+        startedAt: h.timestamp,
+        state,
+        ...(outgoing ? { outgoing: true } : {}),
+        ...(video ? { video: true } : {}),
+        ...(outcome ? { outcome } : {}),
+        ...(endedAt !== undefined ? { endedAt } : {}),
+        message: message.nativeId,
+      },
+    });
   }
 }

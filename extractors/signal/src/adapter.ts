@@ -308,6 +308,11 @@ export class SignalAdapter {
         left: (conversation, at) => {
           for (const ev of this.callBook.endHere(conversation, at)) this.host.emit(ev);
         },
+        knownCall: (callId) => this.callBook.has(callId),
+        ringingIn: (conversation) => this.callBook.ringingIn(conversation),
+        finishKnownCall: (callId, o) => {
+          for (const ev of this.callBook.finishFromHistory(callId, o)) this.host.emit(ev);
+        },
       });
       this.callBook.inCallHere = (conversation) => !!this.calls?.inCall(conversation);
     }

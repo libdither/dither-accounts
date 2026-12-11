@@ -1723,13 +1723,29 @@ export class WhatsAppAdapter {
     const target: NonNullable<P.RequestFact['target']> = { kind: g?.isParent ? 'space' : 'conversation', nativeId: group };
     if (g?.name) target.name = g.name;
     if (g?.count) target.members = g.count;
-    return { group, jid: bare(user), fact: { nativeId: joinReqId(group, from), kind: 'join', from, target, ts: ts > 0 ? ts : Date.now(), answers: ['accept', 'decline'] } };
+    let approvers: Pick<P.RequestFact, 'otherApprovers' | 'otherApproverCount'> = {};
+    if (g) {
+      const seen = new Set<string>();
+      for (const p of g.participants) {
+        if (!(p.admin || p.superAdmin)) continue;
+        if ([p.jid, p.pn, p.lid].some((j) => this.mapper.isSelf(j))) continue;
+        seen.add(this.mapper.who(p.jid));
+      }
+      const all = [...seen];
+      approvers = { otherApprovers: all.slice(0, 10), ...(all.length > 10 ? { otherApproverCount: all.length } : {}) };
+    }
+    return { group, jid: bare(user), fact: { nativeId: joinReqId(group, from), kind: 'join', from, target, ts: ts > 0 ? ts : Date.now(), answers: ['accept', 'decline'], ...approvers } };
+  }
+
+  private publishRequestPeople(f: P.RequestFact, force = false) {
+    if (f.from) this.publish(f.from, force);
+    for (const a of f.otherApprovers ?? []) this.publish(a, force);
   }
 
   /** The whole list, its people first. */
   private sendRequests(force = false) {
     const list = [...this.joinReqs.values()];
-    for (const r of list) this.publish(r.fact.from!, force);
+    for (const r of list) this.publishRequestPeople(r.fact, force);
     this.host.emit({ t: 'requests', requests: list.map((r) => r.fact) });
   }
 
@@ -1759,7 +1775,7 @@ export class WhatsAppAdapter {
     this.joinReqs.set(id, r);
     this.reqLoad?.added.set(id, r);
     this.reqLoad?.gone.delete(id);
-    this.publish(r.fact.from!);
+    this.publishRequestPeople(r.fact);
     this.host.emit({ t: 'request', request: r.fact });
   }
 
@@ -1798,7 +1814,7 @@ export class WhatsAppAdapter {
     }
     for (const [id, r] of found) {
       this.joinReqs.set(id, r);
-      this.publish(r.fact.from!);
+      this.publishRequestPeople(r.fact);
       this.host.emit({ t: 'request', request: r.fact });
     }
   }
@@ -1817,9 +1833,10 @@ export class WhatsAppAdapter {
     const now = new Map(list.map((x) => this.joinEntry(g.jid, x.jid, x.alt, x.ts)).map((r) => [r.fact.nativeId, r]));
     for (const [id, r] of [...this.joinReqs]) if (r.group === g.jid && !now.has(id)) this.dropJoinReq(id);
     for (const [id, r] of now) {
-      if (this.joinReqs.has(id)) continue;
+      const prev = this.joinReqs.get(id);
+      if (prev && JSON.stringify(prev.fact) === JSON.stringify(r.fact)) continue;
       this.joinReqs.set(id, r);
-      this.publish(r.fact.from!);
+      this.publishRequestPeople(r.fact);
       this.host.emit({ t: 'request', request: r.fact });
     }
   }

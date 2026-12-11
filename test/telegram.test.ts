@@ -184,8 +184,8 @@ test('contacts and blocks at connect: the whole list, each person once, their id
 test('join requests at connect: the whole list from the chats it admins, each answered with accept or decline', async () => {
   const ev = await until(() => evs(id).find((e) => e.t === 'requests'), 15_000, 'the requests list');
   expect([...ev.requests].sort(byId)).toEqual([
-    { nativeId: `join:${DEVS}:${FAKE_IDS.erin}`, kind: 'join', from: String(FAKE_IDS.erin), target: { kind: 'conversation', nativeId: DEVS, name: 'dither devs', members: 4 }, ts: expect.any(Number), answers: ['accept', 'decline'] },
-    { nativeId: `join:${FORUM}:${FAKE_IDS.frank}`, kind: 'join', from: String(FAKE_IDS.frank), target: { kind: 'conversation', nativeId: FORUM, name: 'Forum', members: 3 }, ts: expect.any(Number), answers: ['accept', 'decline'] },
+    { nativeId: `join:${DEVS}:${FAKE_IDS.erin}`, kind: 'join', from: String(FAKE_IDS.erin), target: { kind: 'conversation', nativeId: DEVS, name: 'dither devs', members: 4 }, ts: expect.any(Number), answers: ['accept', 'decline'], otherApprovers: [String(FAKE_IDS.alice)] },
+    { nativeId: `join:${FORUM}:${FAKE_IDS.frank}`, kind: 'join', from: String(FAKE_IDS.frank), target: { kind: 'conversation', nativeId: FORUM, name: 'Forum', members: 3 }, ts: expect.any(Number), answers: ['accept', 'decline'], otherApprovers: [] },
   ]);
   // Who asks is known first.
   const at = evs(id).indexOf(ev);
@@ -330,7 +330,7 @@ test('join requests as they come: request when someone asks, requestGone when wi
   const daveAsks = `join:${DEVS}:${FAKE_IDS.dave}`;
   await fakeControl(accDir(id), { op: 'joinRequest', chat: FAKE_IDS.devs, user: FAKE_IDS.dave });
   const ev = await until(() => evs(id).slice(n).find((e) => e.t === 'request'), 10_000, 'the request');
-  expect(ev.request).toEqual({ nativeId: daveAsks, kind: 'join', from: String(FAKE_IDS.dave), target: { kind: 'conversation', nativeId: DEVS, name: 'dither devs', members: 4 }, ts: expect.any(Number), answers: ['accept', 'decline'] });
+  expect(ev.request).toEqual({ nativeId: daveAsks, kind: 'join', from: String(FAKE_IDS.dave), target: { kind: 'conversation', nativeId: DEVS, name: 'dither devs', members: 4 }, ts: expect.any(Number), answers: ['accept', 'decline'], otherApprovers: [String(FAKE_IDS.alice)] });
   await fakeControl(accDir(id), { op: 'joinRequest', chat: FAKE_IDS.devs, user: FAKE_IDS.dave, withdraw: true });
   await until(() => evs(id).slice(n).some((e) => e.t === 'requestGone' && e.nativeId === daveAsks), 10_000, 'the request gone');
   // Erin's is untouched by it.

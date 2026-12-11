@@ -1243,8 +1243,8 @@ test('join requests at connect: one read per group you admin with approval on, p
   const [carolTs, daveTs] = FIX.get('join_requests').result.map((r: any) => r.ts);
   const target = { kind: 'conversation' as const, nativeId: BOOKS, name: 'Book club', members: 3 };
   expect(reqs[0].requests).toEqual([
-    { nativeId: carolReq, kind: 'join', from: CAROL_LID, target, ts: carolTs, answers: ['accept', 'decline'] },
-    { nativeId: daveReq, kind: 'join', from: DAVE, target, ts: daveTs, answers: ['accept', 'decline'] },
+    { nativeId: carolReq, kind: 'join', from: CAROL_LID, target, ts: carolTs, answers: ['accept', 'decline'], otherApprovers: [BOB_LID] },
+    { nativeId: daveReq, kind: 'join', from: DAVE, target, ts: daveTs, answers: ['accept', 'decline'], otherApprovers: [BOB_LID] },
   ]);
   const at = h.events.indexOf(reqs[0]);
   for (const who of [CAROL_LID, DAVE]) expect(h.events.findIndex((e) => e.t === 'identity' && e.identity.nativeId === who)).toBeGreaterThan(-1);
@@ -1270,7 +1270,7 @@ test('requests as WhatsApp announces them: new, withdrawn, declined by another a
   const asked = await h.emit(fx('join_request_new'));
   expect(asked.map((e) => e.t)).toEqual(['identity', 'request']);
   expect(ofType(asked, 'identity')[0].identity).toMatchObject({ nativeId: CAROL, handle: '+15550000004' });
-  expect(ofType(asked, 'request')[0].request).toEqual({ nativeId: carol, kind: 'join', from: CAROL, target: { kind: 'conversation', nativeId: BOOKS, name: 'Book club', members: 3 }, ts: fx('join_request_new').ts, answers: ['accept', 'decline'] });
+  expect(ofType(asked, 'request')[0].request).toEqual({ nativeId: carol, kind: 'join', from: CAROL, target: { kind: 'conversation', nativeId: BOOKS, name: 'Book club', members: 3 }, ts: fx('join_request_new').ts, answers: ['accept', 'decline'], otherApprovers: [BOB_LID] });
   // A request alone is no reason to read the group again.
   expect(count(h, 'group')).toBe(reads);
   expect(await h.emit(fx('join_request_withdrawn'))).toEqual([{ t: 'requestGone', nativeId: carol }]);

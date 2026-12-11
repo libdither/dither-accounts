@@ -505,16 +505,26 @@ export function inviteFact(inv: Invite): P.RequestFact {
 
 const knockId = (room: string, user: string) => `knock|${room}|${user}`;
 
+const MAX_OTHER_APPROVERS = 10;
+
 /**
  * Knocks on joined rooms that take them, from the stored room state: this account's to answer where it moderates,
  * else its moderators' (forOthers, no answers).
  */
-export function knocksOf(dir: Directory): { fact: P.RequestFact; knock: Knock; person: P.IdentityFact }[] {
-  const out: { fact: P.RequestFact; knock: Knock; person: P.IdentityFact }[] = [];
+export function knocksOf(dir: Directory): { fact: P.RequestFact; knock: Knock; person: P.IdentityFact; people: P.IdentityFact[] }[] {
+  const out: { fact: P.RequestFact; knock: Knock; person: P.IdentityFact; people: P.IdentityFact[] }[] = [];
   for (const room of dir.joined()) {
     if (!takesKnocks(room)) continue;
     const mine = answersKnocks(room, dir.selfId);
-    for (const ev of room.ofType('m.room.member')) {
+    const members = room.ofType('m.room.member');
+    const otherMods: string[] = [];
+    for (const ev of members) {
+      const u = ev.state_key!;
+      if (ev.content?.membership === 'join' && u !== dir.selfId && answersKnocks(room, u)) otherMods.push(u);
+    }
+    const shownMods = otherMods.slice(0, MAX_OTHER_APPROVERS);
+    const people = shownMods.map((u) => dir.identity(room, u));
+    for (const ev of members) {
       const user = ev.state_key!;
       if (ev.content?.membership !== 'knock' || user === dir.selfId || ev.event_id.startsWith('~')) continue;
       const id = knockId(room.id, user);
@@ -528,9 +538,12 @@ export function knocksOf(dir: Directory): { fact: P.RequestFact; knock: Knock; p
           ts: ev.origin_server_ts || Date.now(),
           answers: mine ? ['accept', 'decline'] : [],
           ...(mine ? {} : { forOthers: true }),
+          otherApprovers: shownMods,
+          ...(otherMods.length > shownMods.length ? { otherApproverCount: otherMods.length } : {}),
         },
         knock: { id, room: room.id, user },
         person: dir.identity(room, user),
+        people,
       });
     }
   }
@@ -542,6 +555,7 @@ interface Entry {
   invite?: Invite;
   knock?: Knock;
   person?: P.IdentityFact;
+  people?: P.IdentityFact[];
 }
 
 const KV = 'invites';
@@ -652,7 +666,10 @@ export class Requests {
   /** Tell the hub: the whole list if it has not had it on this connection, else what changed. Identities first. */
   flush() {
     const list = this.current();
-    for (const e of list) if (e.person) this.o.identity(e.person);
+    for (const e of list) {
+      if (e.person) this.o.identity(e.person);
+      for (const p of e.people ?? []) this.o.identity(p);
+    }
     const now = new Map(list.map((e) => [e.fact.nativeId, JSON.stringify(e.fact)]));
     if (this.known && !this.wholeSent) {
       this.o.emit({ t: 'requests', requests: list.map((e) => e.fact) });

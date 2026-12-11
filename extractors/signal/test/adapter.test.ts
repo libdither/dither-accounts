@@ -1388,11 +1388,21 @@ describe('signal adapter against a fake signal-cli', () => {
   });
 
   test('groups admin: someone asking to join is a request; accept adds them, and it is gone', async () => {
-    editGroup(GID, (g) => (g.requestingMembers = [{ number: null, uuid: ROBIN }]));
+    editGroup(GID, (g) => {
+      g.requestingMembers = [{ number: null, uuid: ROBIN }];
+      for (const m of g.members) if (m.uuid === ALICE) m.isAdmin = true;
+    });
     let mark = events.length;
     await about(GROUP);
     const req = of('request', mark).find((e) => e.request.kind === 'join')!.request;
-    expect(req).toMatchObject({ nativeId: `join:${GID}:${ROBIN}`, kind: 'join', from: ROBIN, target: { kind: 'conversation', nativeId: GROUP }, answers: ['accept', 'decline'] });
+    expect(req).toMatchObject({ nativeId: `join:${GID}:${ROBIN}`, kind: 'join', from: ROBIN, target: { kind: 'conversation', nativeId: GROUP }, answers: ['accept', 'decline'], otherApprovers: [ALICE] });
+    // Demoting the other admin updates the request to show only you.
+    editGroup(GID, (g) => {
+      for (const m of g.members) if (m.uuid === ALICE) m.isAdmin = false;
+    });
+    mark = events.length;
+    await about(GROUP);
+    expect(of('request', mark).find((e) => e.request.kind === 'join')!.request.otherApprovers).toEqual([]);
     mark = events.length;
     expect(await cmd({ t: 'answer', request: req.nativeId, answer: 'accept' })).toEqual({ conversation: GROUP });
     expect(calls('updateGroup').at(-1).params).toEqual({ groupId: GID, member: [ROBIN] });

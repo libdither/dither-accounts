@@ -36,7 +36,8 @@ answer is one call from one click.
 ## Requests
 
 Native ids: `invite:<groupId>`, `message:<peer ACI>`, and `join:<groupId>:<ACI>` for someone asking to join a group
-you admin (`requestingMembers`; accept is `updateGroup member`, decline `removeMember`; no block). The others offer
+you admin (`requestingMembers`, carrying `otherApprovers` / `otherApproverCount` for the group's other admins; accept is
+`updateGroup member`, decline `removeMember`; no block). The others offer
 accept, decline and block. The whole list
 (`requests`) goes once a read of contacts and groups has made it, after every start of signal-cli's daemon, and again
 on every reconnect to the hub; never before, so an empty list means none. Then `request` for each new or changed one

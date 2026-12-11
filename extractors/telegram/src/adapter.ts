@@ -2885,7 +2885,42 @@ export class TelegramAdapter {
       offsetDate = last.date;
       offsetUser = this.inputUser(Number(last.userId));
     }
+    if (out.length) {
+      const approvers = await this.fetchOtherApprovers(peer);
+      if (approvers) for (const f of out) Object.assign(f, approvers);
+    }
     return out;
+  }
+
+  /** Other admins of a chat who can also approve join requests, or null if Telegram did not say. */
+  private async fetchOtherApprovers(peer: PeerRef): Promise<Pick<P.RequestFact, 'otherApprovers' | 'otherApproverCount'> | null> {
+    try {
+      const others = new Set<string>();
+      if (peer.kind === 'chat') {
+        const full = await this.call({ _: 'messages.getFullChat', chatId: peer.id }, { background: true });
+        this.ingest(full.users, []);
+        if (full.fullChat._ !== 'chatFull' || full.fullChat.participants._ !== 'chatParticipants') return null;
+        for (const p of full.fullChat.participants.participants) {
+          if (p._ !== 'chatParticipantCreator' && p._ !== 'chatParticipantAdmin') continue;
+          const uid = Number(p.userId);
+          if (uid !== this.selfId) others.add(userId(uid));
+        }
+      } else {
+        const res = await this.call({ _: 'channels.getParticipants', channel: this.inputChannel(peer.id), filter: { _: 'channelParticipantsAdmins' }, offset: 0, limit: 50, hash: ZERO }, { background: true });
+        if (res._ !== 'channels.channelParticipants') return null;
+        this.ingest(res.users, []);
+        for (const p of res.participants) {
+          const can = p._ === 'channelParticipantCreator' || (p._ === 'channelParticipantAdmin' && !!p.adminRights?.inviteUsers);
+          if (!can) continue;
+          const uid = Number(p.userId);
+          if (uid !== this.selfId) others.add(userId(uid));
+        }
+      }
+      const all = [...others];
+      return { otherApprovers: all.slice(0, 10), ...(all.length > 10 ? { otherApproverCount: all.length } : {}) };
+    } catch {
+      return null;
+    }
   }
 
   /** A request new or changed goes out. */

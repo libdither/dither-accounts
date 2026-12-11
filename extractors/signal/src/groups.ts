@@ -15,9 +15,17 @@ const ids = (list: { uuid?: string | null }[] | undefined) => [...new Set((list 
 export const ONLY_ADMINS = 'Only admins can do this.';
 export const ENDED = 'This group has been ended.';
 
+const MAX_OTHER_APPROVERS = 10;
+
+function adminIds(g: SigGroup): string[] {
+  const members = g.members ?? [];
+  const list = members.some((m) => typeof m.isAdmin === 'boolean') ? members.filter((m) => m.isAdmin) : (g.admins ?? []);
+  return ids(list);
+}
+
 /** Is this ACI an admin of the group, as listGroups says now? */
 export function isAdmin(g: SigGroup, aci: string): boolean {
-  return (g.members ?? []).some((m) => lc(m.uuid) === aci && m.isAdmin);
+  return adminIds(g).includes(aci);
 }
 
 /** Why this account can do nothing in the group, or null. */
@@ -136,9 +144,14 @@ export function joinRequests(groups: Iterable<SigGroup>, self: string, seen: (id
   const out: P.RequestFact[] = [];
   for (const g of groups) {
     if (g.isMember === false || g.isTerminated || !isAdmin(g, self)) continue;
+    const others = adminIds(g).filter((a) => a !== self);
+    const approvers = {
+      otherApprovers: others.slice(0, MAX_OTHER_APPROVERS),
+      ...(others.length > MAX_OTHER_APPROVERS ? { otherApproverCount: others.length } : {}),
+    };
     for (const aci of ids(g.requestingMembers)) {
       const id = joinRequestId(g.id, aci);
-      out.push({ nativeId: id, kind: 'join', from: aci, target: { kind: 'conversation', nativeId: conv(g.id), ...(g.name ? { name: g.name } : {}), members: ids(g.members).length }, ts: seen(id), answers: ['accept', 'decline'] });
+      out.push({ nativeId: id, kind: 'join', from: aci, target: { kind: 'conversation', nativeId: conv(g.id), ...(g.name ? { name: g.name } : {}), members: ids(g.members).length }, ts: seen(id), answers: ['accept', 'decline'], ...approvers });
     }
   }
   return out;

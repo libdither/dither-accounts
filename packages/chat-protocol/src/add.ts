@@ -100,6 +100,13 @@ export interface RequestFact {
    * can see who is asking; it never notifies, waits on nobody here, and offers no answers.
    */
   forOthers?: boolean;
+  /**
+   * Other people who can also answer this request (a group's other admins or moderators), as native identity ids
+   * (identity facts first). `[]` when only this account can; omit when the network does not say.
+   */
+  otherApprovers?: string[];
+  /** Total count of other approvers when `otherApprovers` is a capped sample. */
+  otherApproverCount?: number;
 }
 
 /** How you stand with someone that an account's list holds (capability 'relationships'). Incoming requests are RequestFacts. */

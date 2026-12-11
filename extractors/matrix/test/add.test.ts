@@ -611,11 +611,11 @@ describe('requests', () => {
       expect(hs.calls.filter((c) => c.path.endsWith('/members')).map((c) => c.path).sort()).toEqual([`/_matrix/client/v3/rooms/${KNOCKY}/members`, `/_matrix/client/v3/rooms/${QUIET}/members`].sort());
       const list: P.RequestFact[] = of('requests')[0].requests;
       expect(list.filter((r) => r.forOthers)).toEqual([
-        { nativeId: `knock|${QUIET}|${CAROL}`, kind: 'join', from: CAROL, target: { kind: 'conversation', nativeId: QUIET, name: 'Quiet', members: 2 }, ts: 6100, answers: [], forOthers: true },
+        { nativeId: `knock|${QUIET}|${CAROL}`, kind: 'join', from: CAROL, target: { kind: 'conversation', nativeId: QUIET, name: 'Quiet', members: 2 }, ts: 6100, answers: [], forOthers: true, otherApprovers: [] },
       ]);
       expect(list.filter((r) => !r.forOthers)).toEqual([
-        { nativeId: `knock|${KNOCKY}|${BOB}`, kind: 'join', from: BOB, target: { kind: 'conversation', nativeId: KNOCKY, name: 'Knocky', members: 2 }, ts: 6000, answers: ['accept', 'decline'] },
-        { nativeId: `knock|${KNOCKY}|${CAROL}`, kind: 'join', from: CAROL, target: { kind: 'conversation', nativeId: KNOCKY, name: 'Knocky', members: 2 }, ts: 5500, answers: ['accept', 'decline'] },
+        { nativeId: `knock|${KNOCKY}|${BOB}`, kind: 'join', from: BOB, target: { kind: 'conversation', nativeId: KNOCKY, name: 'Knocky', members: 2 }, ts: 6000, answers: ['accept', 'decline'], otherApprovers: [] },
+        { nativeId: `knock|${KNOCKY}|${CAROL}`, kind: 'join', from: CAROL, target: { kind: 'conversation', nativeId: KNOCKY, name: 'Knocky', members: 2 }, ts: 5500, answers: ['accept', 'decline'], otherApprovers: [] },
       ]);
       sentBefore(events, (e) => e.t === 'identity' && e.identity.nativeId === BOB && e.identity.displayName === 'Bob', (e) => e === of('requests')[0]);
 
@@ -647,9 +647,9 @@ describe('requests', () => {
       const { hs, step, cmd, events, of } = await startAdapter();
       const s = knockSync();
       delete (s.rooms.join as any)[QUIET];
-      s.rooms.join[KNOCKY] = room({ name: 'Knocky', rule: 'knock', members: [ME, ALICE], extra: [levels(0, { invite: 0 }), member(BOB, 'knock', {}, 6000)] });
+      s.rooms.join[KNOCKY] = room({ name: 'Knocky', rule: 'knock', members: [ME, ALICE], extra: [levels(0, { users: { [ME]: 0, [ALICE]: 50 }, invite: 0 }), member(BOB, 'knock', {}, 6000)] });
       await step(s);
-      expect(of('requests')[0].requests.map((r: P.RequestFact) => [r.nativeId, r.answers, r.forOthers])).toEqual([[`knock|${KNOCKY}|${BOB}`, [], true]]);
+      expect(of('requests')[0].requests.map((r: P.RequestFact) => [r.nativeId, r.answers, r.forOthers, r.otherApprovers])).toEqual([[`knock|${KNOCKY}|${BOB}`, [], true, [ALICE]]]);
       await expect(cmd({ t: 'answer', request: `knock|${KNOCKY}|${BOB}`, answer: 'accept' })).rejects.toThrow("The room's moderators answer this request");
       expect(hs.writes()).toEqual([]);
       // Made a moderator: the same knock is this account's to answer now.

@@ -1868,6 +1868,7 @@ export class SignalAdapter {
       const j = JSON.stringify(f);
       if (this.told.get(id) === j) continue;
       if (f.from) this.emitIdentityOf(f.from);
+      for (const a of f.otherApprovers ?? []) this.emitIdentityOf(a);
       this.told.set(id, j);
       this.host.emit({ t: 'request', request: f });
     }
@@ -1881,7 +1882,10 @@ export class SignalAdapter {
   /** The whole list, once a read of contacts and groups has made it: after connecting, and on every hub reconnect. */
   private sendAllRequests() {
     const now = this.requestFacts();
-    for (const f of now.values()) if (f.from) this.emitIdentityOf(f.from);
+    for (const f of now.values()) {
+      if (f.from) this.emitIdentityOf(f.from);
+      for (const a of f.otherApprovers ?? []) this.emitIdentityOf(a);
+    }
     this.told = new Map([...now].map(([id, f]) => [id, JSON.stringify(f)]));
     this.requestsKnown = true;
     this.host.emit({ t: 'requests', requests: [...now.values()] });

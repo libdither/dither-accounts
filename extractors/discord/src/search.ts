@@ -7,7 +7,7 @@
 
 import type * as P from '@dither-chat/protocol';
 import type { HookCommand, RawChannel, RawMessage, RawSeenMember, RawUser } from './discord-types.ts';
-import { messageEvents, routeChannel, userFacts, type AdapterState } from './ingest.ts';
+import { memberFactFromSeen, messageEvents, routeChannel, userFacts, type AdapterState } from './ingest.ts';
 import { DISCORD_EPOCH, isoToMs, snowflakeToMs } from './map.ts';
 
 /** Discord answers 25 hits a page and will not page past this offset. */
@@ -142,12 +142,8 @@ export function walkOutcome(raw: RawWalk, cmd: WalkCommand, st: AdapterState): {
   const byId = new Map<string, RawSeenMember>();
   for (const m of raw.members ?? []) if (m?.user?.id && !byId.has(m.user.id)) byId.set(m.user.id, m);
   const list = [...byId.values()];
-  const members: P.MemberFact[] = list.map((m) => {
-    const joined = m.joined_at ? Date.parse(m.joined_at) : NaN;
-    // The passive path tells this member again only when something changes.
-    st.members.set(`${guildId}:${m.user.id}`, JSON.stringify([m.nick ?? null, m.roles ?? null, m.joined_at ?? null]));
-    return { who: m.user.id, ...(m.nick ? { nick: m.nick } : {}), ...(m.roles ? { roles: m.roles } : {}), ...(Number.isFinite(joined) ? { joinedAt: joined } : {}) };
-  });
+  // The passive path tells each member again only when something changes.
+  const members: P.MemberFact[] = list.map((m) => memberFactFromSeen(guildId, m, st).fact);
   const total = typeof raw.total === 'number' && Number.isFinite(raw.total) && raw.total >= 0 ? raw.total : undefined;
   // A recent walk at its end, having started at the newest: everyone the network will list (up to its 10,000) came back.
   const next = cmd.recent ? (typeof raw.next === 'string' && raw.next ? raw.next : null) : undefined;

@@ -53,6 +53,26 @@ export function isCallback(tabUrl: string, redirect: string): boolean {
   }
 }
 
+export const MAGIC_LINK_BUTTON = /^(continue|sign in|log in|verify)/i;
+
+export const isLoginPath = (path: string) => path === '/login' || path.startsWith('/login/');
+export const isMagicLinkPath = (path: string) => path === '/magic-link' || path.startsWith('/magic-link/');
+
+/**
+ * One poll tick of claude.signin.finish: stay waiting (pressing a Continue/Sign in/Verify button once) while the tab
+ * is still on /magic-link or /login, so a stale session cookie never short-circuits redemption before the SPA finishes
+ * handling the fragment token. Only check /api/account once the tab has left the sign-in pages.
+ */
+export function magicLinkStep(p: { path: string; buttons: string[] } | null, pressed: boolean): 'wait' | 'press' | 'check' {
+  if (!p) return 'wait';
+  if (isMagicLinkPath(p.path)) {
+    if (!pressed && p.buttons.some((b) => MAGIC_LINK_BUTTON.test(b))) return 'press';
+    return 'wait';
+  }
+  if (isLoginPath(p.path)) return 'wait';
+  return 'check';
+}
+
 export const sameEmail = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
 export interface View {

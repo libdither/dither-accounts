@@ -27,8 +27,8 @@ authFile? }`. Its `claude` interface (packages/interfaces/src/claude.ts):
 |---|---|---|
 | `claude.session` | read | signed in or not, as which email (claude.ai's `/api/account`), the plan tiers |
 | `claude.survey` | read | the tab's page as structure (headings, fields, buttons; never a value), for when a step finds the page unexpected |
-| `claude.signin.start` | manage | `/login`, the account's email typed into the form, its email button pressed; waits for "check your email" |
-| `claude.signin.finish {link}` | manage | opens `https://claude.ai/magic-link#…` in the same tab, waits until `/api/account` names the account's email |
+| `claude.signin.start {force?}` | manage | checks `/` first (unless `force` is true), then `/login`, the account's email typed into the form, its email button pressed; waits for "check your email" |
+| `claude.signin.finish {link}` | manage | opens `https://claude.ai/magic-link#…` in the same tab, presses any Continue/Sign in/Verify button, waits for the tab to leave `/magic-link` and `/login`, then waits until `/api/account` names the account's email |
 | `claude.authorize {url}` | manage | opens an `https://claude.ai/oauth/authorize?…` URL whose `redirect_uri` is `http://localhost…` (and has a state and a PKCE challenge), presses Authorize, and hands back the URL claude.ai redirects to. Nothing listens there; the tab's URL is read. |
 
 Refusals (409): `needs-you` (Cloudflare's check, or another only you can answer: the account goes to attention with the
@@ -45,9 +45,12 @@ A link job, for one `claude` account:
 2. `claude.signin.start`, then the mail account here with that address (`mailAccount` in the config pins one) is
    searched (`mail.search "secure link to Claude"`, every 4 s, up to 4 minutes) for a mail from `@mail.anthropic.com`
    newer than the request; `mail.get` gives the link; `claude.signin.finish`.
-3. The hub's `GET /v0/management/anthropic-auth-url` gives `{url, state}`; `claude.authorize` approves it; the callback
-   URL goes to the hub (`POST /v0/management/oauth-callback {provider: anthropic, redirect_url}`); `get-auth-status`
-   until `ok`. The hub's new auth file (found by email in `GET /auth-files`) is kept as the account's `authFile`.
+3. The hub's `GET /v0/management/anthropic-auth-url` gives `{url, state}`; `claude.authorize` approves it. If claude.ai
+   redirects `/oauth/authorize` to `/login` for a fresh sign-in (`signed-out`, e.g. an aged browser cookie that still
+   passes `/api/account`), the job runs step 2 once with `claude.signin.start {force: true}` and fetches a fresh
+   `/anthropic-auth-url` before approving again. The callback URL goes to the hub
+   (`POST /v0/management/oauth-callback {provider: anthropic, redirect_url}`); `get-auth-status` until `ok`. The hub's
+   new auth file (found by email in `GET /auth-files`) is kept as the account's `authFile`.
 
 Steps: `starting`, `signing-in`, `waiting-for-mail`, `opening-link`, `authorizing`, `exchanging`, then `done`,
 `needs-you` (open the live view, then relink) or `error`.
@@ -61,8 +64,9 @@ is a job like any other. A signed-out claude.ai costs nothing: the next job sign
 
 The watchdog (every 5 minutes; `DITHER_CLIPROXY_WATCH_MS` for tests) reads `GET /auth-files`:
 
-- an account whose sign-in the hub cannot renew any more (`next_action: sign_in`, or a refresh refused with 400/401 or
-  `invalid_grant`) is linked again by itself, at most once every 6 hours;
+- an account whose sign-in the hub cannot renew any more (`next_action: sign_in`, a `refresh_error` refused with
+  400/401 or `invalid_grant`, or a non-active / `unavailable` entry whose `status_message` reports an auth failure such
+  as `invalid grant (retrying)`) is linked again by itself, at most once every 6 hours;
 - **soonest reset first** (what a fork of the hub adds, done here without one): each enabled Claude credential with a
   known weekly reset (`anthropic-ratelimit-unified-7d-reset` in the hub's quota signals, seen on its last response) gets
   a priority, the soonest the highest, through `PATCH /auth-files/fields {name, priority}`; one whose reset is not known

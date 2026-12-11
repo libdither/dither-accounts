@@ -329,20 +329,47 @@ export class CardsController {
       const [status, text] = await this.apiReq('POST', '/v1/cards', body);
       parsed = this.checkHttp(status, text, 'privacy.cards.create');
     } else {
-      const body: Record<string, unknown> = { type, memo };
-      if (browserDollars !== undefined) {
-        body.spendLimit = browserDollars;
-        body.spend_limit = browserDollars;
-        body.spendLimitDuration = limitDuration;
-        body.spend_limit_duration = limitDuration;
+      // Privacy's live web app creates via POST /api/v2/cards with { type, memo } only (additional fields fail 400
+      // "Invalid options for card creation"), then applies spend limit / funding via PATCH /api/v2/cards/:id.
+      const v2Res = await this.deps.browserReq('POST', '/api/v2/cards', { type, memo });
+      if (v2Res[0] !== 404 && v2Res[0] !== 405) {
+        parsed = this.checkHttp(v2Res[0], v2Res[1], 'privacy.cards.create');
+        const createdRaw = cardObjectOf(parsed);
+        const createdId = createdRaw ? normalizeCard(createdRaw, mode).id : '';
+        if (createdId && browserDollars !== undefined && limitDuration) {
+          const [ls, lt] = await this.deps.browserReq('PATCH', `/api/v2/cards/${encodeURIComponent(createdId)}`, {
+            spendLimit: browserDollars,
+            spendLimitDuration: limitDuration,
+          });
+          parsed = this.checkHttp(ls, lt, 'privacy.cards.create (set spend limit)');
+        }
+        if (createdId && funding) {
+          const [fs, ft] = await this.deps.browserReq('GET', '/api/v2/funding');
+          if (fs >= 200 && fs <= 299) {
+            const match = listOf(parseJson(ft, 'privacy.cards.funding')).find(
+              (f) =>
+                str(f.fundingSourceUuid) === funding ||
+                str(f.uuid) === funding ||
+                str(f.token) === funding ||
+                String(f.bankAccountID ?? '') === funding,
+            );
+            const bankAccountID = match?.bankAccountID;
+            if (bankAccountID !== undefined && bankAccountID !== null) {
+              const [ps, pt] = await this.deps.browserReq('PATCH', `/api/v2/cards/${encodeURIComponent(createdId)}`, { bankAccountID });
+              parsed = this.checkHttp(ps, pt, 'privacy.cards.create (set funding)');
+            }
+          }
+        }
+      } else {
+        const legacyBody: Record<string, unknown> = { type, memo };
+        if (browserDollars !== undefined) {
+          legacyBody.spendLimit = browserDollars;
+          legacyBody.spendLimitDuration = limitDuration;
+        }
+        if (funding) legacyBody.fundingAccountUuid = funding;
+        const [status, text] = await this.browserTry('POST', ['/api/v1/card', '/api/v1/cards'], legacyBody);
+        parsed = this.checkHttp(status, text, 'privacy.cards.create');
       }
-      if (funding) {
-        body.fundingSourceUuid = funding;
-        body.fundingAccountUuid = funding;
-        body.funding_token = funding;
-      }
-      const [status, text] = await this.browserTry('POST', ['/api/v2/cards', '/api/v1/card', '/api/v1/cards'], body);
-      parsed = this.checkHttp(status, text, 'privacy.cards.create');
     }
 
     const raw = cardObjectOf(parsed);
@@ -380,25 +407,28 @@ export class CardsController {
       const [status, text] = await this.apiReq('PUT', '/v1/cards', body);
       parsed = this.checkHttp(status, text, 'privacy.cards.update');
     } else {
-      const body: Record<string, unknown> = { cardUuid: cardId, card_token: cardId };
-      if (memo !== undefined) body.memo = memo;
+      const v2Body: Record<string, unknown> = {};
+      if (memo !== undefined) v2Body.memo = memo;
       if (browserDollars !== undefined) {
-        body.spendLimit = browserDollars;
-        body.spend_limit = browserDollars;
-        body.spendLimitDuration = limitDuration;
-        body.spend_limit_duration = limitDuration;
+        v2Body.spendLimit = browserDollars;
+        v2Body.spendLimitDuration = limitDuration;
       }
-      const [status, text] = await this.browserTryReqs(
-        [
-          ['PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}`],
-          ['PUT', `/api/v2/cards/${encodeURIComponent(cardId)}`],
-          ['PUT', '/api/v2/cards'],
-          ['PUT', '/api/v1/card'],
-          ['PUT', '/api/v1/cards'],
-        ],
-        body,
-      );
-      parsed = this.checkHttp(status, text, 'privacy.cards.update');
+      const v2Res = await this.deps.browserReq('PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}`, v2Body);
+      if (v2Res[0] !== 404 && v2Res[0] !== 405) {
+        parsed = this.checkHttp(v2Res[0], v2Res[1], 'privacy.cards.update');
+      } else {
+        const legacyBody: Record<string, unknown> = { cardUuid: cardId, card_token: cardId, ...v2Body };
+        const [status, text] = await this.browserTryReqs(
+          [
+            ['PUT', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+            ['PUT', '/api/v2/cards'],
+            ['PUT', '/api/v1/card'],
+            ['PUT', '/api/v1/cards'],
+          ],
+          legacyBody,
+        );
+        parsed = this.checkHttp(status, text, 'privacy.cards.update');
+      }
     }
 
     const raw = cardObjectOf(parsed);
@@ -420,16 +450,20 @@ export class CardsController {
     const [status, text] =
       mode === 'api'
         ? await this.apiReq('PUT', '/v1/cards', { card_token: cardId, state: cmd.state })
-        : await this.browserTryReqs(
-            [
-              ['PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}`],
-              ['PUT', `/api/v2/cards/${encodeURIComponent(cardId)}`],
-              ['PUT', '/api/v2/cards'],
-              ['PUT', '/api/v1/card'],
-              ['PUT', '/api/v1/cards'],
-            ],
-            { cardUuid: cardId, card_token: cardId, state: cmd.state },
-          );
+        : await (async (): Promise<[number, string]> => {
+            const v2State = await this.deps.browserReq('PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}/state`, { state: cmd.state });
+            if (v2State[0] !== 404 && v2State[0] !== 405) return v2State;
+            return this.browserTryReqs(
+              [
+                ['PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+                ['PUT', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+                ['PUT', '/api/v2/cards'],
+                ['PUT', '/api/v1/card'],
+                ['PUT', '/api/v1/cards'],
+              ],
+              { cardUuid: cardId, card_token: cardId, state: cmd.state },
+            );
+          })();
     const parsed = this.checkHttp(status, text, 'privacy.cards.state');
     const raw = cardObjectOf(parsed);
     if (!raw) throw new StatusError('privacy.cards.state: unexpected response shape', 502);
@@ -446,16 +480,20 @@ export class CardsController {
     const [status, text] =
       mode === 'api'
         ? await this.apiReq('PUT', '/v1/cards', { card_token: cardId, state: 'CLOSED' })
-        : await this.browserTryReqs(
-            [
-              ['PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}`],
-              ['PUT', `/api/v2/cards/${encodeURIComponent(cardId)}`],
-              ['PUT', '/api/v2/cards'],
-              ['PUT', '/api/v1/card'],
-              ['PUT', '/api/v1/cards'],
-            ],
-            { cardUuid: cardId, card_token: cardId, state: 'CLOSED' },
-          );
+        : await (async (): Promise<[number, string]> => {
+            const v2State = await this.deps.browserReq('PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}/state`, { state: 'CLOSED' });
+            if (v2State[0] !== 404 && v2State[0] !== 405) return v2State;
+            return this.browserTryReqs(
+              [
+                ['PATCH', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+                ['PUT', `/api/v2/cards/${encodeURIComponent(cardId)}`],
+                ['PUT', '/api/v2/cards'],
+                ['PUT', '/api/v1/card'],
+                ['PUT', '/api/v1/cards'],
+              ],
+              { cardUuid: cardId, card_token: cardId, state: 'CLOSED' },
+            );
+          })();
     const parsed = this.checkHttp(status, text, 'privacy.cards.close');
     const raw = cardObjectOf(parsed);
     if (!raw) throw new StatusError('privacy.cards.close: unexpected response shape', 502);

@@ -685,13 +685,14 @@ function AccountPane({ a, tab, sub }: { a: AccountInfo; tab: Tab; sub?: string }
   const at = attentionOf(a);
 
   // An account just added here: its live view opens as soon as it has one.
+  // Note: AccountPane is keyed by `a.id`, so live/replacing reset cleanly on account switch without a mount effect
+  // that could fire after an early click (or after openWhenReady) and slam the live view shut.
   useEffect(() => {
     if (openWhenReady.value === a.id && a.liveView) {
       openWhenReady.value = null;
       setLive(true);
     }
   }, [a.id, a.liveView, openWhenReady.value]);
-  useEffect(() => (setLive(false), setReplacing(false)), [a.id]);
 
   const secretFields = (state.value!.kinds.find((k) => k.kind === a.kind)?.add?.fields ?? []).filter((f) => f.secret);
   const toggle = async () => {

@@ -234,15 +234,23 @@ for (const backend of BACKENDS) {
           layers: [{ name: 'display', state: 'ok', note: `${backend}, live view ready` }],
         });
 
-        await p.send('Page.navigate', { url: m!.url });
-        await p.until(`!!document.querySelector('[data-tab="accounts"]')`, 10_000);
+        // Navigate to a backend-tagged URL and wait for the new document to commit so we never click stale DOM from the
+        // previous backend before Page.navigate tears it down.
+        await p.send('Page.navigate', { url: `${m!.url}/?backend=${backend}` });
+        await p.until(
+          `location.search === '?backend=${backend}' && document.readyState === 'complete' && !!document.querySelector('[data-tab="accounts"]')`,
+          10_000,
+        );
         await p.eval(`document.querySelector('[data-tab="accounts"]').click()`);
         await p.until(`!!document.querySelector('[data-account="${ID}"]')`, 5_000);
         await p.eval(`document.querySelector('[data-account="${ID}"]').click()`);
         await p.until(`!!document.querySelector('[data-open-live]')`, 5_000);
         await p.eval(`document.querySelector('[data-open-live]').click()`);
-        await p.until(`document.querySelector('[data-lv-state]')?.textContent?.trim() === 'connected'`, 15_000);
-        // Wait for initial frame + Extended Clipboard capability negotiation.
+        await p.until(
+          `document.querySelector('[data-lv-state]')?.textContent?.trim() === 'connected' && document.querySelector('[data-liveview] canvas')?.width === 1280`,
+          15_000,
+        );
+        // Wait for Extended Clipboard capability negotiation after ServerInit.
         await Bun.sleep(600);
 
         const canvasRect = async () =>
@@ -379,6 +387,7 @@ for (const backend of BACKENDS) {
         await p.eval(`document.querySelector('[data-lv-close]').click()`);
         await p.until(`!document.querySelector('[data-liveview]')`, 5_000);
       } finally {
+        m!.router.event(ID, { t: 'status', status: 'offline' });
         await sb.stop();
       }
     });

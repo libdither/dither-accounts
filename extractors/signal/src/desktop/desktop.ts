@@ -25,10 +25,23 @@ export interface DesktopApp {
   signedIn?: boolean;
 }
 
+/** A 1:1 call entry from Signal Desktop's callHistory Redux slice (includes synced phone calls). */
+export interface HookCallHistory {
+  callId: string;
+  target: HookTarget;
+  mode: 'Direct' | 'Group';
+  type: string;
+  direction: 'Incoming' | 'Outgoing' | 'Unknown';
+  status: string;
+  timestamp: number;
+  endedTimestamp: number | null;
+}
+
 /** News from the hook, for the adapter. */
 export type HookEvent =
   | { ev: 'call'; call: string; signal?: unknown; state?: HookCallState; ended?: string }
-  | { ev: 'ring'; state: 'ringing' | 'ended'; ring: string; target: HookTarget; caller: string | null; video: boolean; joined?: boolean; at: number };
+  | { ev: 'ring'; state: 'ringing' | 'ended'; ring: string; target: HookTarget; caller: string | null; video: boolean; joined?: boolean; at: number }
+  | { ev: 'history'; call: HookCallHistory };
 
 /** A conversation as the hook names it: a person by ACI, or a group by its id. */
 export type HookTarget = { peer: string } | { group: string };

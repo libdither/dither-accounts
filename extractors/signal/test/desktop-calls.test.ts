@@ -273,6 +273,87 @@ describe('calls setting on, a linked account (a phone is the primary)', () => {
     expect(over.endedAt).toBeGreaterThanOrEqual(T0 + 3_000);
   });
 
+  test('an outgoing 1:1 call from dither-chat emits a call line and callState, updated on connect and end', async () => {
+    const mark = w.events.length;
+    await cmd(w, { t: 'call', call: 'c-out', op: 'join', conversation: `dm:${SELF}:${ALICE}`, mode: 'bridge', ring: true });
+    const started = w.events.slice(mark);
+    const startMsg = started.find((e): e is Extract<AdapterEvent, { t: 'message' }> => e.t === 'message' && e.message.kind === 'call');
+    expect(startMsg?.message).toMatchObject({ conversation: `dm:${SELF}:${ALICE}`, author: SELF, kind: 'call', body: '📞 Calling…' });
+    expect(started.find((e): e is Extract<AdapterEvent, { t: 'callState' }> => e.t === 'callState')).toMatchObject({
+      call: { nativeId: 'desktop:c-out', conversation: `dm:${SELF}:${ALICE}`, caller: SELF, state: 'ringing', outgoing: true },
+    });
+    // Connected with video: ongoing callState, then leave ends it as answered video call on the same message id.
+    const mid = w.events.length;
+    w.desk!.hear({
+      ev: 'call',
+      call: 'c-out',
+      state: {
+        target: { peer: ALICE },
+        participants: [{ id: ALICE, muted: false, deafened: false, speaking: false, video: true }],
+        video: [],
+        self: { connected: true, muted: false, deafened: false, camera: true, streaming: false },
+      },
+    });
+    expect(w.events.slice(mid).find((e): e is Extract<AdapterEvent, { t: 'callState' }> => e.t === 'callState')).toMatchObject({
+      call: { nativeId: 'desktop:c-out', state: 'ongoing', outgoing: true, video: true },
+    });
+    const endMark = w.events.length;
+    await cmd(w, { t: 'call', call: 'c-out', op: 'leave' });
+    const ended = w.events.slice(endMark);
+    expect(ended.find((e): e is Extract<AdapterEvent, { t: 'callState' }> => e.t === 'callState')).toMatchObject({
+      call: { nativeId: 'desktop:c-out', state: 'ended', outgoing: true, video: true, outcome: 'answered' },
+    });
+    const endMsg = ended.find((e): e is Extract<AdapterEvent, { t: 'message' }> => e.t === 'message' && e.message.kind === 'call');
+    expect(endMsg?.message.nativeId).toBe(startMsg!.message.nativeId);
+    expect(endMsg?.message.body).toMatch(/^📞 Video call, /);
+    // Synced callHistory for that same outgoing call is deduped.
+    const dupMark = w.events.length;
+    w.desk!.hear({
+      ev: 'history',
+      call: { callId: '9901', target: { peer: ALICE }, mode: 'Direct', type: 'Video', direction: 'Outgoing', status: 'Accepted', timestamp: startMsg!.message.ts + 500, endedTimestamp: startMsg!.message.ts + 20_000 },
+    });
+    expect(w.events.slice(dupMark)).toEqual([]);
+  });
+
+  test('synced callHistory from phone emits outgoing calls and updates phone-answered incoming calls without duplicating', async () => {
+    const T1 = 1_793_400_000_000;
+    const mark = w.events.length;
+    // Outgoing call placed from your phone: Accepted then ended 5 minutes later.
+    w.desk!.hear({
+      ev: 'history',
+      call: { callId: '7701', target: { peer: ALICE }, mode: 'Direct', type: 'Audio', direction: 'Outgoing', status: 'Accepted', timestamp: T1, endedTimestamp: null },
+    });
+    w.desk!.hear({
+      ev: 'history',
+      call: { callId: '7701', target: { peer: ALICE }, mode: 'Direct', type: 'Audio', direction: 'Outgoing', status: 'Accepted', timestamp: T1, endedTimestamp: T1 + 5 * 60_000 },
+    });
+    const outMsgs = w.events.slice(mark).filter((e): e is Extract<AdapterEvent, { t: 'message' }> => e.t === 'message' && e.message.kind === 'call');
+    expect(outMsgs.map((e) => e.message.body)).toEqual(['📞 Call going on', '📞 Call, 5 min']);
+    expect(outMsgs[0].message.nativeId).toBe(outMsgs[1].message.nativeId);
+    expect(outMsgs[0].message.author).toBe(SELF);
+    const outStates = w.events.slice(mark).filter((e): e is Extract<AdapterEvent, { t: 'callState' }> => e.t === 'callState' && e.call.nativeId === '7701');
+    expect(outStates.map((e) => e.call)).toMatchObject([
+      { state: 'ongoing', outgoing: true },
+      { state: 'ended', outgoing: true, outcome: 'answered', endedAt: T1 + 5 * 60_000 },
+    ]);
+
+    // Incoming call already heard by signal-cli and answered on phone: Desktop history updates duration without a second message.
+    const T2 = T1 + 10 * 60_000;
+    push(w, { sourceUuid: ALICE, timestamp: T2, callMessage: { offerMessage: { id: 7702, type: 'AUDIO_CALL' } } });
+    await until(w, 'offer 7702', () => w.events.some((e) => e.t === 'callState' && e.call.nativeId === '7702'));
+    push(w, { sourceUuid: ALICE, timestamp: T2 + 2_000, callMessage: { hangupMessage: { id: 7702, type: 'ACCEPTED', deviceId: 1 } } });
+    await until(w, 'elsewhere 7702', () => w.events.some((e) => e.t === 'callState' && e.call.nativeId === '7702' && e.call.outcome === 'elsewhere'));
+    const hMark = w.events.length;
+    w.desk!.hear({
+      ev: 'history',
+      call: { callId: '7702', target: { peer: ALICE }, mode: 'Direct', type: 'Audio', direction: 'Incoming', status: 'Accepted', timestamp: T2, endedTimestamp: T2 + 2_000 + 4 * 60_000 },
+    });
+    const hMsgs = w.events.slice(hMark).filter((e): e is Extract<AdapterEvent, { t: 'message' }> => e.t === 'message' && e.message.kind === 'call');
+    expect(hMsgs.length).toBe(1);
+    expect(hMsgs[0].message.nativeId).toBe(`${ALICE}:${T2}`);
+    expect(hMsgs[0].message.body).toBe('📞 Call, 4 min');
+  });
+
   test('its hook gone: a call through it is over for the device, and the call capabilities go with it', async () => {
     await cmd(w, { t: 'call', call: 'c5', op: 'join', conversation: `dm:${SELF}:${ALICE}`, mode: 'bridge' });
     const before = hellos(w).length;

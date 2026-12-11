@@ -43,6 +43,16 @@ export class CallBook {
   get(id: string) {
     return this.calls.get(id);
   }
+  has(id: string) {
+    return this.calls.has(id);
+  }
+  /** Whether an incoming call is currently ringing in this conversation. */
+  ringingIn(conversation: string): boolean {
+    for (const c of this.calls.values()) {
+      if (c.conversation === conversation && !c.outgoing && !c.outcome && !c.here && c.endedAt === undefined) return true;
+    }
+    return false;
+  }
   set(id: string, c: Call) {
     this.calls.delete(id);
     this.calls.set(id, c);
@@ -58,6 +68,27 @@ export class CallBook {
       out.push(...ended(id, c));
     }
     return out;
+  }
+  /**
+   * Desktop's synced call history knows how a call signal-cli already heard ended (e.g. answered on the phone, then
+   * hung up from the phone so signal-cli never saw a NORMAL hangup): update the existing call line without a second
+   * message.
+   */
+  finishFromHistory(id: string, o: { outcome: CallOutcome; endedAt?: number; video?: boolean }): AdapterEvent[] {
+    const c = this.calls.get(id);
+    if (!c) return [];
+    if (o.video) c.video = true;
+    if (c.outcome === 'elsewhere' && o.outcome === 'answered' && o.endedAt !== undefined && c.endedAt === undefined) {
+      c.outcome = 'answered';
+      c.endedAt = Math.max(o.endedAt, c.answeredAt ?? o.endedAt);
+      return ended(id, c);
+    }
+    if (!c.outcome && !c.here && c.endedAt === undefined) {
+      c.outcome = o.outcome;
+      if (o.endedAt !== undefined) c.endedAt = Math.max(o.endedAt, c.answeredAt ?? c.startedAt);
+      return ended(id, c);
+    }
+    return [];
   }
 }
 

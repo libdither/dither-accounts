@@ -317,6 +317,7 @@ sandbox, one JSON object per line.
 | others' video | each frame Signal's own call view pulls from RingRTC (`Call.receiveVideoFrame`, `GroupCall.getVideoSource`) is copied to a canvas of its own, whose stream goes on one of the bridge's video slots (mids 4–7, screens first); CallState.video says whose |
 | the call's state | read from the store four times a second: participants (ACIs) with mute, speaking (audio level over 0.05), camera and screen; `self.connected` once Signal's own call is connected (direct: `connected`; group: connected and joined) |
 | group rings | a group call ringing this account (`ringId`, not yet joined) is a `callState` fact `ring:<ringId>`; signal-cli does not see these. 1:1 rings stay signal-cli's (above) |
+| outgoing & synced 1:1 calls | calls placed from dither-chat emit a `callState` and `kind: 'call'` message as they ring, connect and end; calls synced from your phone into Desktop's `callHistory` (`callHistoryByCallId`) emit `kind: 'call'` messages and `callState`s for outgoing/unseen calls, and update `signal-cli`'s existing line with end time when a call answered on your phone ends there (deduped by call id; seeded on sign-in so restarts never replay old history) |
 
 In the sandbox the hook allows Signal's own microphone and camera settings, since there they always mean the device's.
 

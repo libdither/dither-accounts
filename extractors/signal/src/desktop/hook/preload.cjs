@@ -470,7 +470,7 @@ function main() {
     }
   }, 250);
 
-  // ---------------------------------------------------------------- rings: group calls ringing this account
+  // ---------------------------------------------------------------- rings & synced call history
   /** Group rings by conversation, as last told. Signal's 1:1 rings reach signal-cli too, which says them already. */
   const rings = new Map();
   function tellRings() {
@@ -487,9 +487,77 @@ function main() {
     rings.clear();
     for (const [k, v] of now) rings.set(k, v);
   }
+  /** Resolve a callHistory entry's peerId (conversation id, ACI, or group id) to a HookTarget. */
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  function targetOfPeer(entry) {
+    if (!entry || typeof entry.peerId !== 'string') return null;
+    const direct = targetOf(entry.peerId);
+    if (direct) return direct;
+    const cc = window.ConversationController;
+    const conv = cc && typeof cc.get === 'function' ? cc.get(entry.peerId) : null;
+    if (entry.mode === 'Direct') {
+      const aci = (conv && (conv.get ? conv.get('serviceId') : conv.serviceId)) || (UUID_RE.test(entry.peerId) ? entry.peerId : null);
+      return aci ? { peer: aci } : null;
+    }
+    if (entry.mode === 'Group') {
+      const gid = (conv && (conv.get ? conv.get('groupId') : conv.groupId)) || entry.peerId;
+      return gid ? { group: gid } : null;
+    }
+    return null;
+  }
+  /**
+   * 1:1 call history from Redux (callHistoryByCallId): captures outgoing calls placed on the phone and phone-side
+   * hangup end times that signal-cli never sees. Seeded on first signed-in poll so restarts never replay old history.
+   */
+  let historySeeded = false;
+  let lastHistoryEdition = null;
+  const seenHistory = new Map();
+  function tellHistory() {
+    const s = state();
+    if (!s || !s.callHistory || !appState().signedIn) return;
+    const ch = s.callHistory;
+    if (historySeeded && ch.edition !== undefined && ch.edition === lastHistoryEdition) return;
+    lastHistoryEdition = ch.edition;
+    const map = ch.callHistoryByCallId;
+    if (!map || typeof map !== 'object') return;
+    if (!historySeeded) {
+      for (const e of Object.values(map)) {
+        if (!e || e.callId == null) continue;
+        seenHistory.set(String(e.callId), `${e.status}|${e.endedTimestamp ?? ''}|${e.type}`);
+      }
+      historySeeded = true;
+      return;
+    }
+    for (const e of Object.values(map)) {
+      if (!e || e.callId == null || e.mode !== 'Direct' || typeof e.timestamp !== 'number') continue;
+      if (e.status === 'Deleted' || e.status === 'Unknown') continue;
+      const id = String(e.callId);
+      const sig = `${e.status}|${e.endedTimestamp ?? ''}|${e.type}`;
+      if (seenHistory.get(id) === sig) continue;
+      const target = targetOfPeer(e);
+      if (!target) continue;
+      seenHistory.delete(id);
+      seenHistory.set(id, sig);
+      if (seenHistory.size > 500) seenHistory.delete(seenHistory.keys().next().value);
+      send({
+        ev: 'history',
+        call: {
+          callId: id,
+          target,
+          mode: e.mode,
+          type: String(e.type || 'Audio'),
+          direction: e.direction === 'Incoming' || e.direction === 'Outgoing' ? e.direction : 'Unknown',
+          status: String(e.status || 'Unknown'),
+          timestamp: e.timestamp,
+          endedTimestamp: typeof e.endedTimestamp === 'number' ? e.endedTimestamp : null,
+        },
+      });
+    }
+  }
   setInterval(() => {
     try {
       tellRings();
+      tellHistory();
     } catch (e) {}
   }, 500);
 

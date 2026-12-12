@@ -183,15 +183,20 @@ sandbox's own typing sends any text through the input method instead).
 - **Window management on X11:** `XScreen` runs `bspwm` (~0.5 MB PSS, borderless monocle layout, no hotkeys or pointer
   modifiers, socket inside `<runtimeDir>/bspwm.sock`) so `_NET_ACTIVE_WINDOW` and ICCCM focus work properly and popup
   menus (`<select>`, context menus, extension/app menus) do not auto-close on missing-WM focus loss. Native sandboxes
-  also skip the periodic `fit()` check while `bspwm` manages the display or a live viewer is open.
+  skip window resizing while `bspwm` manages the display. With lazy x11vnc they also pause resizing while viewing.
 - **Scrolling:** `WheelAccumulator` intercepts browser `wheel` events before noVNC's `_handleWheel`, preserving
   fractional remainders across trackpad micro-deltas, emitting multiple ticks proportionally on fast flicks, resetting
-  on idle or direction flip, and suppressing incidental cross-axis drift.
+  on idle or direction flip, and suppressing incidental cross-axis drift. On a fresh KasmVNC display Chromium can use
+  the first wheel tick to initialize its scroll position. The scroll-distance test measures subsequent ticks.
 - **Bidirectional clipboard:** On Extended Clipboard backends (`kasmvnc`, `tigervnc`, `wayland`, `wayland-tigervnc`),
   `Ctrl+V` / `Cmd+V` pastes UTF-8 directly over RFB without keystroke typing or wiping the clipboard afterward (only
   masked password-bar sends are typed or cleared). Copies inside the sandbox update the local clipboard automatically
   when the browser permits and surface a one-click **Copy** button in the header otherwise; an opt-in **Clipboard
   sync** toggle mirrors local clipboard changes into the sandbox on focus so right-click Paste works too.
+  The Bun patch for noVNC signals clipboard negotiation and when it sends the text. KasmVNC accepts text within
+  its advertised size limit immediately. With wayvnc the viewer waits for the server to request the text before
+  pressing Ctrl+V. Both TigerVNC servers request it when the app pastes. Replacing a masked paste cancels its
+  two-second cleanup so it cannot erase a later copy.
 - **Clicks and Actual Size:** Uses native W3C Pointer Capture instead of noVNC's full-screen `#noVNC_mouse_capture_elem`
   overlay, avoids re-focusing an already focused canvas on `mousedown`, and makes Actual Size natively scrollable
   instead of hijacking left-clicks with `dragViewport`.

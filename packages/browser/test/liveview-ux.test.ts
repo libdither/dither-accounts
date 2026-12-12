@@ -9,8 +9,8 @@
  *   click hijacking), and no `#noVNC_mouse_capture_elem` DOM overlay injection.
  * - Scroll fidelity: smooth trackpad micro-deltas (10 x 12 px = 120 px → 1 detent, not 2x overshoot) and fast flicks
  *   (300 px → 3 detents, not clamped to 1).
- * - Bidirectional UTF-8 clipboard sync: sandbox → viewer (`[data-lv-copy]` Copy pill / auto-copy) and viewer → sandbox
- *   (`Ctrl+V` paste event with UTF-8 + emoji, preserved across a second paste instead of wiped to space).
+ * - Real Ctrl+V over a delayed link, a masked send followed by a normal paste, Shift+Insert to read the remote
+ *   clipboard after the clear deadline, and a remote copy back to the viewer's browser clipboard.
  *
  * Skips when pinned Chromium or a backend's binaries are unavailable (fails instead when DITHER_TESTS_NEED_ALL=1).
  * Set DITHER_LIVEVIEW_SHOTS=<dir> to save screenshots of the LiveView UI (invented data only).
@@ -190,6 +190,10 @@ beforeAll(async () => {
 
   browser = await launch({ bin: chromium! });
   p = browser.page;
+  await p.send('Browser.grantPermissions', {
+    origin: new URL(m.url).origin,
+    permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
+  });
   await p.size(1280, 900);
 });
 
@@ -204,6 +208,8 @@ for (const backend of BACKENDS) {
   describe(`LiveView UX on ${backend}`, () => {
     test('menus stay open on click, scrolling matches input deltas, and UTF-8 clipboard syncs both ways', async () => {
       reports.length = 0;
+      // The UI must see the same backend as the real server behind this fake account's socket.
+      m!.store.run("UPDATE account SET config = json_set(config, '$.displayBackend', ?) WHERE id = ?", backend, ID);
       const acc = join(root, `sb-${backend}`);
       const extSrc = join(acc, 'ext');
       mkdirSync(extSrc, { recursive: true });
@@ -245,13 +251,22 @@ for (const backend of BACKENDS) {
         await p.until(`!!document.querySelector('[data-account="${ID}"]')`, 5_000);
         await p.eval(`document.querySelector('[data-account="${ID}"]').click()`);
         await p.until(`!!document.querySelector('[data-open-live]')`, 5_000);
-        await p.eval(`document.querySelector('[data-open-live]').click()`);
+        // Retain just this viewer's socket so the clipboard test can delay replies without slowing the menu checks.
+        await p.eval(`(() => {
+          const send = WebSocket.prototype.send;
+          WebSocket.prototype.send = function(data) {
+            if (this.url.includes('/api/liveview/')) {
+              window.viewerSocket = this;
+              WebSocket.prototype.send = send;
+            }
+            return send.call(this, data);
+          };
+          document.querySelector('[data-open-live]').click();
+        })()`);
         await p.until(
           `document.querySelector('[data-lv-state]')?.textContent?.trim() === 'connected' && document.querySelector('[data-liveview] canvas')?.width === 1280`,
           15_000,
         );
-        // Wait for Extended Clipboard capability negotiation after ServerInit.
-        await Bun.sleep(600);
 
         const canvasRect = async () =>
           p.eval<{ x: number; y: number; width: number; height: number }>(
@@ -352,28 +367,67 @@ for (const backend of BACKENDS) {
 
         // Scroll back to top so the input field is in view for clipboard tests.
         await Bun.sleep(250);
+        const beforeReturn = reports.length;
         await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wp, deltaX: 0, deltaY: -600 });
-        await Bun.sleep(400);
+        await until('scrolled to the top', () => reports.slice(beforeReturn).some((x) => x.ev === 'wheel-batch' && x.scrollY === 0), 5_000);
 
-        // 6. Bidirectional UTF-8 clipboard:
-        //    (a) Viewer → sandbox via paste event (must carry UTF-8 + emoji and NOT wipe clipboard after 2s).
+        // 6. Real keyboard paste on a link whose round trip exceeds the old 60 ms delay. Delay the
+        // return path only. The server must get the new text before it acts on Ctrl+V.
         await clickAt(200, top + 160);
         await p.eval(`(() => {
-          const el = document.querySelector('[data-liveview] .lv-screen');
-          const dt = new DataTransfer();
-          dt.setData('text/plain', 'pasted-utf8 € é 😀');
-          el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+          const socket = window.viewerSocket;
+          const receive = socket.onmessage.bind(socket);
+          socket.onmessage = e => setTimeout(() => receive(e), 120);
         })()`);
-        await until('paste reached sandbox', () => reports.some((x) => x.ev === 'paste'), 5_000);
-        expect(reports.find((x) => x.ev === 'paste').text).toBe('pasted-utf8 € é 😀');
+        const key = (key: string, code: string, windowsVirtualKeyCode: number, down: boolean, modifiers = 0) =>
+          p.send('Input.dispatchKeyEvent', { type: down ? 'rawKeyDown' : 'keyUp', key, code, windowsVirtualKeyCode, modifiers });
+        const expectPaste = async (text: string, send: () => Promise<void>) => {
+          const start = reports.length;
+          await send();
+          const pasted = () => reports.slice(start).find((x) => x.ev === 'paste');
+          await until('a new paste in the sandbox', () => !!pasted(), 5_000);
+          expect(pasted().text).toBe(text);
+        };
 
-        //    (b) Sandbox → viewer: F2 copies "from-sandbox € é 😀" in page → LiveView surfaces [data-lv-copy] with UTF-8.
-        await p.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'F2', code: 'F2', windowsVirtualKeyCode: 113 });
-        await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'F2', code: 'F2', windowsVirtualKeyCode: 113 });
-        await until('sandbox copied text', () => reports.some((x) => x.ev === 'copied'), 5_000);
-        await p.until(`!!document.querySelector('[data-lv-copy]')`, 5_000);
-        const copyTitle = await p.eval<string>(`document.querySelector('[data-lv-copy]').getAttribute('title')`);
-        expect(copyTitle).toContain('from-sandbox € é 😀');
+        // A non-ASCII masked send uses the clipboard and schedules a clear. Replacing it must cancel that clear.
+        const masked = 'demo-é';
+        await expectPaste(masked, async () => {
+          await p.eval(`document.querySelector('.lv-paste input').focus()`);
+          await p.send('Input.insertText', { text: masked });
+          await p.until(`!document.querySelector('.lv-paste [type=submit]').disabled`);
+          const pt = await p.eval(`(() => {
+            const r = document.querySelector('.lv-paste [type=submit]').getBoundingClientRect();
+            return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+          })()`);
+          await p.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...pt, button: 'left', buttons: 1, clickCount: 1 });
+          await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...pt, button: 'left', buttons: 0, clickCount: 1 });
+          await p.until(`document.querySelector('.lv-paste input').value === ''`);
+        });
+        const ordinary = 'pasted-utf8 € é 😀';
+        await expectPaste(ordinary, async () => {
+          await p.eval(`navigator.clipboard.writeText(${JSON.stringify(ordinary)})`);
+          await key('Control', 'ControlLeft', 17, true, 2);
+          await key('v', 'KeyV', 86, true, 2);
+          await key('v', 'KeyV', 86, false, 2);
+          await key('Control', 'ControlLeft', 17, false);
+        });
+
+        // Cross the masked send's two-second clear deadline on the viewer's own timer queue.
+        // Shift+Insert pastes from the sandbox itself without sending the local clipboard again.
+        await p.eval('new Promise(resolve => setTimeout(resolve, 2000))');
+        await expectPaste(ordinary, async () => {
+          await key('Shift', 'ShiftLeft', 16, true, 8);
+          await key('Insert', 'Insert', 45, true, 8);
+          await key('Insert', 'Insert', 45, false, 8);
+          await key('Shift', 'ShiftLeft', 16, false);
+        });
+
+        // F2 copies inside the sandbox. Verify the actual local clipboard as well as the fallback button.
+        await key('F2', 'F2', 113, true);
+        await key('F2', 'F2', 113, false);
+        await until('sandbox copied text', () => reports.some((x) => x.ev === 'copied' && x.ok), 5_000);
+        await p.until(`document.querySelector('[data-lv-copy]')?.title.includes('from-sandbox € é 😀')`, 5_000);
+        expect(await p.eval('navigator.clipboard.readText()')).toBe('from-sandbox € é 😀');
 
         if (SHOTS && backend === 'kasmvnc') {
           mkdirSync(SHOTS, { recursive: true });

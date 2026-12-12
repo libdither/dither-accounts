@@ -30,10 +30,10 @@ function readSavedSync(): boolean {
 export function LiveView({ account, onClose }: { account: AccountInfo; onClose: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const rfbRef = useRef<any>(null);
+  const backend = account.display?.uses;
+  const clipboard = useRef<{ text: string; sentAt?: number; paste?: () => void } | null>(null);
   const clearTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const lastSentClip = useRef<{ text: string; at: number } | null>(null);
-  const lastRemoteClip = useRef<string | null>(null);
   const autoSyncRef = useRef<boolean>(readSavedSync());
   const [state, setState] = useState('connecting');
   const [fit, setFit] = useState(true);
@@ -50,11 +50,19 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
     return () => removeEventListener('keydown', key);
   }, [onClose]);
 
-  /** Push text to the sandbox clipboard (tracking it to avoid echo loops). */
-  const pushClipboard = (value: string) => {
+  // A new clipboard owner invalidates both a pending paste and a masked send's delayed clear.
+  const clipboardChanged = () => {
+    clearTimeout(clearTimer.current);
+    clearTimer.current = undefined;
+    clipboard.current = null;
+  };
+
+  /** Push text to the sandbox clipboard, tracking it to avoid echo loops. */
+  const pushClipboard = (value: string, paste?: () => void) => {
     const rfb = rfbRef.current;
     if (!rfb || !value) return;
-    lastSentClip.current = { text: value, at: Date.now() };
+    clipboardChanged();
+    clipboard.current = { text: value, sentAt: Date.now(), paste };
     rfb.clipboardPasteFrom(value);
   };
 
@@ -70,12 +78,10 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
         rfb.sendKey(sym, '', true);
         rfb.sendKey(sym, '', false);
       }
+      rfb.focus({ preventScroll: true });
       return;
     }
-    pushClipboard(value);
-    // Extended clipboard takes one Notify -> Request -> Provide round-trip; legacy x11vnc needs a slightly wider margin.
-    const delayMs = ext ? 60 : 150;
-    setTimeout(() => {
+    const paste = () => {
       if (rfbRef.current !== rfb) return;
       if (opts.cmdHeld) rfb.sendKey(XK.SUPER_L, 'MetaLeft', false);
       rfb.sendKey(XK.CONTROL, 'ControlLeft', true);
@@ -83,24 +89,37 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
       rfb.sendKey(XK.V, 'KeyV', false);
       rfb.sendKey(XK.CONTROL, 'ControlLeft', false);
       rfb.focus({ preventScroll: true });
-    }, delayMs);
-    // Clear the sandbox clipboard only when the text came from the masked password box (never clobber normal pastes).
-    if (opts.masked) {
-      clearTimeout(clearTimer.current);
-      clearTimer.current = setTimeout(() => {
-        if (rfbRef.current === rfb) pushClipboard(' ');
-      }, 2000);
-    }
+      if (opts.masked) {
+        clearTimer.current = setTimeout(() => {
+          if (rfbRef.current === rfb) pushClipboard(' ');
+        }, 2000);
+      }
+    };
+
+    // KasmVNC and wayvnc need the text before Ctrl+V. Our noVNC patch signals when Provide is
+    // on the wire, either immediately (KasmVNC) or after the server requests it (wayvnc).
+    // Both TigerVNC servers request the data only when the application actually pastes.
+    if (ext && (backend === 'kasmvnc' || backend === 'wayland')) return pushClipboard(value, paste);
+    pushClipboard(value);
+    if (ext) return paste();
+
+    // Legacy x11vnc has no clipboard handshake.
+    const sent = clipboard.current;
+    setTimeout(() => {
+      if (clipboard.current === sent) paste();
+    }, 150);
   };
 
   /** Sync the local browser clipboard into the sandbox (used on focus/enter when Auto-sync is enabled). */
   const syncLocalToSandbox = async () => {
     const rfb = rfbRef.current;
     if (!rfb || !autoSyncRef.current || !navigator.clipboard?.readText) return;
+    const previous = clipboard.current;
+    if (previous?.paste || (backend && backend !== 'x11' && !supportsExtendedClipboard(rfb))) return;
     try {
       const local = await navigator.clipboard.readText();
-      if (!local) return;
-      if (local === lastRemoteClip.current || local === lastSentClip.current?.text) return;
+      if (!autoSyncRef.current || rfbRef.current !== rfb || clipboard.current !== previous) return;
+      if (!local || local === previous?.text) return;
       pushClipboard(local);
     } catch {
       // Browser denied clipboard-read (unfocused or permission not granted); stay quiet.
@@ -132,6 +151,7 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
     const el = box.current;
     const wheel = new WheelAccumulator();
     let cmdHeld = false;
+    let earlyPaste: { text: string; cmdHeld: boolean } | undefined;
     let pointerDownId: number | null = null;
 
     // noVNC swallows every key, so the browser never gets as far as pasting. Let Ctrl/Cmd+V through, and take the paste.
@@ -143,7 +163,9 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
     };
     const onPaste = (e: ClipboardEvent) => {
       e.preventDefault();
-      sendText(e.clipboardData?.getData('text/plain') ?? '', { cmdHeld, masked: false });
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      if (backend && backend !== 'x11' && !supportsExtendedClipboard(rfbRef.current)) earlyPaste = { text, cmdHeld };
+      else sendText(text, { cmdHeld });
       cmdHeld = false;
     };
     // Intercept wheel before noVNC's `_handleWheel` so trackpad smooth scroll and fast flicks preserve remainders.
@@ -214,18 +236,34 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
       rfb.focusOnClick = false;
       // Prevent noVNC's legacy `setCapture` polyfill from injecting a z-index:10000 overlay div on every mousedown.
       if (rfb._canvas && !rfb._canvas.setCapture) rfb._canvas.setCapture = () => {};
-      rfb.addEventListener('connect', () => {
+      // ServerInit precedes clipboard negotiation. Sending text from the connect event would
+      // downgrade the first sync on a slow link to Latin-1.
+      rfb.addEventListener('connect', () => rfb.focus({ preventScroll: true }));
+      rfb.addEventListener(backend && backend !== 'x11' ? 'clipboardcaps' : 'connect', () => {
         setState('connected');
-        rfb.focus({ preventScroll: true });
-        void syncLocalToSandbox();
+        if (earlyPaste) {
+          sendText(earlyPaste.text, { cmdHeld: earlyPaste.cmdHeld });
+          earlyPaste = undefined;
+        } else void syncLocalToSandbox();
+      });
+      rfb.addEventListener('clipboardprovided', () => {
+        const entry = clipboard.current;
+        if (!entry?.paste) return;
+        const paste = entry.paste;
+        delete entry.paste;
+        paste();
       });
       rfb.addEventListener('disconnect', (e: any) => setState(e.detail?.clean ? 'closed' : 'disconnected'));
       rfb.addEventListener('clipboard', (e: any) => {
         const incoming = typeof e.detail?.text === 'string' ? e.detail.text : '';
-        if (!incoming) return;
-        const sent = lastSentClip.current;
-        if (sent && sent.text === incoming && Date.now() - sent.at < 3000) return;
-        lastRemoteClip.current = incoming;
+        const sent = clipboard.current;
+        if (sent?.sentAt && sent.text === incoming && Date.now() - sent.sentAt < 3000) return;
+        clipboardChanged();
+        if (!incoming) {
+          setRemoteClip(null);
+          return;
+        }
+        clipboard.current = { text: incoming };
         if (navigator.clipboard?.writeText) {
           navigator.clipboard
             .writeText(incoming)
@@ -248,7 +286,9 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
     return () => {
       dead = true;
       wheel.reset();
-      clearTimeout(clearTimer.current);
+      // Give a server accepting immediate clipboard data the clear before closing the socket.
+      if (clearTimer.current !== undefined) pushClipboard(' ');
+      clipboardChanged();
       clearTimeout(copiedTimer.current);
       el?.removeEventListener('keydown', onKey, true);
       el?.removeEventListener('paste', onPaste, true);

@@ -1,0 +1,41 @@
+diff --git a/core/rfb.js b/core/rfb.js
+index 80011e4a10203806f14df1ffc3b8425861a965a7..5ba3427988b04801667d5f905ecd0d39a8039bc7 100644
+--- a/core/rfb.js
++++ b/core/rfb.js
+@@ -506,3 +506,12 @@ export default class RFB extends EventTargetMixin {
++            // A non-zero limit allows a Provide without waiting for a Request.
++            if (this._clipboardServerCapabilitiesActions[extendedClipboardActionProvide] &&
++                this._clipboardTextLimit &&
++                encodeUTF8(text.replace(/\r\n|\r|\n/g, "\r\n")).length + 1 <= this._clipboardTextLimit) {
++                this._clipboardText = null;
++                RFB.messages.extendedClipboardProvide(this._sock, [extendedClipboardFormatText], [text]);
++                this.dispatchEvent(new CustomEvent("clipboardprovided"));
++                return;
++            }
+             this._clipboardText = text;
+             RFB.messages.extendedClipboardNotify(this._sock, [extendedClipboardFormatText]);
+         } else {
+@@ -2365,8 +2374,9 @@ export default class RFB extends EventTargetMixin {
+                     // Check if format flag is set.
+                     if ((formats & index)) {
+                         this._clipboardServerCapabilitiesFormats[index] = true;
+-                        // We don't send unsolicited clipboard, so we
+-                        // ignore the size
+-                        this._sock.rQshift32();
++                        const limit = this._sock.rQshift32();
++                        if (index === extendedClipboardFormatText) {
++                            this._clipboardTextLimit = limit;
++                        }
+                     }
+                 }
+@@ -2387,3 +2397,4 @@ export default class RFB extends EventTargetMixin {
+                     extendedClipboardActionProvide
+                 ];
+                 RFB.messages.extendedClipboardCaps(this._sock, clientActions, {extendedClipboardFormatText: 0});
++                this.dispatchEvent(new CustomEvent("clipboardcaps"));
+@@ -2400,4 +2411,5 @@ export default class RFB extends EventTargetMixin {
+                     if (formats & extendedClipboardFormatText) {
+                         RFB.messages.extendedClipboardProvide(this._sock, [extendedClipboardFormatText], [this._clipboardText]);
++                        this.dispatchEvent(new CustomEvent("clipboardprovided"));
+                     }
+                 }

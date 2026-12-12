@@ -3,6 +3,7 @@
  *
  *   bun packages/manager/src/cli.ts accounts
  *   bun packages/manager/src/cli.ts apps
+ *   bun packages/manager/src/cli.ts desk status | check | pair-link --pipe
  *   bun packages/manager/src/cli.ts approve <request> [--level read|write|manage] [--dry-run]
  *   bun packages/manager/src/cli.ts grant <app> <interface> <level> [--accounts a,b] [--kinds k,l] [--dry-run]
  *   bun packages/manager/src/cli.ts import-dither-chat --hub-data <dir> (--accounts id,id | --all) [--dry-run]
@@ -114,6 +115,29 @@ async function main() {
       const rows = up ? (await call('GET', '/api/state')).accounts : store().accounts().map((a) => ({ ...a, enabled: !!a.enabled, running: false, online: false, asleep: false, error: null }));
       for (const a of rows) console.log(`${a.id}  ${a.kind.padEnd(9)} ${String(a.label).padEnd(16)} ${a.enabled ? (a.online ? 'online' : a.asleep ? 'asleep' : a.running ? 'running' : a.error ? `not running: ${a.error}` : 'stopped') : 'disabled'}  ${a.dir}`);
       if (!up) console.log(`(the manager is not running; read from ${dataDir})`);
+      return;
+    }
+    case 'desk': {
+      if (!up) die(`the manager is not running at ${url}`);
+      if (rest[0] === 'pair-link') {
+        if (!flag('pipe') || process.stdout.isTTY) die('pipe desk pair-link --pipe directly to the laptop signer');
+        const pairing = await call('POST', '/api/approvers/pair?kind=desk&scope=accounts', {});
+        if (pairing.accountsOnly !== true) die('this manager cannot pair an accounts-only laptop');
+        process.stdout.write(pairing.link + '\n');
+        return;
+      }
+      if (rest[0] === 'check') {
+        await call('POST', '/api/approvers/check-desk', {});
+        console.log('Open Accounts in chat and choose Test fingerprint.');
+        return;
+      }
+      if (rest[0] !== 'status') die('desk status | check | pair-link --pipe');
+      const { devices, approvals } = await call('GET', '/api/approvers');
+      for (const d of devices) {
+        if (d.kind !== 'desk') continue;
+        const checked = approvals.find((a: any) => a.reason === 'deskcheck' && a.device === d.id && a.outcome === 'ok');
+        console.log(JSON.stringify({ accountsOnly: !!d.accountsOnly, online: d.online, identity: d.fingerprint, approval: d.approvalFingerprint, lastCheck: checked?.decidedAt ?? null }));
+      }
       return;
     }
     case 'apps': {
@@ -271,7 +295,7 @@ async function main() {
       return cliproxy(up);
     default:
       die(
-        'usage: cli.ts accounts | apps | approve <request> | grant <app> <interface> <level> | set <account> <setting> on|off | display <account> <backend>|default | reclaim <account>|--all | import-dither-chat --hub-data <dir> (--accounts id,id | --all) [--dry-run] | forget <account> | add <kind> [key=value…] [--label L] [--sign-in-with <account>] | sign-in <account> --with <account> | export-to-dither-chat <account> --hub-data <dir> | set-password [--file <file>] | sessions | revoke-sessions | cliproxy (status | connect [keys.env] | add-claude <email> [--mail <account>] | relink|enable|disable|remove <account>)',
+        'usage: cli.ts accounts | apps | desk status|check|pair-link --pipe | approve <request> | grant <app> <interface> <level> | set <account> <setting> on|off | display <account> <backend>|default | reclaim <account>|--all | import-dither-chat --hub-data <dir> (--accounts id,id | --all) [--dry-run] | forget <account> | add <kind> [key=value…] [--label L] [--sign-in-with <account>] | sign-in <account> --with <account> | export-to-dither-chat <account> --hub-data <dir> | set-password [--file <file>] | sessions | revoke-sessions | cliproxy (status | connect [keys.env] | add-claude <email> [--mail <account>] | relink|enable|disable|remove <account>)',
       );
   }
 }

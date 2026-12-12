@@ -90,10 +90,11 @@ const PHONE_ONLY_LEASE_OPS = new Set([
   'privacy.cards.close',
   'privacy.cards.reveal',
   'browser.fillCard',
+  'browser.press',
 ]);
 
 export const leaseRequiresPhone = (ops: readonly string[], maxCents?: number | null): boolean =>
-  (maxCents !== null && maxCents !== undefined) || ops.some((op) => PHONE_ONLY_LEASE_OPS.has(op));
+  (maxCents !== null && maxCents !== undefined) || ops.some((op) => PHONE_ONLY_LEASE_OPS.has(op) || op.startsWith('exchange.'));
 
 export class Leases {
   private pendingByApp = new Map<string, number>();

@@ -37,6 +37,7 @@ let currentUrl = 'https://dash.cloudflare.com/billing/payment';
 let currentButtonName = 'Activate Realtime TURN';
 let currentChallenge: string | null = null;
 let typedCards: Record<string, unknown>[] = [];
+let shotBytes = FAKE_PNG;
 let pressedButtons: Record<string, unknown>[] = [];
 let usedPrivacyApprovals: Record<string, number> = {};
 
@@ -143,7 +144,7 @@ beforeAll(async () => {
       return { tabId: 7, url: currentUrl, title: 'Payment — Cloudflare', name: currentButtonName, tag: 'button', guarded: true, x: 200, y: 300 };
     }
     if (op === 'browser.shot') {
-      return { tabId: 7, mime: 'image/png', base64: FAKE_PNG.toString('base64'), redactedCount: 2 };
+      return { tabId: 7, mime: 'image/png', base64: shotBytes.toString('base64'), redactedCount: 2 };
     }
     if (op === 'browser._pressVerified') {
       if (input.expectedUrl !== currentUrl) throw new Error('page URL changed since screenshot approval; press aborted');
@@ -269,6 +270,17 @@ test('browser.confirmPress: binds redacted screenshot shot-sha256, attaches veri
     shotSha256: expectedHash,
     approvedBy: 'Pixel Broker',
   });
+  expect(pressedButtons.length).toBe(1);
+
+  // Same URL and button, but a different visual quote.
+  phone.decideApproval = () => {
+    shotBytes = Buffer.concat([FAKE_PNG, Buffer.from('new total')]);
+    return { action: 'approve' };
+  };
+  await expect(client.call(browser, BROWSER_ACC, 'browser.confirmPress', { ref: 'e42' })).rejects.toThrow(/page changed/);
+  shotBytes = Buffer.alloc(530_000);
+  await expect(client.call(browser, BROWSER_ACC, 'browser.confirmPress', { ref: 'e42' })).rejects.toThrow(/full preview/);
+  shotBytes = FAKE_PNG;
   expect(pressedButtons.length).toBe(1);
 
   // TOCTOU: button label mutates before phone taps Approve -> press aborted!

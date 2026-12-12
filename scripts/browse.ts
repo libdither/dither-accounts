@@ -157,7 +157,7 @@ async function main() {
     const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
     const urlPrefix = opt('url-prefix');
     const reason = opt('reason');
-    console.error(`requesting temporary phone-approved browser lease on ${account} for ${ttlSec}s…`);
+    console.error(`requesting temporary browser lease on ${account} for ${ttlSec}s…`);
     const res = await requestLease(url, c.app, c.token, {
       account,
       interface: 'browser',
@@ -204,7 +204,7 @@ async function main() {
         need(1);
         if (cmd === 'press' && flag('confirm')) {
           const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
-          console.error('requesting phone confirmation (with redacted screenshot) to press guarded button…');
+          console.error('requesting approval with a redacted preview (guarded buttons require a phone)…');
           out = await call('browser.confirmPress', {
             ...t,
             ref: args[0],

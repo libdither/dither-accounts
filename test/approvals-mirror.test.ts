@@ -39,7 +39,7 @@ const api = async <T = any>(path: string, method = 'GET', body?: unknown): Promi
 const call = <K extends keyof (typeof approvals)['ops'] & string>(op: K, input: any) => app.call(approvals, 'approver', op, input);
 
 const pairDevice = async (d: FakeDevice, o: { push?: string | null; kind?: 'phone' | 'desk' } = {}) => {
-  const p = await api<{ link: string }>('/api/approvers/pair', 'POST');
+  const p = await api<{ link: string }>(`/api/approvers/pair?kind=${o.kind ?? 'phone'}`, 'POST');
   expect((await d.pair(m.url, FakeDevice.parseLink(p.link).code)).status).toBe(200);
   if (o.kind) d.kind = o.kind;
   await d.connect(m.url, { push: o.push ?? null });
@@ -125,6 +125,8 @@ describe('approvals mirroring, phone-only tier, and smart wake', () => {
     expect(leaseRequiresPhone(['privacy.cards.create'])).toBe(true);
     expect(leaseRequiresPhone(['privacy.cards.reveal'])).toBe(true);
     expect(leaseRequiresPhone(['browser.fillCard'])).toBe(true);
+    expect(leaseRequiresPhone(['browser.press'])).toBe(true);
+    expect(leaseRequiresPhone(['exchange.take'])).toBe(true);
     expect(leaseRequiresPhone(['browser.open'], 500)).toBe(true);
   });
 
@@ -141,9 +143,36 @@ describe('approvals mirroring, phone-only tier, and smart wake', () => {
     expect(await call('approvals.deny', { id: r.id, message: 'not right now' })).toEqual({ denied: true });
     const out = await waitP;
     expect(out).toEqual({ kind: 'ended', outcome: 'denied', message: 'not right now' });
+    expect(await call('approvals.deny', { id: r.id, message: 'a later attempt' })).toEqual({ denied: false });
+    expect(await call('approvals.deny', { id: r.id, message: 'not right now' })).toEqual({ denied: true });
+    expect(await call('approvals.answers', { ids: [r.id] })).toEqual({
+      answers: [], ended: [{ id: r.id, outcome: 'denied', message: 'not right now' }],
+    });
     await until(() => got.some((g) => g.ev.t === 'approvals.ended' && g.ev.id === r.id && g.ev.outcome === 'denied'), 4000, 'approvals.ended event');
     expect((await call('approvals.waiting', {})).items.some((x) => x.id === r.id)).toBe(false);
   }, 15_000);
+
+  test('an accounts-only laptop receives manager requests but never a hub ask with a matching asker name', async () => {
+    const limited = await FakeDevice.make('Limited laptop');
+    const { link } = await api('/api/approvers/pair?kind=desk&scope=accounts', 'POST');
+    expect((await limited.pair(m.url, FakeDevice.parseLink(link).code)).status).toBe(200);
+    limited.kind = 'desk';
+    try {
+      await limited.connect(m.url);
+      await until(() => m.approvers.keyedOnline(limited.deviceId!), 4000, 'limited signer online');
+      const r = makeAsk({ asker: 'accounts' });
+      await call('approvals.ask', r);
+      const check = await api('/api/approvers/check-desk', 'POST');
+      await until(() => limited.approvals.has(check.id), 4000, 'later deskcheck delivered');
+      expect(limited.approvals.has(r.id)).toBe(false);
+      expect(phone.approvals.has(check.id)).toBe(false);
+      await call('approvals.cancel', { id: r.id });
+      await call('approvals.cancel', { id: check.id });
+    } finally {
+      limited.close();
+      m.approvers.remove(limited.deviceId!);
+    }
+  });
 
   test('requirePhone blocks desk delivery, rejects intent with 409, and accepts phone approval', async () => {
     phone.decideApproval = desk.decideApproval = () => 'ignore';
@@ -173,6 +202,21 @@ describe('approvals mirroring, phone-only tier, and smart wake', () => {
       if (out.answer.ok) expect(out.answer.deviceKind).toBe('phone');
     }
   }, 15_000);
+
+  test('a laptop cannot change its role or key, and direct card requests are phone-only without a flag', async () => {
+    const n = desk.received.filter((x) => x.t === 'pong').length;
+    desk.send(await desk.keysFrame({ kind: 'phone' }));
+    desk.send(await desk.keysFrame({ approval: phone.approvalSpki }));
+    desk.send({ t: 'ping' });
+    await until(() => desk.received.filter((x) => x.t === 'pong').length > n, 4000, 'both keys frames processed');
+    expect(m.approvers.device(desk.deviceId)).toMatchObject({ kind: 'desk', approvalKey: desk.approvalSpki });
+    const r = makeAsk({ kind: 'card' });
+    await call('approvals.ask', { ask: r.ask, display: r.display });
+    expect((await call('approvals.waiting', {})).items.find((x) => x.id === r.id)?.requirePhone).toBe(true);
+    await expect(call('approvals.intent', { id: r.id, action: 'approve' })).rejects.toThrow(/phone/);
+    await call('approvals.cancel', { id: r.id });
+    expect((await call('approvals.answers', { ids: [r.id] })).ended).toEqual([{ id: r.id, outcome: 'cancelled' }]);
+  });
 
   test('smart wake delays phone push while desk signer & hub subscriber are online, and chat-only suppresses phone push', async () => {
     // Take phone offline so we can observe UnifiedPush wake calls.

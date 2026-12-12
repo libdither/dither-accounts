@@ -11,6 +11,14 @@ What it doesn't protect: the laptop's screen. Something running as you can make 
 signer to sign another; the signer logs the title and action it is about to sign, but that is on your screen too.
 Hosts can trust only phone keys for some kinds by listing only those in the keys file they use for them.
 
+## Pair for account approvals
+
+On the manager's Approvers page choose **Pair a laptop for accounts**. Feed its one-use link to
+`desk-signer pair -` on standard input as the service user. Start the signer and compare both fingerprints
+on the page. **Test laptop in chat** sends a harmless request to the Accounts chat. Choose **Test fingerprint**
+and touch the reader. This pairing excludes unrelated requests from apps, including system deployments.
+A phone pairing link cannot enroll a desk signer. A new laptop key requires a fresh pairing.
+
 ## Commands
 
 ```
@@ -45,7 +53,7 @@ A system service, not a user one, so nothing running as you can read its key:
 
 - **Its own system user** (say `desk-signer`), with a state directory only it can read (`StateDirectory=desk-signer`,
   `StateDirectoryMode=0700`). Pair once as that user: `sudo -u desk-signer env DESK_SIGNER_STATE=/var/lib/desk-signer
-  desk-signer pair '<link>'`.
+  desk-signer pair -` with the link on standard input.
 - **The unit**: `ExecStart=bun /path/to/apps/desk-signer/src/main.ts run`, `Environment=DESK_SIGNER_USER=<you>`,
   `Restart=on-failure`, `RestartSec=5`, `RestartPreventExitStatus=2` (not paired: don't loop), and the usual hardening
   (`ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `ProtectSystem=strict`). It needs the network to reach

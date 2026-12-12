@@ -30,6 +30,9 @@ export interface Device {
   pairedAt: number;
   lastSeenAt: number | null;
   /** From its last `keys` frame (approvals): what it is, and its approval key's SPKI, base64. Absent until one came. */
+  /** Pairing fixes the role even before a key is announced. Older enrollments keep their recorded kind. */
+  pairedAs?: DeviceKind;
+  accountsOnly?: boolean;
   kind?: DeviceKind;
   approvalKey?: string;
 }
@@ -87,7 +90,7 @@ export class Approvers {
   private devices: Device[];
   private file: string;
   /** sha256(code) → when it expires. */
-  private pairings: { hash: Buffer; expiresAt: number }[] = [];
+  private pairings: { hash: Buffer; expiresAt: number; kind: DeviceKind; accountsOnly: boolean }[] = [];
   private links = new Map<string, ServerWebSocket<ApproverSocketData>>();
   private queues = new Map<string, Waiting[]>();
   private inflight = new Map<string, Waiting>();
@@ -141,12 +144,12 @@ export class Approvers {
   // ---------------------------------------------------------------- pairing
 
   /** A new one-time code (the page, behind its login), and the link the app opens. */
-  newPairing(): { code: string; link: string; url: string; expiresAt: number } {
+  newPairing(kind: DeviceKind = 'phone', accountsOnly = false): { code: string; link: string; url: string; expiresAt: number } {
     const now = Date.now();
     const code = b64u(crypto.getRandomValues(new Uint8Array(16)));
     this.pairings = this.pairings.filter((p) => p.expiresAt > now).slice(-7);
     const expiresAt = now + PAIR_MS;
-    this.pairings.push({ hash: sha(code), expiresAt });
+    this.pairings.push({ hash: sha(code), expiresAt, kind, accountsOnly });
     const url = this.opts.publicUrl;
     return { code, url, link: `dither-approver://pair?url=${encodeURIComponent(url)}&code=${code}`, expiresAt };
   }
@@ -169,11 +172,11 @@ export class Approvers {
       if (timingSafeEqual(p.hash, h) && p.expiresAt > now) hit = i;
     });
     if (hit < 0) return { error: 'that pairing code is unknown, used or expired: make a new one on the page', status: 403 };
-    this.pairings.splice(hit, 1);
+    const { kind: pairedAs, accountsOnly } = this.pairings.splice(hit, 1)[0]!;
     const spki = Buffer.from(b.publicKey, 'base64').toString('base64');
     if (this.devices.some((d) => d.publicKey === spki)) return { error: 'this key is already paired', status: 409 };
     const id = `dev_${b64u(crypto.getRandomValues(new Uint8Array(12)))}`;
-    this.devices.push({ id, name, publicKey: spki, push: null, pairedAt: now, lastSeenAt: null });
+    this.devices.push({ id, name, pairedAs, ...(accountsOnly ? { accountsOnly } : {}), publicKey: spki, push: null, pairedAt: now, lastSeenAt: null });
     this.save();
     console.log(`[approvers] paired ${id} (${await fingerprint(spki)})`);
     this.opts.onChange?.();
@@ -200,7 +203,8 @@ export class Approvers {
         id: d.id,
         name: d.name,
         fingerprint: await fingerprint(d.publicKey),
-        kind: d.kind ?? null,
+        kind: d.kind ?? d.pairedAs ?? null,
+        ...(d.accountsOnly ? { accountsOnly: true } : {}),
         approvalFingerprint: d.approvalKey ? approvalFingerprint(d.approvalKey) : null,
         pairedAt: d.pairedAt,
         lastSeenAt: this.links.has(d.id) ? Date.now() : d.lastSeenAt,
@@ -344,6 +348,9 @@ export class Approvers {
     if (!(await verifySignature(dev.publicKey, keyStatement(dev.id, kind as string, approval), m.sig))) return void console.log(`[approvers] ${id} sent a keys frame its identity key did not sign: ignored`);
     // The link closed, or the device was removed, while it was being checked.
     if (this.links.get(id) !== ws || !this.device(id)) return;
+    if ((dev.pairedAs ?? dev.kind ?? 'phone') !== kind || (kind === 'desk' && dev.approvalKey && dev.approvalKey !== spki)) {
+      return void console.warn('[approvers] unexpected signer role or laptop key change, pair again');
+    }
     if (dev.kind !== kind || dev.approvalKey !== spki) {
       console.log(`[approvers] ${id} is a ${kind} with approval key ${approvalFingerprint(spki)}${dev.approvalKey ? ` (was ${dev.kind} ${approvalFingerprint(dev.approvalKey)})` : ''}`);
       dev.kind = kind as DeviceKind;
@@ -465,6 +472,7 @@ export class Approvers {
     }
     // A refusal names the device, so the account can say where it was refused (docs/approver.md: what a refusal does).
     const named = (a: ApproverAnswer): ApproverAnswer => (a.ok ? a : { ...a, deviceName: dev.name });
+    if ((dev.pairedAs ?? dev.kind) === 'desk') return Promise.resolve(done(named({ ok: false, reason: 'refused', message: 'laptop signers do not hold passkeys' })));
     // New passkeys go only to the device the account's pane names.
     if (op === 'create' && this.createDevice(account) !== dev.id) return Promise.resolve(done(named({ ok: false, reason: 'refused', message: 'not the device this account keeps new passkeys on' })));
     const expiresAt = now + (this.opts.requestMs ?? REQUEST_MS);

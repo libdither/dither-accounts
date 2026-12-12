@@ -423,6 +423,7 @@ export async function verifyCardApproval(
   if (s.signed < s.created - 60_000) return { ok: false, error: 'approval signed timestamp precedes created timestamp' };
   const dev = devices.find((d) => d.id === s.device && typeof d.approvalKey === 'string' && d.approvalKey.length > 0);
   if (!dev) return { ok: false, error: `approving device ${s.device} is not paired or has no approval key` };
+  if (dev.kind !== 'phone') return { ok: false, error: 'card operations require a phone signature' };
   if (!(await verifySignature(dev.approvalKey, signed.statement, signed.signature))) {
     return { ok: false, error: 'approval signature verification failed' };
   }
@@ -681,6 +682,7 @@ export async function verifyFillCardApproval(
   if (s.signed < s.created - 60_000) return { ok: false, error: 'approval signed timestamp precedes created timestamp' };
   const dev = devices.find((d) => d.id === s.device && typeof d.approvalKey === 'string' && d.approvalKey.length > 0);
   if (!dev) return { ok: false, error: `approving device ${s.device} is not paired or has no approval key` };
+  if (dev.kind !== 'phone') return { ok: false, error: 'card operations require a phone signature' };
   if (!(await verifySignature(dev.approvalKey, signed.statement, signed.signature))) {
     return { ok: false, error: 'approval signature verification failed' };
   }

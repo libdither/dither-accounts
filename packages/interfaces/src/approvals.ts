@@ -44,9 +44,18 @@ export interface ApprovalEnded {
   message?: string | null;
 }
 
+/** Execution is separate from the signed decision. Higher revisions supersede earlier delivery. */
+export interface ApprovalProgress {
+  id: string;
+  revision: number;
+  summary: string;
+  final: boolean;
+}
+
 export interface ApprovalDevice {
   id: string;
   name: string;
+  accountsOnly?: boolean;
   /** `phone` or `desk`; null until its keys frame came. */
   kind: 'phone' | 'desk' | null;
   /** Its approval key's SPKI, base64; null until its keys frame came. */
@@ -89,13 +98,14 @@ export const approvals = iface({
       s.typed<{ denied: boolean }>(),
     ),
     'approvals.intent': op('write', 'Ask the desk signers that hold a request to sign this action (after your finger)', s.object({ id: s.string, action: s.string, message: s.optional(s.nullable(s.string)) }), s.typed<{ sent: number }>()),
-    'approvals.answers': op('read', 'The answers given in the last day to these requests (catch-up after a gap)', s.object({ ids: s.array(s.string, 500) }), s.typed<{ answers: ApprovalAnswer[] }>()),
+    'approvals.answers': op('read', 'The answers given in the last day to these requests (catch-up after a gap)', s.object({ ids: s.array(s.string, 500) }), s.typed<{ answers: ApprovalAnswer[]; ended?: ApprovalEnded[]; progress?: ApprovalProgress[] }>()),
   },
   events: {
     hello: ev('The manager started', s.typed<Record<string, unknown>>(), true),
     status: ev("The account's state", s.typed<Record<string, unknown>>(), true),
     'approvals.asked': ev('A new approval request is waiting for an answer', s.typed<ApprovalWaiting>()),
     'approvals.ended': ev('A waiting approval request expired, was cancelled, or was denied', s.typed<ApprovalEnded>()),
+    'approvals.progress': ev('An approved activity changed state', s.typed<ApprovalProgress>()),
     'approvals.answer': ev('A device answered a request (or refused it: ok false)', s.typed<ApprovalAnswer>()),
   },
 });

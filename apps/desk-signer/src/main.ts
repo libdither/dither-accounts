@@ -40,7 +40,8 @@ if (cmd === 'pair') {
   const name = flag('--name') ?? `Desk (${hostname()})`;
   const base = flag('--url');
   const force = rest.includes('--force');
-  const link = rest.find((a) => !a.startsWith('--'));
+  const arg = rest.find((a) => !a.startsWith('--'));
+  const link = arg === '-' ? (await Bun.stdin.text()).trim() : arg;
   if (!link) die(USAGE, 64);
   try {
     const d = await pair(link, { dir, name: name.slice(0, 64), base, force });

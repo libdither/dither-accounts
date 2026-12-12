@@ -263,7 +263,7 @@ function Passkeys({ a, d, reload }: { a: AccountInfo; d: AccountDetail; reload: 
     if (!approvers.value) void loadApprovers();
   }, []);
   const pk = d.passkeys!;
-  const devices = approvers.value?.devices ?? [];
+  const devices = (approvers.value?.devices ?? []).filter((d) => d.kind !== 'desk');
   const where = (id: string | null) => (id === null ? 'This machine' : (devices.find((x) => x.id === id)?.name ?? 'A removed phone'));
   const choose = async (v: string) => {
     if (await act(`/api/accounts/${a.id}`, { method: 'PATCH', body: { passkeyDevice: v || null } }, v ? `New passkeys go to ${where(v)}` : 'New passkeys are made here')) reload();

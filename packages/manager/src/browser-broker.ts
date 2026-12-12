@@ -12,8 +12,7 @@
  *
  * 2. `browser.confirmPress` (visual two-phase commit):
  *    - Inspects the target button (`browser._inspectRef`), grabs an automatically redacted PNG (`browser.shot`), hashes
- *      it (`shot-sha256`), and asks paired approver devices to sign `dither-press-v1` (attaching the redacted PNG when
- *      <= 512 KiB so Android displays the verified preview).
+ *      it (`shot-sha256`), and asks paired approver devices to sign `dither-press-v1` (requiring a redacted preview).
  *    - Re-verifies URL and button label (`browser._pressVerified`, TOCTOU defense) before clicking.
  *
  * 3. `browser.waitClear` (human-in-the-loop checkpoint handoff):
@@ -322,6 +321,7 @@ export class BrowserBroker {
       { tabId: inspected.tabId },
       60_000,
     );
+    if (!shot.base64 || shot.base64.length > MAX_IMAGE_BASE64) fail('invalid', 'Cannot show the full preview. Reduce the browser window size and request approval again.', 413);
     const pngBytes = Buffer.from(shot.base64, 'base64');
     const shotSha256 = sha256hex(pngBytes);
 
@@ -367,10 +367,10 @@ export class BrowserBroker {
         { id: 'approve', label: 'Press button', needs: 'signed' },
         { id: 'deny', label: 'Deny', needs: 'any' },
       ],
-      ...(shot.base64.length <= MAX_IMAGE_BASE64 ? { image: { mime: 'image/png', base64: shot.base64 } } : {}),
+      image: { mime: 'image/png', base64: shot.base64 },
     };
 
-    const requirePhone = i.requirePhone === true;
+    const requirePhone = inspected.guarded !== false || i.requirePhone === true;
     const outcome = await this.approvals.askAndWait(ask, display, { requirePhone });
     if (outcome.kind === 'ended') {
       if (outcome.outcome === 'denied') {
@@ -392,7 +392,12 @@ export class BrowserBroker {
     if (!verified.ok) fail('denied', verified.error, 403);
     this.consumeApproval(verified.statement.id, verified.statement.expires);
 
-    // Re-verify URL and button label on the extractor before clicking (TOCTOU defense).
+    // A total or destination can change without changing the URL or the button.
+    const current = await this.execAccount<{ base64: string }>(c.account.id, 'browser.shot', { tabId: inspected.tabId }, 60_000);
+    if (sha256hex(Buffer.from(current.base64, 'base64')) !== shotSha256) fail('denied', 'The page changed after the preview. Review it again before pressing.', 409);
+    if (this.now() >= verified.statement.expires || !this.approvers.approvalKeys().some((k) => k.id === verified.device.id && k.approvalKey === verified.device.approvalKey))
+      fail('denied', 'The approval expired or the signer changed. Review the page again.', 403);
+    // Re-verify URL and button label on the extractor before clicking.
     const after = await this.execAccount<BrowserAfter>(
       c.account.id,
       'browser._pressVerified',

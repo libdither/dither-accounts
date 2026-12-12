@@ -293,7 +293,10 @@ export class DeskSigner {
       clearTimeout(k.timer);
       return this.send(ws, { t: 'response', id, ok: true, op: 'approve', action: action.id, message, signed: Date.now() });
     }
-    if (this.checking) return this.log(`an intent for ${id} while the reader is busy with ${this.checking}: ignored`);
+    if (this.checking) {
+      if (this.checking !== id) this.send(ws, { t: 'response', id, ok: false, reason: 'error', message: 'Fingerprint reader busy' });
+      return;
+    }
     this.checking = id;
     this.log(`touch the fingerprint reader to ${action.label} "${k.display.title}" (${k.display.kind} from ${k.display.asker})`);
     let r: PresenceResult;

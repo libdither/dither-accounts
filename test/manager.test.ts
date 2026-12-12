@@ -110,10 +110,10 @@ test("a kind's own settings: only its declared keys and values, kept in the conf
   await until(async () => (await info()).online, 10_000, 'the extractor back online');
 });
 
-test("the display backend: the manager's default (x11), an account's own from its settings, null back to the default", async () => {
+test("the display backend: the manager's default (kasmvnc), an account's own from its settings, null back to the default", async () => {
   const detail = async () => (await (await api(`/api/accounts/${account}`)).json()) as any;
   const online = async () => !!((await (await api('/api/state')).json()) as any).accounts.find((a: any) => a.id === account)?.online;
-  expect((await detail()).process.displayBackend).toBe('x11');
+  expect((await detail()).process.displayBackend).toBe('kasmvnc');
   expect((await api(`/api/accounts/${account}`, 'PATCH', { settings: { displayBackend: 'mir' } })).status).toBe(400);
   // The PATCH answers once the extractor was started again: on the backend it was given.
   expect((await api(`/api/accounts/${account}`, 'PATCH', { settings: { displayBackend: 'Wayland' } })).status).toBe(200);
@@ -121,10 +121,10 @@ test("the display backend: the manager's default (x11), an account's own from it
   expect((await detail()).process.displayBackend).toBe('wayland');
   expect((await api(`/api/accounts/${account}`, 'PATCH', { settings: { displayBackend: null } })).status).toBe(200);
   expect('displayBackend' in (await detail()).config).toBe(false);
-  expect((await detail()).process.displayBackend).toBe('x11');
+  expect((await detail()).process.displayBackend).toBe('kasmvnc');
   expect(m.sup.backendOf({ kind: 'fake', config: JSON.stringify({ displayBackend: 'wayland' }) } as any)).toBe('wayland');
-  expect(m.sup.backendOf({ kind: 'fake', config: '{}' } as any)).toBe('x11');
-  expect(m.sup.backendOf({ kind: 'fake', config: 'not json' } as any)).toBe('x11');
+  expect(m.sup.backendOf({ kind: 'fake', config: '{}' } as any)).toBe('kasmvnc');
+  expect(m.sup.backendOf({ kind: 'fake', config: 'not json' } as any)).toBe('kasmvnc');
   // A kind with no screen has no backend, whatever its config says.
   expect(m.sup.backendOf({ kind: 'chat-fake', config: JSON.stringify({ displayBackend: 'wayland' }) } as any)).toBeNull();
   await until(online, 10_000, 'the extractor back online');
@@ -135,21 +135,21 @@ test("the default backend: config.toml's until one is chosen on the page, which 
   const detail = async () => (await (await api(`/api/accounts/${account}`)).json()) as any;
   const online = async () => !!(await st()).accounts.find((a: any) => a.id === account)?.online;
   const s0 = await st();
-  expect(s0.display).toMatchObject({ default: 'x11', chosen: null, config: 'x11' });
+  expect(s0.display).toMatchObject({ default: 'kasmvnc', chosen: null, config: 'kasmvnc' });
   expect(s0.display.backends.map((b: any) => b.name)).toEqual(['x11', 'tigervnc', 'kasmvnc', 'wayland', 'wayland-tigervnc']);
   // The two built from forks this project keeps say so, with where they come from.
   const forks = s0.display.backends.filter((b: any) => b.experimental === 'fork');
   expect(forks.map((b: any) => b.name)).toEqual(['kasmvnc', 'wayland-tigervnc']);
   for (const b of forks) expect(b.note).toMatch(/fork/);
-  expect(s0.accounts.find((a: any) => a.id === account).display).toEqual({ own: null, uses: 'x11' });
+  expect(s0.accounts.find((a: any) => a.id === account).display).toEqual({ own: null, uses: 'kasmvnc' });
   expect((await api('/api/display', 'PUT', { default: 'mir' })).status).toBe(400);
   expect((await api('/api/display', 'PUT', {})).status).toBe(400);
   // The PUT answers at once; the accounts it moved restart after, one at a time per kind, on the backend they were given.
   const uses = async (b: string) => (await detail()).process.displayBackend === b;
-  expect((await api('/api/display', 'PUT', { default: ' KasmVNC ' })).status).toBe(200);
-  expect((await st()).display).toMatchObject({ default: 'kasmvnc', chosen: 'kasmvnc', config: 'x11' });
-  await until(() => uses('kasmvnc'), 10_000, 'the account restarted on kasmvnc');
-  expect((await st()).accounts.find((a: any) => a.id === account).display).toEqual({ own: null, uses: 'kasmvnc' });
+  expect((await api('/api/display', 'PUT', { default: ' X11 ' })).status).toBe(200);
+  expect((await st()).display).toMatchObject({ default: 'x11', chosen: 'x11', config: 'kasmvnc' });
+  await until(() => uses('x11'), 10_000, 'the account restarted on x11');
+  expect((await st()).accounts.find((a: any) => a.id === account).display).toEqual({ own: null, uses: 'x11' });
   // An account's own wins over the default, and a change of the default then leaves it running as it is.
   expect((await api(`/api/accounts/${account}`, 'PATCH', { settings: { displayBackend: 'tigervnc' } })).status).toBe(200);
   expect((await detail()).process.displayBackend).toBe('tigervnc');
@@ -161,8 +161,8 @@ test("the default backend: config.toml's until one is chosen on the page, which 
   await until(() => uses('wayland-tigervnc'), 10_000, 'the account restarted on wayland-tigervnc');
   // null: config.toml's again.
   expect((await api('/api/display', 'PUT', { default: null })).status).toBe(200);
-  expect((await st()).display).toMatchObject({ default: 'x11', chosen: null });
-  await until(() => uses('x11'), 10_000, 'the account restarted on x11');
+  expect((await st()).display).toMatchObject({ default: 'kasmvnc', chosen: null });
+  await until(() => uses('kasmvnc'), 10_000, 'the account restarted on kasmvnc');
   // A kind with no screen has none to show.
   expect((await st()).accounts.filter((a: any) => a.kind === 'chat-fake').every((a: any) => a.display === null)).toBe(true);
   await until(online, 10_000, 'the extractor back online');
@@ -171,31 +171,31 @@ test("the default backend: config.toml's until one is chosen on the page, which 
 test('a backend that cannot run here now is offered as such and refused (409), for the default and an account; the running account stays', async () => {
   const st = async () => (await (await api('/api/state')).json()) as any;
   const detail = async () => (await (await api(`/api/accounts/${account}`)).json()) as any;
-  checks.kasmvnc = { availability: 'missing', why: 'Xkasmvnc not among the prepared programs' };
+  checks.x11 = { availability: 'missing', why: 'Xvfb not among the prepared programs' };
   checks['wayland-tigervnc'] = { availability: 'building', why: "its servers, built from a fork, are being built" };
   checks.tigervnc = { availability: 'unbuilt', why: 'built the first time it is picked' };
   try {
     const view = (await st()).display.backends;
     expect(view.map((b: any) => [b.name, b.availability, b.available])).toEqual([
-      ['x11', 'ready', true],
+      ['x11', 'missing', false],
       ['tigervnc', 'unbuilt', false],
-      ['kasmvnc', 'missing', false],
+      ['kasmvnc', 'ready', true],
       ['wayland', 'ready', true],
       ['wayland-tigervnc', 'building', false],
     ]);
-    expect(view.find((b: any) => b.name === 'kasmvnc').why).toMatch(/Xkasmvnc/);
+    expect(view.find((b: any) => b.name === 'x11').why).toMatch(/Xvfb/);
     const before = (await detail()).process;
-    for (const b of ['kasmvnc', 'wayland-tigervnc', 'tigervnc']) {
+    for (const b of ['x11', 'wayland-tigervnc', 'tigervnc']) {
       const put = await api('/api/display', 'PUT', { default: b });
       expect({ b, status: put.status }).toEqual({ b, status: 409 });
-      expect(((await put.json()) as any).error).toMatch(b === 'kasmvnc' ? /cannot run here now: Xkasmvnc/ : b === 'tigervnc' ? /being built now/ : /being built/);
+      expect(((await put.json()) as any).error).toMatch(b === 'x11' ? /cannot run here now: Xvfb/ : b === 'tigervnc' ? /being built now/ : /being built/);
       const patch = await api(`/api/accounts/${account}`, 'PATCH', { settings: { displayBackend: b } });
       expect({ b, status: patch.status }).toEqual({ b, status: 409 });
     }
     // Nothing was taken: the default, the account's own and its process are as they were.
-    expect((await st()).display).toMatchObject({ default: 'x11', chosen: null });
-    expect((await st()).accounts.find((a: any) => a.id === account).display).toEqual({ own: null, uses: 'x11' });
-    expect((await detail()).process).toMatchObject({ pid: before.pid, displayBackend: 'x11' });
+    expect((await st()).display).toMatchObject({ default: 'kasmvnc', chosen: null });
+    expect((await st()).accounts.find((a: any) => a.id === account).display).toEqual({ own: null, uses: 'kasmvnc' });
+    expect((await detail()).process).toMatchObject({ pid: before.pid, displayBackend: 'kasmvnc' });
     // Going back to config.toml's is never refused.
     expect((await api('/api/display', 'PUT', { default: null })).status).toBe(200);
   } finally {

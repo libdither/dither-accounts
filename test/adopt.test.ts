@@ -168,7 +168,7 @@ test("a new default display backend restarts the adopted extractors it moves, no
   await until(() => online(m1, id2), 15_000, 'the second extractor online');
   const pid2 = await pidOf(m1, id2);
   pids.push(pid2);
-  expect(m1.sup.details(id).displayBackend).toBe('x11');
+  expect(m1.sup.details(id).displayBackend).toBe('kasmvnc');
   await m1.stop({ leaveExtractors: true });
 
   const m2 = await manager(dir, { port, displayBackend: 'wayland' });

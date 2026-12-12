@@ -118,28 +118,28 @@ it("the default's picker: confirmed it moves, cancelled it goes back, and one th
   await shot('screens-picker');
 
   // Confirmed: sent, and in force.
-  await pick(sel, 'kasmvnc');
-  await until(async () => /Draw sandboxes on Xvnc \(KasmVNC\)/.test((await dialog()) ?? ''), 5000, 'the confirmation');
+  await pick(sel, 'wayland');
+  await until(async () => /Draw sandboxes on sway \(Wayland\)/.test((await dialog()) ?? ''), 5000, 'the confirmation');
   expect(await dialog()).toMatch(/ann-lee restarts on it/);
   await shot('screens-confirm');
   await click('[data-confirm]');
-  await until(async () => (await state()).display.chosen === 'kasmvnc', 5000, 'kasmvnc chosen');
-  expect(sent).toEqual(['PUT {"default":"kasmvnc"}']);
-  await p.until(`document.querySelector(${q(sel)}).value === 'kasmvnc'`, 5000);
+  await until(async () => (await state()).display.chosen === 'wayland', 5000, 'wayland chosen');
+  expect(sent).toEqual(['PUT {"default":"wayland"}']);
+  await p.until(`document.querySelector(${q(sel)}).value === 'wayland'`, 5000);
 
   // Cancelled: the picker shows what is in force again, and nothing is sent.
-  await pick(sel, 'wayland');
+  await pick(sel, 'x11');
   await until(async () => (await dialog()) !== null, 5000, 'the confirmation');
   await click('[data-cancel]');
   await until(async () => (await dialog()) === null, 5000, 'the dialog gone');
-  expect(await value(sel)).toBe('kasmvnc');
-  expect((await state()).display.chosen).toBe('kasmvnc');
+  expect(await value(sel)).toBe('wayland');
+  expect((await state()).display.chosen).toBe('wayland');
 
   // One that cannot run, forced: put back at once, no dialog, nothing sent.
   await pick(sel, 'wayland-tigervnc');
   expect(await dialog()).toBeNull();
-  expect(await value(sel)).toBe('kasmvnc');
-  expect(sent).toEqual(['PUT {"default":"kasmvnc"}']);
+  expect(await value(sel)).toBe('wayland');
+  expect(sent).toEqual(['PUT {"default":"wayland"}']);
 
   // Back to config.toml's, for the next test.
   await pick(sel, '');

@@ -117,7 +117,7 @@ const run = async (cmd: string[], env: Record<string, string | undefined>, input
 for (const backend of BACKENDS) {
   describe(`a real ${backend} Xvnc`, () => {
     test(
-      'one process; RFB on its socket (0600) and no inet socket; no shared memory; viewers share it',
+      'Xvnc (plus bspwm when prepared); RFB on its socket (0600) and no inet socket; no shared memory; viewers share it',
       async () => {
         const dir = tmp(`${backend}-screen`);
         const start = procs.length;
@@ -130,18 +130,21 @@ for (const backend of BACKENDS) {
             throw new Error(`${(e as Error).message} (${((performance.now() - t0) / 1000).toFixed(1)} s after the start)\nit said:\n${await saidSince(start)}`);
           });
           const mine = procs.slice(start);
-          expect(mine.length).toBe(1);
-          expect(screen.procNames).toEqual(['Xvnc']);
+          const hasWm = !!tryBin(DISPLAY_BINS.bspwm, () => {});
+          expect(mine.length).toBe(hasWm ? 2 : 1);
+          expect(screen.procNames).toEqual(hasWm ? ['bspwm', 'Xvnc'] : ['Xvnc']);
           const pid = mine[0]!.pid;
           expect(screen.vncSocket).toBe(join(dir, 'vnc.sock'));
           // Only this user reaches it (vnc.ts): the socket 0600, its directory 0700.
           expect(lstatSync(screen.vncSocket).mode & 0o777).toBe(0o600);
           expect(lstatSync(dir).mode & 0o077).toBe(0);
           expect(await rfbBanner(screen.vncSocket)).toMatch(/^RFB 003\.00\d\n/);
-          expect(inetSockets(pid)).toEqual([]);
+          for (const p of mine) {
+            expect(inetSockets(p.pid)).toEqual([]);
+            expect(shmOf(p.pid)).toBe(0);
+          }
           // Its sockets: the live view's, and X's path socket and abstract one, nothing else.
           expect(unixSockets(pid).sort()).toEqual([screen.vncSocket, `/tmp/.X11-unix/X${free.display}`, `@/tmp/.X11-unix/X${free.display}`].sort());
-          expect(shmOf(pid)).toBe(0);
           expect(displayTaken(free.display!)).toBe(true);
           // Two viewers at once (the manager's live view and the page's are both connections): the first stays, and
           // after the second has come and gone it still asks for the screen and gets it.
@@ -342,9 +345,9 @@ for (const backend of chromium ? (['x11', ...BACKENDS] as const) : []) {
           expect(screen.backend).toBe(backend);
           await until('page', () => reports.some((r) => r.ev === 'page'));
           const page = reports.find((r) => r.ev === 'page')!;
-                    // The screen's size; Chromium's window on X without a window manager is a pixel short of it each way (on
-          // every X backend alike, Xvfb's included), at 0,0: the page starts below Chromium's bar at oh - h.
-          expect(page).toMatchObject({ sw: 1024, sh: 700, ow: 1023, oh: 699 });
+          // With bspwm managing the X display, Chromium fills the exact screen size (1024x700); without a WM it was 1 px short each way.
+          const hasWm = !!tryBin(DISPLAY_BINS.bspwm, () => {});
+          expect(page).toMatchObject(hasWm ? { sw: 1024, sh: 700, ow: 1024, oh: 700 } : { sw: 1024, sh: 700, ow: 1023, oh: 699 });
           const top = (page.oh as number) - (page.h as number);
           await screen.click(250, top + 120);
           await until('mousedown', () => reports.some((r) => r.ev === 'mousedown'));

@@ -4,7 +4,7 @@
  * their calls and the accounts' events between them, keeping none of it.
  *
  *   bun packages/manager/src/main.ts [--data .data] [--port 8486] [--host 127.0.0.1] [--public-url http://localhost:8486] [--web-dist dir] [--trace 1] [--errors 1] [--launch auto]
- *     [--display-backend x11] [--prepare-bins 1] [--sleep 1] [--sleep-idle-minutes N] [--sleep-keep-alive-hours N]
+ *     [--display-backend kasmvnc] [--prepare-bins 1] [--sleep 1] [--sleep-idle-minutes N] [--sleep-keep-alive-hours N]
  *
  * Each setting comes from its flag, else DITHER_ACCOUNTS_<FLAG>, else the [manager] table of <data>/config.toml
  * (config.example.toml lists every key), else the default above. The data directory itself comes only from the flag,
@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { installProcessHandlers } from './errors.ts';
-import { backendList, parseBackend } from '@dither-accounts/spec/display';
+import { backendList, DEFAULT_DISPLAY_BACKEND, parseBackend } from '@dither-accounts/spec/display';
 import { createManager } from './index.ts';
 import { restartJob } from './procs.ts';
 
@@ -49,8 +49,8 @@ const on = (n: string) => !['0', 'false'].includes(opt(n, '1'));
 const launch = opt('launch', 'auto');
 if (!['auto', 'scope', 'detached', 'child'].includes(launch)) throw new Error(`launch must be auto, scope, detached or child, not "${launch}"`);
 // The screen sandboxes draw on when an account's config names none (docs/browser.md "Display backends").
-const displayBackend = parseBackend(opt('display-backend', 'x11'));
-if (!displayBackend) throw new Error(`display_backend must be one of ${backendList()}, not "${opt('display-backend', 'x11')}"`);
+const displayBackend = parseBackend(opt('display-backend', DEFAULT_DISPLAY_BACKEND));
+if (!displayBackend) throw new Error(`display_backend must be one of ${backendList()}, not "${opt('display-backend', DEFAULT_DISPLAY_BACKEND)}"`);
 // prepare_bins = 0 skips building the sandboxes' programs from the pinned nixpkgs at start (prepare.ts): they are then
 // found on PATH, or as DITHER_BINS names them.
 const prepare = on('prepare-bins');

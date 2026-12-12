@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { AccountsClient, type CallFailed, register } from '@dither-accounts/client';
 import { googleCalendar, mail as mailIface } from '@dither-accounts/interfaces';
 import { createManager, type Manager } from '@dither-accounts/manager';
-import { inetSockets, rfbBanner, x11vncs } from '../packages/browser/test/inet.ts';
+import { inetSockets, rfbBanner, vncServers } from '../packages/browser/test/inet.ts';
 import { type FakeGoogle, type FakeMessage, fakeEml, GMAIL_ROWS, startFakeGoogle } from './fake-google.ts';
 import { browserBins } from './needs.ts';
 
@@ -210,8 +210,8 @@ it(
     expect(st.details.display).toMatch(/^:(8\d|1[0-5]\d)$/); // :80–:89, then :100–:159
     expect(events[signedIn].find((e) => e.t === 'hello')).toMatchObject({ network: 'google', version: '1', capabilities: ['liveView'] });
     expect(await rfbBanner(lv.vncSocket)).toMatch(/^RFB \d{3}\.\d{3}/);
-    // Its x11vnc listens on that socket only: no TCP or UDP socket at all.
-    const vnc = x11vncs(processesOf([signedIn]));
+    // Its live-view VNC server listens on that socket only: no TCP or UDP socket at all.
+    const vnc = vncServers(processesOf([signedIn]));
     expect(vnc.length).toBe(1);
     expect(inetSockets(vnc[0]!)).toEqual([]);
     const kept = JSON.parse(readFileSync(join(m!.store.account(signedIn)!.dir, 'state.json'), 'utf8'));

@@ -12,11 +12,11 @@
  * (packages/browser bins.ts, nix/), and a line in docs/browser.md.
  */
 export const BACKENDS = {
-  /** Xvfb with x11vnc beside it. The default. */
+  /** Xvfb with x11vnc beside it. */
   x11: { protocol: 'x11', label: 'Xvfb' },
   /** TigerVNC's Xvnc: the X server and the live view's server in one process. */
   tigervnc: { protocol: 'x11', label: 'Xvnc (TigerVNC)' },
-  /** KasmVNC's Xvnc (a TigerVNC fork with WebP and its own RFB extensions), built from the owner's fork. */
+  /** KasmVNC's Xvnc (a TigerVNC fork with WebP and its own RFB extensions), built from the owner's fork. The default. */
   kasmvnc: {
     protocol: 'x11',
     label: 'Xvnc (KasmVNC)',
@@ -52,7 +52,7 @@ export type XBackend = { [K in DisplayBackend]: (typeof BACKENDS)[K]['protocol']
 export type WaylandBackend = Exclude<DisplayBackend, XBackend>;
 
 export const DISPLAY_BACKENDS = Object.keys(BACKENDS) as DisplayBackend[];
-export const DEFAULT_DISPLAY_BACKEND: DisplayBackend = 'x11';
+export const DEFAULT_DISPLAY_BACKEND: DisplayBackend = 'kasmvnc';
 /** The backend an extractor's sandboxes use; the manager sets it per account (docs/supervisor.md). */
 export const DISPLAY_BACKEND_ENV = 'DITHER_DISPLAY_BACKEND';
 

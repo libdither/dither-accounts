@@ -120,7 +120,7 @@ export function Screens() {
         </label>
         <Choice d={d} name={d.default} />
         <p class="muted small">
-          {d.chosen ? 'Chosen here: it wins over config.toml’s display_backend until you pick config.toml’s again.' : 'From config.toml’s display_backend (x11 when it names none).'} An account can have its own in its pane. Changing it restarts the running accounts that follow it.
+          {d.chosen ? 'Chosen here: it wins over config.toml’s display_backend until you pick config.toml’s again.' : 'From config.toml’s display_backend (kasmvnc when it names none).'} An account can have its own in its pane. Changing it restarts the running accounts that follow it.
         </p>
       </div>
     </section>

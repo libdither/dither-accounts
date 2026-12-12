@@ -76,7 +76,7 @@ exec sleep 600
 `,
     { mode: 0o755 },
   );
-  const free = await pickFreeDisplay();
+  const free = await pickFreeDisplay(undefined, [], 'x11');
   sb = new AppSandbox({
     dir,
     display: free,

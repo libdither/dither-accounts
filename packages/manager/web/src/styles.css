@@ -1341,6 +1341,19 @@ textarea.json-input {
   overflow: hidden;
   background: #000;
 }
+.lv-screen.actual {
+  overflow: auto;
+}
+.lv-clip-btn {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lv-clip-sync.active {
+  color: var(--good);
+  border-color: var(--good);
+}
 
 /* ---------------------------------------------------------------- toasts and dialog */
 

@@ -62,6 +62,7 @@ describe('dither-fillcard-v1 and dither-press-v1', () => {
 
     const signed = await signPayload('fillcard', payload, pair, device.id);
     const ok = await verifyFillCardApproval(signed, [device], expected, signed.now);
+    expect((await verifyFillCardApproval(signed, [{ ...device, kind: 'desk' }], expected, signed.now)).ok).toBe(false);
     expect(ok.ok).toBe(true);
 
     // Mismatched URL or cardId rejected

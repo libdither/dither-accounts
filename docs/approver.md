@@ -285,7 +285,8 @@ link, the device sends
 ```
 
 The manager checks the signature and that `approval` is a P-256 SPKI, and keeps `kind` and `approvalKey` in
-approvers.json; a new one replaces the old (logged). One that doesn't check out is ignored, and that link gets no
+approvers.json. The pairing code fixes the role. Existing devices keep their recorded role. Phones may change
+approval keys for quick approval. A laptop needs a new pairing to change its key. An invalid first frame gets no
 approve requests (a device that sends no keys frame, an app from before approvals, gets none either). The page's
 Approvers section shows each device's kind and its approval key's fingerprint (SHA-256 of the SPKI, first 8 bytes as
 hex pairs) beside the identity key's.
@@ -348,14 +349,21 @@ approvals.ask       write  { ask, display, expiresAt?, requirePhone? } → { dev
 approvals.cancel    write  { id, reason? }                  → {}               (an id it doesn't hold is fine)
 approvals.deny      write  { id, message? }                 → { denied: bool } unsigned page denial (works without a desk signer)
 approvals.intent    write  { id, action, message? }         → { sent: n }      desk devices online that hold it (409 when requirePhone)
-approvals.answers   read   { ids: [...] }                   → { answers: [answer…] }   good answers of the last day
+approvals.answers   read   { ids: [...] }                   → { answers: [answer…], ended?, progress? }
 event approvals.asked      { id, ask, display, expiresAt, requirePhone? }
 event approvals.ended      { id, outcome: "expired"|"cancelled"|"denied", message? }
+event approvals.progress   { id, revision, summary, final }
 event approvals.answer     { id, ok:true, action, message, signed, signature?, statement?, device, deviceName, deviceKind }
                          | { id, ok:false, reason, message?, device, deviceName }
 ```
 
-- **Phone-only tier (`requirePhone`)**: high-risk manager-originated requests (`browser.fillCard`, financial/card leases, and leases with a spend cap) set `requirePhone: true`: desk signers never receive them, `approvals.intent` refuses them (409), and signatures must verify against a `phone` device's key.
+- **Phone-only actions.** A card request, card fill, guarded button, [test purchase](purchases.md), or lease for
+  card changes, card reveal, card fill, raw press, exchange operations or capped spending requires a phone.
+  The manager derives these rules and callers can request a stricter check. Only eligible devices receive the ask.
+  The chat page can still deny it. A matching repeated denial is acknowledged without changing its note.
+- **Recovery.** Query up to 500 ids at a time. Alongside device answers, the manager returns page denials,
+  cancellations and expirations. A restart interrupts a manager-owned request. Chat can resend its own interrupted
+  requests. A purchase progress update reports execution separately from approval. Keep the highest revision.
 - **Smart phone wake-up (`PATCH /api/approvers/settings`, `wakeMode`)**: `smart` (default) delays direct UnifiedPush phone wakes by 20 s when a `desk` signer is online, allowed (`!requirePhone`), and a subscriber (`dither-chat`) is connected, so answering on the laptop never double-buzzes the phone; `always` wakes offline phones immediately; `chat-only` suppresses direct UnifiedPush wakes so `dither-chat` handles all approval notifications through its own filtering.
 
 - `approvals.ask` refuses (`invalid`) an ask that fails the device's checks above, or whose `expiresAt` is not its
@@ -368,6 +376,22 @@ event approvals.answer     { id, ok:true, action, message, signed, signature?, s
 - Answers are kept in the table `approval_answer` for a day, for `approvals.answers`.
 
 ### The desk signer
+
+Choose **Approvers → Pair a laptop for accounts**. The page requests a one-use link with
+`POST /api/approvers/pair?kind=desk&scope=accounts`. Only manager-originated requests can reach this laptop.
+A hub request with the same asker name does not qualify. The laptop cannot store website passkeys.
+For a general signer an operator can explicitly request `?kind=desk` without the accounts scope.
+The default pairing code is for a phone.
+
+For a terminal setup the manager CLI provides `desk pair-link --pipe` for a direct private pipe into
+the laptop service account's `desk-signer pair -`. It refuses a terminal and managers without account scoping.
+Use `desk status` to check fingerprints, scope, connection and the most recent successful test.
+Use `desk check` for the same harmless test as the button.
+
+Give the private link to `desk-signer pair -` on standard input, start the service and compare the two fingerprints
+with the page. Choose **Test laptop in chat**, then **Test fingerprint** in the Accounts chat and touch the reader.
+The two-minute `deskcheck` request signs only a test statement and grants no access. A service pinned to an earlier
+version may only support the argument form below. Keep pairing links out of chat, shell history and logs.
 
 `apps/desk-signer` (its README says how it runs): a small Bun daemon that is an approver device of kind `desk`.
 `desk-signer pair <link>` makes its identity and approval keys (WebCrypto P-256, kept as PKCS8 in

@@ -103,6 +103,7 @@ CREATE TABLE IF NOT EXISTS approval (
 CREATE INDEX IF NOT EXISTS approval_at ON approval(created_at);
 -- Approvals' answers (approvals.ts), kept a day for approvals.answers: the answer event as JSON (the device's action,
 -- your message with it, the signature and statement), so an app that missed the event can catch up.
+CREATE TABLE IF NOT EXISTS approval_progress (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, summary TEXT NOT NULL, final INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS approval_answer (id TEXT PRIMARY KEY, answer TEXT NOT NULL, at INTEGER NOT NULL);
 
 -- The manager's own notices (notices.ts, docs/notifications.md), the last 200: one per account and condition (id

@@ -289,7 +289,8 @@ export interface ApproverDeviceInfo {
   name: string;
   /** SHA-256 of its identity key's SPKI, first 8 bytes as hex pairs: the app shows the same. */
   fingerprint: string;
-  /** From its keys frame (approvals): `phone` or `desk`, null until one came. */
+  accountsOnly?: boolean;
+  /** Enrolled role, or null on a legacy pairing without any keys frame. */
   kind: 'phone' | 'desk' | null;
   /** Its approval key's fingerprint (the key it signs approvals with), null until a keys frame came. */
   approvalFingerprint: string | null;

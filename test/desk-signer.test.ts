@@ -41,8 +41,8 @@ const api = async <T = any>(path: string, method = 'GET', body?: unknown): Promi
 const answersFor = (id: string) => got.filter((e) => e.t === 'approvals.answer' && e.id === id) as (ApprovalAnswer & { t: string })[];
 const checksRun = () => readFileSync(checks, 'utf8').split('\n').filter(Boolean);
 /** The command, run as its own process (not spawnSync: the manager answering it runs in this one). */
-const cli = async (args: string[], env: Record<string, string> = {}) => {
-  const p = Bun.spawn([process.execPath, MAIN, ...args], { env: { ...process.env, DESK_SIGNER_STATE: state, ...env }, stdout: 'pipe', stderr: 'pipe' });
+const cli = async (args: string[], env: Record<string, string> = {}, input?: string) => {
+  const p = Bun.spawn([process.execPath, MAIN, ...args], { stdin: input ? Buffer.from(input) : 'ignore', env: { ...process.env, DESK_SIGNER_STATE: state, ...env }, stdout: 'pipe', stderr: 'pipe' });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { code, out, err };
 };
@@ -93,9 +93,9 @@ afterAll(async () => {
 });
 
 test('pair: keys made and kept private, the device paired; status shows both fingerprints', async () => {
-  const p = await api<{ link: string }>('/api/approvers/pair', 'POST');
+  const p = await api<{ link: string }>('/api/approvers/pair?kind=desk', 'POST');
   expect((await cli(['pair'])).code).toBe(64);
-  const r = await cli(['pair', p.link, '--url', m.url, '--name', 'Test desk']);
+  const r = await cli(['pair', '-', '--url', m.url, '--name', 'Test desk'], {}, p.link);
   expect(r.err).toBe('');
   expect(r.code).toBe(0);
   expect(statSync(state).mode & 0o777).toBe(0o700);
@@ -106,7 +106,7 @@ test('pair: keys made and kept private, the device paired; status shows both fin
   expect(device).toMatchObject({ url: m.url, name: 'Test desk' });
   expect(r.out).toContain(fingerprint(device.approvalKey));
   const st = await api('/api/approvers');
-  expect(st.devices).toMatchObject([{ id: device.deviceId, name: 'Test desk', fingerprint: fingerprint(device.publicKey), kind: null }]);
+  expect(st.devices).toMatchObject([{ id: device.deviceId, name: 'Test desk', fingerprint: fingerprint(device.publicKey), kind: 'desk', approvalFingerprint: null }]);
   // Twice: refused without --force; and a used code is refused by the manager.
   expect((await cli(['pair', p.link, '--url', m.url])).code).toBe(1);
   const s = await cli(['status']);
@@ -118,6 +118,26 @@ test('pair: keys made and kept private, the device paired; status shows both fin
   // run needs whose finger counts.
   expect((await cli(['run'])).code).toBe(64);
 }, 20_000);
+
+test('the manager CLI only pipes a link with the accounts-only scope', async () => {
+  const manager = async (...args: string[]) => {
+    const p = Bun.spawn([process.execPath, resolve(import.meta.dir, '../packages/manager/src/cli.ts'), 'desk', ...args,
+      '--data', join(dir, 'manager'), '--url', m.url], { stdout: 'pipe', stderr: 'pipe' });
+    const out = await new Response(p.stdout).text();
+    return { code: await p.exited, out };
+  };
+  expect((await manager('pair-link')).code).toBe(1);
+  const link = await manager('pair-link', '--pipe');
+  expect(link.code).toBe(0);
+  const { pair } = await import('../apps/desk-signer/src/signer.ts');
+  const d = await pair(link.out.trim(), { dir: join(dir, 'limited'), name: 'Limited desk', base: m.url });
+  try {
+    expect(m.approvers.device(d.deviceId)?.accountsOnly).toBe(true);
+    expect((await manager('status')).out).toContain('"accountsOnly":true');
+  } finally {
+    m.approvers.remove(d.deviceId);
+  }
+});
 
 test('run: it links as a desk and sends its approval key', async () => {
   const st = await load(state);
@@ -145,6 +165,17 @@ test('an intent with a matching finger: checked, signed with the approval key, a
   expect(checksRun()).toEqual(['alice']);
   expect(signer.requests.has(r.id)).toBe(false);
 }, 20_000);
+
+test('a harmless enrollment check through the page and chat signs only a deskcheck', async () => {
+  const { id } = await api('/api/approvers/check-desk', 'POST');
+  await held(id);
+  const item = (await app.call(approvals, 'approver', 'approvals.waiting', {})).items.find((w) => w.id === id)!;
+  expect(item.display).toMatchObject({ kind: 'deskcheck', payload: '' });
+  expect(await api('/api/approvers/check-desk', 'POST')).toEqual({ id });
+  await app.call(approvals, 'approver', 'approvals.intent', { id, action: 'verify' });
+  await until(() => answersFor(id).some((a) => a.ok), 8000, 'signed laptop test');
+  expect(answersFor(id)[0]).toMatchObject({ ok: true, action: 'verify', deviceKind: 'desk', signature: expect.any(String) });
+});
 
 test('a finger that does not match: an error answer, nothing signed, the request still held; then a match signs', async () => {
   const r = request();

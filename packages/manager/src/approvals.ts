@@ -14,10 +14,11 @@
  * - approvals.intent: the page asked the laptop to sign; forwarded to the desk devices that hold the request.
  * - Requests live in memory only, until their expiry (a restart loses them; the hub asks again). The audit (`approval`
  *   table) gets op `approve`, the asker as the account and the kind as the reason: never the title, body, payload or
- *   message.
+ *   signed message. A denial from the page keeps its note so chat can recover it after a lost reply.
  */
-import { type Action, answerText, type Ask, checkRequest, type Display, fingerprint, MAX_MESSAGE, messageHash, verifySignature } from '@dither-accounts/approval';
-import { type ApprovalAnswer, type ApprovalDevice, type ApprovalEnded, type ApprovalWaiting, approvals } from '@dither-accounts/interfaces';
+import { type Action, answerText, type Ask, askText, b64u, checkRequest, type Display, displayHash, fingerprint, MAX_MESSAGE, messageHash, parsePayload, readLease, sha256hex, verifySignature } from '@dither-accounts/approval';
+import { type ApprovalAnswer, type ApprovalDevice, type ApprovalEnded, type ApprovalProgress, type ApprovalWaiting, approvals } from '@dither-accounts/interfaces';
+import { leaseRequiresPhone } from './leases.ts';
 import type { Approvers } from './approvers.ts';
 import { newToken, type Store } from './db.ts';
 import { type Kind, kindOf } from './kinds.ts';
@@ -56,6 +57,7 @@ interface Held {
   sentTo: Set<string>;
   /** Devices that refused it or said it expired: it is not sent to them again. */
   doneBy: Set<string>;
+  internal: boolean;
   sent: boolean;
   timer: Timer;
   wakeTimer?: Timer;
@@ -69,6 +71,16 @@ const REFUSALS = new Set(['expired', 'refused', 'error']);
 export type InternalApprovalOutcome =
   | { kind: 'answer'; answer: ApprovalAnswer }
   | { kind: 'ended'; outcome: 'expired' | 'cancelled' | 'denied'; message?: string | null };
+
+// Apps may ask for a stricter device requirement, never relax the operation's own rule.
+function phoneOnly(ask: Ask, display: Display): boolean {
+  if (ask.kind === 'card' || ask.kind === 'fillcard' || ask.kind === 'purchase') return true;
+  if (ask.kind !== 'lease') return false;
+  const payload = parsePayload(display.payload);
+  if (typeof payload === 'string') return true;
+  const lease = readLease(payload);
+  return typeof lease === 'string' || leaseRequiresPhone(lease.ops, lease.maxCents);
+}
 
 export class Approvals {
   private held = new Map<string, Held>();
@@ -143,9 +155,12 @@ export class Approvals {
    * subscribers like dither-chat) and resolves when answered, denied, expired, or aborted.
    */
   askAndWait(askText: string, display: Display, opts?: { signal?: AbortSignal; requirePhone?: boolean }): Promise<InternalApprovalOutcome> {
+    if (opts?.signal?.aborted) return Promise.resolve({ kind: 'ended', outcome: 'cancelled' });
     const checked = checkRequest({ ask: askText, display });
     if (typeof checked === 'string') return Promise.reject(new CallFailure({ code: 'invalid', message: checked }));
     const id = checked.ask.id;
+    const res = this.ask({ ask: askText, display, ...(opts?.requirePhone ? { requirePhone: true } : {}) }, true);
+    // Delivery is over the socket. Install the waiter before yielding to any device response.
     const done = new Promise<InternalApprovalOutcome>((resolve) => {
       const cb = (o: InternalApprovalOutcome) => {
         if (o.kind === 'answer' && !o.answer.ok) return; // Refusal/error from one device leaves other devices open
@@ -167,7 +182,6 @@ export class Approvals {
       if (opts?.signal?.aborted) return onAbort();
       opts?.signal?.addEventListener('abort', onAbort, { once: true });
     });
-    const res = this.ask({ ask: askText, display, ...(opts?.requirePhone ? { requirePhone: true } : {}) });
     if (res.answered) {
       const row = this.store.one<{ answer: string }>('SELECT answer FROM approval_answer WHERE id = ?', id);
       if (row) {
@@ -197,6 +211,7 @@ export class Approvals {
       case 'approvals.waiting':
         return { items: this.waiting() };
       case 'approvals.ask':
+        if (['deskcheck', 'purchase'].includes((input.display as Display | undefined)?.kind ?? '')) return fail('invalid', 'manager-only request');
         return this.ask(input);
       case 'approvals.cancel':
         this.cancel(String(input.id), 'cancelled');
@@ -210,14 +225,55 @@ export class Approvals {
         const ids = (input.ids as unknown[]).filter((x): x is string => typeof x === 'string');
         if (!ids.length) return { answers: [] };
         const rows = this.store.all<{ answer: string }>(`SELECT answer FROM approval_answer WHERE id IN (${ids.map(() => '?').join(',')}) AND at > ?`, ...ids, Date.now() - this.keepMs);
-        return { answers: rows.map((r) => JSON.parse(r.answer) as ApprovalAnswer) };
+        // Same synchronous snapshot as the answers. A manager restart interrupts its own
+        // outstanding asks. Hub-owned requests may be resent by their owner.
+        const ends = this.store.all<{ id: string; outcome: ApprovalEnded['outcome'] | 'error'; message: string | null }>(
+          `SELECT id, outcome, message FROM approval WHERE op = 'approve' AND device = '' AND id IN (${ids.map(() => '?').join(',')})
+           AND outcome IN ('denied','expired','cancelled','error')`, ...ids,
+        );
+        const ended: ApprovalEnded[] = ends.map(({ id, outcome, message }) => ({
+          id, outcome: outcome === 'error' ? 'cancelled' : outcome, ...(message ? { message } : {}),
+        }));
+        const progress = this.store.all<ApprovalProgress>(
+          `SELECT id, revision, summary, final FROM approval_progress WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids,
+        ).map((p) => ({ ...p, final: !!p.final }));
+        return { ...(progress.length ? { progress } : {}), answers: rows.map((r) => JSON.parse(r.answer) as ApprovalAnswer), ...(ended.length ? { ended } : {}) };
       }
     }
     throw new CallFailure({ code: 'unknown-op', message: `approvals have no operation "${op}"` });
   }
 
+  /** Manager-only. An app cannot announce that an order succeeded. */
+  progress(p: ApprovalProgress) {
+    const result = this.store.run(
+      `INSERT INTO approval_progress (id, revision, summary, final, at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, summary = excluded.summary, final = excluded.final, at = excluded.at
+       WHERE approval_progress.revision < excluded.revision AND approval_progress.final = 0`,
+      p.id, p.revision, p.summary, Number(p.final), Date.now(),
+    );
+    if (result.changes && this.on) this.router.event(APPROVER_ID, { t: 'approvals.progress', ...p });
+  }
+
+  /** Enrollment check only. No lease, passkey, grant or account operation consumes this kind. */
+  checkDesk() {
+    const held = [...this.held.values()].find((h) => h.ask.kind === 'deskcheck');
+    if (held) return { id: held.id };
+    if (!this.devices().some((d) => d.kind === 'desk' && d.online)) return null;
+    const id = `apv_${b64u(crypto.getRandomValues(new Uint8Array(16)))}`;
+    const created = Date.now();
+    const kind = 'deskcheck';
+    const asker = 'accounts';
+    const title = 'Test laptop approval';
+    const body = 'Choose Test fingerprint and touch the reader. This only checks the laptop signature. It grants no account access.';
+    const ask = askText({ id, kind, asker, created, expires: created + 120_000, payloadSha256: sha256hex(''), displaySha256: displayHash(title, body) });
+    this.ask({ ask, display: { kind, asker, title, body, payload: '', actions: [
+      { id: 'verify', label: 'Test fingerprint', needs: 'signed' }, { id: 'deny', label: 'Deny', needs: 'any' },
+    ] } }, true);
+    return { id };
+  }
+
   devices(): ApprovalDevice[] {
-    return this.approvers.all().map((d) => ({ id: d.id, name: d.name, kind: d.kind ?? null, approvalKey: d.approvalKey ?? null, fingerprint: d.approvalKey ? fingerprint(d.approvalKey) : null, online: this.approvers.online(d.id) }));
+    return this.approvers.all().map((d) => ({ id: d.id, name: d.name, ...(d.accountsOnly ? { accountsOnly: true } : {}), kind: d.kind ?? null, approvalKey: d.approvalKey ?? null, fingerprint: d.approvalKey ? fingerprint(d.approvalKey) : null, online: this.approvers.keyedOnline(d.id) }));
   }
 
   waiting(): ApprovalWaiting[] {
@@ -230,21 +286,25 @@ export class Approvals {
     return { id: h.id, ask: h.askText, display: h.display, expiresAt: h.ask.expires, ...(h.requirePhone ? { requirePhone: true } : {}) };
   }
 
-  private ask(input: Record<string, unknown>): { devices: number; answered?: true } {
+  private ask(input: Record<string, unknown>, internal = false): { devices: number; answered?: true } {
     const checked = checkRequest({ ask: input.ask, display: input.display });
     if (typeof checked === 'string') return fail('invalid', checked);
     const { ask, display } = checked;
     if (input.expiresAt !== undefined && input.expiresAt !== ask.expires) return fail('invalid', 'expiresAt is not the ask’s expires');
-    const requirePhone = input.requirePhone === true;
+    const requirePhone = phoneOnly(ask, display) || input.requirePhone === true;
+    if (requirePhone && display.actions.some((a) => a.id !== 'deny' && a.needs !== 'signed'))
+      return fail('invalid', 'phone approvals require signed actions');
     const text = input.ask as string;
     // Asked again (an app that lost its answer, or this manager restarted): the same request, never another.
     if (this.store.one('SELECT 1 FROM approval_answer WHERE id = ?', ask.id)) return { devices: 0, answered: true };
     const had = this.held.get(ask.id);
     if (had) {
-      if (had.askText !== text || JSON.stringify(had.display) !== JSON.stringify(display)) return fail('invalid', `${ask.id} was asked with other words`);
+      if (had.internal !== internal || had.requirePhone !== requirePhone || had.askText !== text || JSON.stringify(had.display) !== JSON.stringify(display)) return fail('invalid', `${ask.id} was asked with other words`);
       for (const d of this.approvers.all()) this.deliver(had, d.id);
       return { devices: had.sentTo.size };
     }
+    if (this.store.one("SELECT 1 FROM approval WHERE id = ? AND op = 'approve' AND outcome IN ('denied','cancelled','expired','ok')", ask.id))
+      return fail('invalid', 'this request already ended');
     if (this.held.size >= MAX_HELD) return fail('limited', `at most ${MAX_HELD} requests wait at once`);
     const now = Date.now();
     this.store.run(
@@ -255,13 +315,13 @@ export class Approvals {
       ask.kind,
       now,
     );
-    const h: Held = { id: ask.id, askText: text, ask, display, requirePhone, sentTo: new Set(), doneBy: new Set(), sent: false, timer: this.arm(ask.id, ask.expires) };
+    const h: Held = { internal, id: ask.id, askText: text, ask, display, requirePhone, sentTo: new Set(), doneBy: new Set(), sent: false, timer: this.arm(ask.id, ask.expires) };
     this.held.set(h.id, h);
     for (const d of this.approvers.all()) {
       if (!d.approvalKey) continue;
       this.deliver(h, d.id);
     }
-    this.schedulePhoneWake(h);
+    if (ask.kind !== 'deskcheck') this.schedulePhoneWake(h);
     if (this.on) this.router.event(APPROVER_ID, { t: 'approvals.asked', ...this.waitingOf(h) });
     return { devices: h.sentTo.size };
   }
@@ -312,7 +372,9 @@ export class Approvals {
   private deliver(h: Held, device: string): boolean {
     const dev = this.approvers.device(device);
     if (!dev?.approvalKey || !this.approvers.keyedOnline(device)) return false;
+    if (dev.accountsOnly && !h.internal) return false;
     if (h.requirePhone && dev.kind !== 'phone') return false;
+    if (h.ask.kind === 'deskcheck' && dev.kind !== 'desk') return false;
     if (h.sentTo.has(device) || h.doneBy.has(device)) return false;
     const sent = this.approvers.send(device, { t: 'request', id: h.id, op: 'approve', ask: h.askText, display: h.display, expiresAt: h.ask.expires });
     if (!sent) return false;
@@ -333,7 +395,14 @@ export class Approvals {
   /** Unsigned denial from a trusted UI (e.g. dither-chat page), even when no desk signer is online. */
   private deny(id: string, message: unknown): { denied: boolean } {
     const h = this.held.get(id);
-    if (!h) return { denied: false };
+    if (!h) {
+      // A lost response can be acknowledged again without changing the original decision or message.
+      const prior = this.store.one<{ message: string | null }>(
+        "SELECT message FROM approval WHERE id = ? AND op = 'approve' AND device = '' AND outcome = 'denied'", id,
+      );
+      const note = typeof message === 'string' && message.trim() ? message.trim() : null;
+      return { denied: !!prior && prior.message === note };
+    }
     if (message != null && (typeof message !== 'string' || message.length > MAX_MESSAGE)) return fail('invalid', `a message is at most ${MAX_MESSAGE} characters`);
     const msg = typeof message === 'string' && message.trim() ? message.trim() : null;
     this.end(h, 'denied', null, msg);
@@ -343,6 +412,10 @@ export class Approvals {
   private intent(id: string, action: string, message: unknown): { sent: number } {
     const h = this.held.get(id);
     if (!h) return fail('invalid', `no request ${id.slice(0, 40)} waits here`, 404);
+    if (Date.now() >= h.ask.expires) {
+      this.end(h, 'expired', null);
+      return { sent: 0 };
+    }
     const def = h.display.actions.find((a) => a.id === action);
     if (!def) return fail('invalid', `${action.slice(0, 40)} is not one of its actions`);
     if (h.requirePhone && def.needs === 'signed') return fail('invalid', 'this approval requires your phone (laptop signing is disabled for it)', 409);
@@ -391,9 +464,11 @@ export class Approvals {
     const id = String(m.id);
     const h = this.held.get(id);
     const dev = this.approvers.device(device);
+    const approvalKey = dev?.approvalKey;
     const drop = (why: string) => void console.log(`[approvals] ${device} answered ${id.slice(0, 40)}: ${why}: dropped`);
     if (!h) return drop('no such request waits');
     if (!dev?.approvalKey) return drop('it has no approval key');
+    if (!h.sentTo.has(device)) return drop('not held on this link');
     if (h.doneBy.has(device)) return drop('it refused it before');
     if (m.ok !== true) {
       const reason = REFUSALS.has(m.reason as string) ? (m.reason as string) : 'error';
@@ -417,12 +492,15 @@ export class Approvals {
     if (!signature && action.needs === 'signed') return drop(`${action.id} needs a signature`);
     const signed = signedOk ? (m.signed as number) : Date.now();
     let statement: string | null = null;
+    if (signature && (signed > h.ask.expires || signed < h.ask.created - 60_000 || signed > Date.now() + 60_000)) return drop('invalid signing time');
     if (signature) {
       statement = h.askText + answerText({ action: action.id, messageSha256: messageHash(message), device, signed });
       if (signature.length > 200 || !(await verifySignature(dev.approvalKey, statement, signature))) return drop('a signature that does not check out with its approval key');
     }
     // Answered elsewhere, cancelled or expired while the signature was checked.
     if (this.held.get(id) !== h) return drop('it ended meanwhile');
+    if (Date.now() >= h.ask.expires) return this.end(h, 'expired', null);
+    if (!h.sentTo.has(device) || this.approvers.device(device) !== dev || dev.approvalKey !== approvalKey) return drop('device disconnected');
     const answer: ApprovalAnswer = { id, ok: true, action: action.id, message, signed, ...(signature ? { signature, statement: statement! } : {}), device, deviceName: dev.name, deviceKind: dev.kind ?? 'phone' };
     this.store.run('INSERT OR REPLACE INTO approval_answer (id, answer, at) VALUES (?, ?, ?)', id, JSON.stringify(answer), Date.now());
     this.sweepAnswers();
@@ -439,6 +517,7 @@ export class Approvals {
   }
 
   private sweepAnswers() {
+    this.store.run('DELETE FROM approval_progress WHERE final = 1 AND at <= ?', Date.now() - this.keepMs);
     this.store.run('DELETE FROM approval_answer WHERE at <= ?', Date.now() - this.keepMs);
   }
 }

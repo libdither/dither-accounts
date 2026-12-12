@@ -34,8 +34,8 @@ const OUTCOMES: Record<string, string> = {
 const KINDS: Record<string, string> = { phone: 'phone', desk: 'desk signer' };
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
-function Pairing({ p, onClose }: { p: ApproverPairing; onClose: () => void }) {
-  const svg = useMemo(() => qrSvg(p.link), [p.link]);
+function Pairing({ p, onClose }: { p: ApproverPairing & { desk: boolean }; onClose: () => void }) {
+  const svg = useMemo(() => p.desk ? '' : qrSvg(p.link), [p]);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -45,9 +45,13 @@ function Pairing({ p, onClose }: { p: ApproverPairing; onClose: () => void }) {
   return (
     <Card class="pairing" data-pairing>
       <div class="link-code">
-        {left > 0 ? <div class="qr" role="img" aria-label="The pairing code to scan" data-qr={p.link} dangerouslySetInnerHTML={{ __html: svg }} /> : <p class="muted">This code has expired.</p>}
+        {left > 0 ? !p.desk && <div class="qr" role="img" aria-label="The pairing code to scan" data-qr={p.link} dangerouslySetInnerHTML={{ __html: svg }} /> : <p class="muted">This code has expired.</p>}
         <div class="link-side">
-          <p class="small">Scan it with dither-approver on your phone (Pair this phone), or paste the link there. The phone has to be on the tailnet.</p>
+          {p.desk ? (
+            <p class="small">On your laptop, give this private link to <code>desk-signer pair -</code> through standard input, then start the signer. Keep the link out of chat and shell history.</p>
+          ) : (
+            <p class="small">Scan it with dither-approver on your phone (Pair this phone), or paste the link there. The phone has to be on the tailnet.</p>
+          )}
           <p class="small muted" data-pair-expiry>
             {left > 0 ? `Good once, for ${Math.floor(left / 60)} min ${left % 60} s more.` : 'Make a new one to pair.'}
           </p>
@@ -59,7 +63,7 @@ function Pairing({ p, onClose }: { p: ApproverPairing; onClose: () => void }) {
               Copy
             </button>
           </span>
-          <p class="small muted">When it is paired, compare the fingerprint below with the one the app shows.</p>
+          <p class="small muted">After pairing, compare both fingerprints with the ones shown on your {p.desk ? 'laptop' : 'phone'}.</p>
           <div class="row">
             <button class="btn sm ghost" onClick={onClose}>
               Done
@@ -72,7 +76,7 @@ function Pairing({ p, onClose }: { p: ApproverPairing; onClose: () => void }) {
 }
 
 export function Approvers() {
-  const [pairing, setPairing] = useState<ApproverPairing | null>(null);
+  const [pairing, setPairing] = useState<(ApproverPairing & { desk: boolean }) | null>(null);
   useEffect(() => {
     void loadApprovers();
     const t = setInterval(() => document.visibilityState === 'visible' && void loadApprovers(), 3000);
@@ -80,9 +84,9 @@ export function Approvers() {
   }, []);
   const st = approvers.value;
   const deviceName = new Map((st?.devices ?? []).map((d) => [d.id, d.name]));
-  const pair = async () => {
-    const p = await act<ApproverPairing>('/api/approvers/pair', { method: 'POST' });
-    if (p) setPairing(p);
+  const pair = async (desk: boolean) => {
+    const p = await act<ApproverPairing>(desk ? '/api/approvers/pair?kind=desk&scope=accounts' : '/api/approvers/pair', { method: 'POST' });
+    if (p) setPairing({ ...p, desk });
   };
   const remove = async (id: string, name: string) => {
     if (!(await confirm(`Remove ${name}?`, 'Its link closes, and the passkeys on it stop working here. The keys stay on the phone until you remove them there, or in each site’s settings.', 'Remove'))) return;
@@ -96,7 +100,15 @@ export function Approvers() {
       </p>
       <div class="row toolbar">
         <span class="grow" />
-        <button class="btn sm" onClick={pair} data-pair>
+        {st?.devices.some((d) => d.kind === 'desk') && (
+          <button class="btn sm" data-check-desk onClick={() => void act('/api/approvers/check-desk', { method: 'POST' }, 'Open Accounts in chat to test your fingerprint. No access is granted.')}>
+            Test laptop in chat
+          </button>
+        )}
+        <button class="btn sm" onClick={() => void pair(true)} data-pair-desk>
+          Pair a laptop for accounts
+        </button>
+        <button class="btn sm" onClick={() => void pair(false)} data-pair>
           Pair a phone
         </button>
       </div>
@@ -104,7 +116,7 @@ export function Approvers() {
       {!st ? (
         <p class="muted">Loading…</p>
       ) : !st.devices.length ? (
-        <Empty>No phone is paired. Install dither-approver on your phone, then Pair a phone here.</Empty>
+        <Empty>Pair a phone to hold passkeys and approve sensitive actions, or a laptop for fingerprint approvals in chat.</Empty>
       ) : (
         <Card class="sessions">
           <div class="table-wrap">
@@ -127,11 +139,11 @@ export function Approvers() {
                         <b>{d.name}</b>
                       </span>
                       <div class="muted small">
-                        {d.online ? 'linked now' : d.push ? 'woken by push when needed' : 'no push: open the app to answer'}
+                        {d.online ? 'linked now' : d.kind === 'desk' ? 'signer offline' : d.push ? 'woken by push when needed' : 'no push: open the app to answer'}
                         {d.waiting > 0 && ` · ${d.waiting} waiting`}
                       </div>
                       <div class="muted small" data-device-kind={d.kind ?? ''}>
-                        {d.kind ? (KINDS[d.kind] ?? d.kind) : 'no approval key yet'}
+                        {d.accountsOnly ? 'laptop · accounts only' : d.kind ? (KINDS[d.kind] ?? d.kind) : 'no approval key yet'}
                       </div>
                     </td>
                     <td>

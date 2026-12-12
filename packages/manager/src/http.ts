@@ -536,7 +536,18 @@ export class Http {
 
     // The approver: paired phones, a new pairing code, forgetting one, and the recent requests (docs/approver.md).
     if (path === '/api/approvers' && req.method === 'GET') return json(await this.approversState());
-    if (path === '/api/approvers/pair' && req.method === 'POST') return json(this.approvers.newPairing());
+    if (path === '/api/approvers/pair' && req.method === 'POST') {
+      const kind = url.searchParams.get('kind') ?? 'phone';
+      if (kind !== 'phone' && kind !== 'desk') return bad('choose a phone or laptop');
+      const scope = url.searchParams.get('scope');
+      if (scope !== null && (scope !== 'accounts' || kind !== 'desk')) return bad('invalid laptop scope');
+      const pairing = this.approvers.newPairing(kind, scope === 'accounts');
+      return json(scope === 'accounts' ? { ...pairing, accountsOnly: true } : pairing);
+    }
+    if (path === '/api/approvers/check-desk' && req.method === 'POST') {
+      const check = this.approvals?.checkDesk();
+      return check ? json(check) : bad('Start a paired laptop signer first.', 409);
+    }
     if (path === '/api/approvers/settings' && req.method === 'PATCH') {
       if (!this.approvals) return bad('approvals are not enabled', 503);
       const b = await body<{ wakeMode?: unknown }>(req);
@@ -744,7 +755,11 @@ export class Http {
         // extractor gets the new config at once (its link's config is live), so it need not restart.
         if (b.passkeyDevice !== undefined) {
           if (!this.kinds.get(a.kind)?.passkeys) return bad(`${a.kind} accounts hold no passkeys`);
-          if (b.passkeyDevice !== null && !this.approvers.device(b.passkeyDevice)) return bad('no such device', 404);
+          if (b.passkeyDevice !== null) {
+            const device = this.approvers.device(b.passkeyDevice);
+            if (!device) return bad('no such device', 404);
+            if ((device.pairedAs ?? device.kind) === 'desk') return bad('laptop signers do not hold passkeys');
+          }
           const cfg = parse<Record<string, unknown>>(a.config, {});
           if (b.passkeyDevice === null) delete cfg.passkeyDevice;
           else cfg.passkeyDevice = b.passkeyDevice;

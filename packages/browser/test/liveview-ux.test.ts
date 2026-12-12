@@ -116,7 +116,12 @@ const PROBE_HTML = `<!doctype html>
       }, 250);
     });
     document.getElementById('rclickZone').addEventListener('contextmenu', () => say({ ev: 'ctx:open' }));
-    say({ ev: 'page', w: innerWidth, h: innerHeight });
+    // As in the other sandbox click tests, measure after Chromium has shown and sized its window.
+    new PerformanceObserver((list, obs) => {
+      if (!list.getEntries().some((e) => e.name === 'first-contentful-paint')) return;
+      obs.disconnect();
+      requestAnimationFrame(() => requestAnimationFrame(() => say({ ev: 'page', w: innerWidth, h: innerHeight })));
+    }).observe({ type: 'paint', buffered: true });
   </script>
 </body></html>`;
 
@@ -299,9 +304,20 @@ for (const backend of BACKENDS) {
           await Bun.sleep(250);
         };
 
+        // The handshake can finish while the canvas is still blank. Look for text contrast inside
+        // the row (away from the border), both in the first frame and in the native popup below it.
+        const waitForRow = (left: number, y: number) =>
+          p.until(`(() => {
+            const ctx = document.querySelector('[data-liveview] canvas').getContext('2d');
+            const pixels = ctx.getImageData(${left + 4}, ${top + y - 10}, 80, 20).data;
+            const red = pixels.filter((_, i) => i % 4 === 0);
+            return Math.max(...red) - Math.min(...red) > 100;
+          })()`, 5_000);
+
         // 1. Native <select> with realistic 3px jitter during click → stays open and selects "Two".
+        await waitForRow(40, 60);
         await clickAt(140, top + 60, { jitter: 3, holdMs: 50 });
-        await Bun.sleep(300);
+        await waitForRow(40, 115);
         await clickAt(140, top + 115);
         await until('sel1 changed to two', () => reports.some((x) => x.ev === 'sel1:change' && x.val === 'two'), 5_000);
         // Verify noVNC's legacy full-screen DOM capture overlay was never injected.
@@ -322,7 +338,7 @@ for (const backend of BACKENDS) {
         await clickAt(140, top + 300); // safely outside right-click menu
         await Bun.sleep(250);
         await clickAt(380, top + 60);
-        await Bun.sleep(250);
+        await waitForRow(280, 115);
         await clickAt(380, top + 115);
         await until('sel2 changed to green', () => reports.some((x) => x.ev === 'sel2:change' && x.val === 'green'), 5_000);
 
@@ -330,7 +346,7 @@ for (const backend of BACKENDS) {
         await p.eval(`document.querySelector('[data-lv-fit]').click()`);
         await Bun.sleep(200);
         await clickAt(140, top + 60);
-        await Bun.sleep(250);
+        await waitForRow(40, 115); // below the select, clear of the input at y=140
         await clickAt(140, top + 140);
         await until('sel1 changed to three in Actual size', () => reports.some((x) => x.ev === 'sel1:change' && x.val === 'three'), 5_000);
         await p.eval(`document.querySelector('[data-lv-fit]').click()`);

@@ -352,19 +352,27 @@ for (const backend of BACKENDS) {
         await p.eval(`document.querySelector('[data-lv-fit]').click()`);
         await Bun.sleep(200);
 
-        // 5. Scroll fidelity: prime Chromium's XInput2 scroll valuator baseline at scrollY=0 (KasmVNC exposes XI2
-        //    Rel Vert Scroll, whose very first event in a Chromium process initializes the valuator baseline), then
-        //    send 10 smooth 12px trackpad events (120px) → 1 detent (~100–130px, not 240px overshoot).
+        // 5. Scroll fidelity. Schedule each input against the same clock: waiting for a DevTools
+        // round trip between samples can stretch the gesture past the viewer's idle threshold.
         const wp = await toViewer(600, top + 300);
-        await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wp, deltaX: 0, deltaY: -120 });
-        await Bun.sleep(400);
-        const batchesBefore = reports.filter((x) => x.ev === 'wheel-batch').length;
-        for (let i = 0; i < 10; i++) {
-          await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wp, deltaX: 0, deltaY: 12 });
-          await Bun.sleep(16);
-        }
-        await until('trackpad wheel batch', () => reports.filter((x) => x.ev === 'wheel-batch').length > batchesBefore, 5_000);
-        const smoothBatch = reports.filter((x) => x.ev === 'wheel-batch')[batchesBefore];
+        const wheelBatch = async (what: string, deltaY: number, count = 1) => {
+          const start = reports.length;
+          await Promise.all(Array.from({ length: count }, async (_, i) => {
+            if (i) await Bun.sleep(i * 16);
+            await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wp, deltaX: 0, deltaY });
+          }));
+          const batch = () => reports.slice(start).find((x) => x.ev === 'wheel-batch' && Math.sign(x.deltas[0]) === Math.sign(deltaY));
+          await until(what, () => !!batch(), 5_000);
+          return batch();
+        };
+
+        // Chromium can consume the first KasmVNC detent to initialize its XInput2 scroll baseline.
+        // Prime with two upward detents so every backend reports a batch before measurement begins.
+        const warmup = await wheelBatch('upward wheel batch at the top', -200);
+        expect(warmup.scrollY).toBe(0);
+
+        // Ten smooth 12px trackpad events (120px) → one detent (~100–130px).
+        const smoothBatch = await wheelBatch('trackpad wheel batch', 12, 10);
         const smoothTotal = (smoothBatch.deltas as number[]).reduce((a, b) => a + b, 0);
         expect(smoothTotal).toBeGreaterThanOrEqual(90);
         expect(smoothTotal).toBeLessThanOrEqual(150);
@@ -372,20 +380,14 @@ for (const backend of BACKENDS) {
         expect(smoothBatch.scrollY).toBeLessThanOrEqual(150);
 
         // Fast flick: single 300px wheel event → 3 detents (~360px total delta, even if Chromium coalesces DOM events; not clamped to 1).
-        await Bun.sleep(250); // past WHEEL_IDLE_MS
-        const beforeFlick = reports.filter((x) => x.ev === 'wheel-batch').length;
-        await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wp, deltaX: 0, deltaY: 300 });
-        await until('fast flick wheel batch', () => reports.filter((x) => x.ev === 'wheel-batch').length > beforeFlick, 5_000);
-        const flickBatch = reports.filter((x) => x.ev === 'wheel-batch')[beforeFlick];
+        const flickBatch = await wheelBatch('fast flick wheel batch', 300);
         const flickTotal = (flickBatch.deltas as number[]).reduce((a, b) => a + b, 0);
         expect(flickTotal).toBeGreaterThanOrEqual(300);
         expect(flickTotal).toBeLessThanOrEqual(420);
 
         // Scroll back to top so the input field is in view for clipboard tests.
-        await Bun.sleep(250);
-        const beforeReturn = reports.length;
-        await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wp, deltaX: 0, deltaY: -600 });
-        await until('scrolled to the top', () => reports.slice(beforeReturn).some((x) => x.ev === 'wheel-batch' && x.scrollY === 0), 5_000);
+        const back = await wheelBatch('scroll back to the top', -600);
+        expect(back.scrollY).toBe(0);
 
         // 6. Real keyboard paste on a link whose round trip exceeds the old 60 ms delay. Delay the
         // return path only. The server must get the new text before it acts on Ctrl+V.

@@ -11,6 +11,8 @@ On the manager's page: **Add → Other → Any website**, with the site's addres
 manages `site` accounts, with `config: { url }`. It opens that page in its own Chromium. Then sign in:
 
 - **In the live view**, as you would anywhere: an emailed code, a password, whatever the site asks.
+- **With Bitwarden on your laptop.** The [one-use login helper](bitwarden.md) fills an eligible form after your
+  fingerprint approval in Accounts. Submit it yourself in the live view and close the tab when done.
 - **With an account you already have here.** When the site offers "Continue with Google", the click lands on a
   chooser in the live view with your Google accounts here, instead of on Google's page
   ([signin-relay.md](signin-relay.md)). Pick one with **Link it** on (the default): the Google account's own browser

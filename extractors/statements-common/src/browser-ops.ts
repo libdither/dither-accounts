@@ -36,6 +36,8 @@ export interface BrowserOpsOpts {
   log: (level: 'debug' | 'info' | 'warn' | 'error', msg: string, data?: unknown) => void;
   /** Why the kind can't lend its browser now (a pull is running), else null. */
   busy?: () => string | null;
+  /** Owner-only handoff. Also blocks reads, screenshots and idle cleanup. */
+  privateTab?: () => number | null;
 }
 
 type After = { tabId: number; url: string; title: string; challenge: string | null };
@@ -77,7 +79,15 @@ export class BrowserOps {
   /** The `browser` ops; undefined for anything else. One at a time: two callers' clicks never interleave. */
   handle(cmd: Command): Promise<unknown> | undefined {
     if (!cmd.t.startsWith('browser.')) return undefined;
-    const run = this.chain.then(() => this.run(cmd));
+    return this.exclusive(() => {
+      if (this.o.privateTab?.() != null) throw new StatusError('finish the private login and close its tab in the live view', 409, 'busy');
+      return this.run(cmd);
+    });
+  }
+
+  /** Take over the display only after any app input or screen capture in progress has finished. */
+  exclusive<T>(act: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(act);
     this.chain = run.catch(() => {});
     return run;
   }
@@ -441,7 +451,7 @@ export class BrowserOps {
   private async reap() {
     const now = Date.now();
     for (const [id, at] of [...this.own]) {
-      if (now - at < IDLE_MS) continue;
+      if (this.o.privateTab?.() === id || now - at < IDLE_MS) continue;
       this.own.delete(id);
       await this.o.host.close(id).catch(() => {});
       this.o.log('info', 'browser: closed a tab left idle');

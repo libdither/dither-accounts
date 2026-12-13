@@ -63,6 +63,10 @@ const testSignInOrigins: Record<string, string> =
     ? Object.fromEntries(Object.entries(cfg.testSignInOrigins as Record<string, unknown>).flatMap(([k, v]) => (originOf(v) ? [[k, originOf(v)!]] : [])))
     : {};
 
+// While pending, release automatically at expiry. After attempting a fill, only closing the tab releases it.
+let login: { id: string; origin: string; tabId: number; expires: number; attempted: boolean } | null = null;
+const privateTab = () => login && (login.attempted || login.expires > Date.now()) ? login.tabId : null;
+
 const host = new BrowserHost({
   link,
   name: site?.hostname ?? 'site',
@@ -74,6 +78,10 @@ const host = new BrowserHost({
   onTabs: () => status(),
   onChange: () => status(),
   onMessage: (m) => {
+    if (m.t === 'tab-closed' && login && m.tabId === login.tabId) {
+      login = null;
+      status();
+    }
     if (signIns.onMessage(m)) status();
   },
 });
@@ -82,7 +90,7 @@ const host = new BrowserHost({
 const signIns = new SignInAsker({ bridge: host.bridge, ask: (what, input, ms) => link.ask(what, input, ms), screen: () => host.sandbox?.screen ?? null, log, onChange: () => status() });
 
 /** The `browser` interface (docs/browser.md): its own tabs on the site, one call at a time. */
-const browserOps = new BrowserOps({ host, log, busy: () => (signIns.busy ? 'a sign-in is under way' : null) });
+const browserOps = new BrowserOps({ host, log, privateTab, busy: () => (signIns.busy ? 'a sign-in is under way' : null) });
 
 // ------------------------------------------------------------------- status
 let lastSent = '';
@@ -108,17 +116,52 @@ function status(force = false) {
   };
   const ev = { t: 'status', status: s.status, attention: s.attention, liveView: host.liveView, details, layers };
   const j = JSON.stringify(ev);
-  if (host.attached) link.sleep({ busy: signIns.busy ? 'a sign-in' : browserOps.inUse(), wakeAt: null });
+  if (host.attached) link.sleep({ busy: signIns.busy || privateTab() != null ? 'a sign-in' : browserOps.inUse(), wakeAt: null });
   if (j === lastSent && !force) return;
   lastSent = j;
   link.emit(ev);
 }
 
+// Manager-only, outside the browser interface. Never type through the shared display or use the clipboard.
+async function loginCommand(cmd: Command) {
+  if (!host.attached || signIns.busy) return false;
+  const preparing = cmd.t === 'login.prepare';
+  if (preparing && privateTab() != null) return false;
+  const tab = host.activeTab;
+  if (!tab?.active) return false;
+  const { id, origin, expires } = preparing ? cmd : login ?? {};
+  if (typeof id !== 'string' || typeof origin !== 'string' || typeof expires !== 'number' || Date.now() >= expires) return false;
+  const info = await host.get(tab.id);
+  if (!info.active || info.status !== 'complete' || originOf(info.url) !== origin) return false;
+  if (await host.bridge.request({ kind: 'page.call', tabId: tab.id, fn: 'challenge' }, 5000) !== null) return false;
+  if (preparing) {
+    const publicKey = await host.exec(tab.id, 'login', [{ id, origin, expires }]);
+    if (!publicKey || typeof publicKey !== 'string') return false;
+    login = { tabId: tab.id, id, origin, expires, attempted: false };
+    status();
+    setTimeout(() => {
+      if (login?.id === id && !login.attempted) {
+        login = null;
+        status();
+      }
+    }, Math.max(0, expires - Date.now())).unref();
+    return { tabId: tab.id, publicKey };
+  }
+  if (!login || login.id !== cmd.id || login.tabId !== tab.id || login.attempted || Date.now() >= expires) return false;
+  login.attempted = true;
+  const { wrapped, iv, ciphertext } = cmd;
+  return host.exec(tab.id, 'login', [{ id, wrapped, iv, ciphertext }]);
+}
+
 async function onCommand(cmd: Command): Promise<unknown> {
+  if (cmd.t === 'login.prepare' || cmd.t === 'login.fill') return browserOps.exclusive(() => loginCommand(cmd));
   // The manager's, never an app's: start a sign-in with an account here (docs/signin-relay.md "Starting one").
   if (cmd.t === 'signin.start') {
     if (!host.attached) throw new Error('the sandbox browser is not attached yet');
-    return signIns.start(String((cmd as { provider?: unknown }).provider ?? ''));
+    return browserOps.exclusive(async () => {
+      if (privateTab() != null) throw new Error('a private login is under way');
+      return signIns.start(String(cmd.provider ?? ''));
+    });
   }
   const b = browserOps.handle(cmd);
   if (b) return b;

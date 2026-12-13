@@ -44,6 +44,7 @@ import type {
 } from '@dither-accounts/interfaces';
 import type { Approvals } from './approvals.ts';
 import type { Approvers } from './approvers.ts';
+import { BitwardenLogins } from './bitwarden.ts';
 import type { Store } from './db.ts';
 import type { Kind } from './kinds.ts';
 import { type Call, CallFailure, PAGE_APP, type Router } from './router.ts';
@@ -68,6 +69,7 @@ function fail(code: 'denied' | 'invalid' | 'offline' | 'failed', message: string
 }
 
 export class BrowserBroker {
+  readonly logins: BitwardenLogins;
   constructor(
     private store: Store,
     private kinds: Map<string, Kind>,
@@ -76,7 +78,9 @@ export class BrowserBroker {
     private approvers: Approvers,
     private approvals: Approvals,
     private opts: { publicUrl: string; pollMs?: number; now?: () => number },
-  ) {}
+  ) {
+    this.logins = new BitwardenLogins(store, approvals, (account, op, input) => this.execAccount(account, op, input, 15_000));
+  }
 
   private now() {
     return this.opts.now?.() ?? Date.now();

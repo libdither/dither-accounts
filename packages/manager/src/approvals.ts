@@ -47,6 +47,7 @@ export function approverKind(): Kind {
 }
 
 interface Held {
+  onlyDesk?: string;
   id: string;
   askText: string;
   ask: Ask;
@@ -154,12 +155,12 @@ export class Approvals {
    * Internal manager helper: dispatches an approval ask to eligible paired approver devices (and mirrors it to
    * subscribers like dither-chat) and resolves when answered, denied, expired, or aborted.
    */
-  askAndWait(askText: string, display: Display, opts?: { signal?: AbortSignal; requirePhone?: boolean }): Promise<InternalApprovalOutcome> {
+  askAndWait(askText: string, display: Display, opts?: { signal?: AbortSignal; requirePhone?: boolean; onlyDesk?: string }): Promise<InternalApprovalOutcome> {
     if (opts?.signal?.aborted) return Promise.resolve({ kind: 'ended', outcome: 'cancelled' });
     const checked = checkRequest({ ask: askText, display });
     if (typeof checked === 'string') return Promise.reject(new CallFailure({ code: 'invalid', message: checked }));
     const id = checked.ask.id;
-    const res = this.ask({ ask: askText, display, ...(opts?.requirePhone ? { requirePhone: true } : {}) }, true);
+    const res = this.ask({ ask: askText, display, ...(opts?.requirePhone ? { requirePhone: true } : {}) }, true, opts?.onlyDesk);
     // Delivery is over the socket. Install the waiter before yielding to any device response.
     const done = new Promise<InternalApprovalOutcome>((resolve) => {
       const cb = (o: InternalApprovalOutcome) => {
@@ -211,7 +212,7 @@ export class Approvals {
       case 'approvals.waiting':
         return { items: this.waiting() };
       case 'approvals.ask':
-        if (['deskcheck', 'purchase'].includes((input.display as Display | undefined)?.kind ?? '')) return fail('invalid', 'manager-only request');
+        if (['deskcheck', 'purchase', 'bitwarden'].includes((input.display as Display | undefined)?.kind ?? '')) return fail('invalid', 'manager-only request');
         return this.ask(input);
       case 'approvals.cancel':
         this.cancel(String(input.id), 'cancelled');
@@ -286,7 +287,7 @@ export class Approvals {
     return { id: h.id, ask: h.askText, display: h.display, expiresAt: h.ask.expires, ...(h.requirePhone ? { requirePhone: true } : {}) };
   }
 
-  private ask(input: Record<string, unknown>, internal = false): { devices: number; answered?: true } {
+  private ask(input: Record<string, unknown>, internal = false, onlyDesk?: string): { devices: number; answered?: true } {
     const checked = checkRequest({ ask: input.ask, display: input.display });
     if (typeof checked === 'string') return fail('invalid', checked);
     const { ask, display } = checked;
@@ -299,7 +300,7 @@ export class Approvals {
     if (this.store.one('SELECT 1 FROM approval_answer WHERE id = ?', ask.id)) return { devices: 0, answered: true };
     const had = this.held.get(ask.id);
     if (had) {
-      if (had.internal !== internal || had.requirePhone !== requirePhone || had.askText !== text || JSON.stringify(had.display) !== JSON.stringify(display)) return fail('invalid', `${ask.id} was asked with other words`);
+      if (had.onlyDesk !== onlyDesk || had.internal !== internal || had.requirePhone !== requirePhone || had.askText !== text || JSON.stringify(had.display) !== JSON.stringify(display)) return fail('invalid', `${ask.id} was asked with other words`);
       for (const d of this.approvers.all()) this.deliver(had, d.id);
       return { devices: had.sentTo.size };
     }
@@ -315,13 +316,13 @@ export class Approvals {
       ask.kind,
       now,
     );
-    const h: Held = { internal, id: ask.id, askText: text, ask, display, requirePhone, sentTo: new Set(), doneBy: new Set(), sent: false, timer: this.arm(ask.id, ask.expires) };
+    const h: Held = { internal, onlyDesk, id: ask.id, askText: text, ask, display, requirePhone, sentTo: new Set(), doneBy: new Set(), sent: false, timer: this.arm(ask.id, ask.expires) };
     this.held.set(h.id, h);
     for (const d of this.approvers.all()) {
       if (!d.approvalKey) continue;
       this.deliver(h, d.id);
     }
-    if (ask.kind !== 'deskcheck') this.schedulePhoneWake(h);
+    if (!onlyDesk && ask.kind !== 'deskcheck') this.schedulePhoneWake(h);
     if (this.on) this.router.event(APPROVER_ID, { t: 'approvals.asked', ...this.waitingOf(h) });
     return { devices: h.sentTo.size };
   }
@@ -372,6 +373,7 @@ export class Approvals {
   private deliver(h: Held, device: string): boolean {
     const dev = this.approvers.device(device);
     if (!dev?.approvalKey || !this.approvers.keyedOnline(device)) return false;
+    if (h.onlyDesk && (device !== h.onlyDesk || dev.kind !== 'desk')) return false;
     if (dev.accountsOnly && !h.internal) return false;
     if (h.requirePhone && dev.kind !== 'phone') return false;
     if (h.ask.kind === 'deskcheck' && dev.kind !== 'desk') return false;

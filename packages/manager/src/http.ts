@@ -460,6 +460,19 @@ export class Http {
     const https = overHttps(req, url, ip);
     if (path === '/login' || path === '/logout') return this.loginRoute(req, url, who, https);
     const viaCli = isLoopback(ip) && !req.headers.get('x-forwarded-for') && !req.headers.get('origin') && this.auth.isCli(req.headers.get(CLI_HEADER));
+    if (path === '/api/bitwarden') {
+      if (!viaCli || req.method !== 'POST') return bad('local CLI only', 403);
+      const logins = this.router.broker?.logins;
+      if (!logins) return bad('browser broker unavailable', 503);
+      try {
+        const b = await body<any>(req);
+        const result = b?.op === 'prepare' ? await logins.prepare(b, req.signal) : b?.op === 'finish' ? await logins.finish(b) : null;
+        if (result) return json(result);
+      } catch {
+        // Never echo page or transport errors into logs or back to the helper.
+      }
+      return bad('login refused, expired or unavailable', 409);
+    }
     const session = viaCli || this.opts.openPage ? null : this.auth.session(cookieOf(req), who);
     if (!viaCli && !session && !this.opts.openPage) {
       if (path.startsWith('/api/')) return Response.json({ error: 'sign in first', login: '/login' }, { status: 401 });

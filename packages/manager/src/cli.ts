@@ -117,6 +117,13 @@ async function main() {
       if (!up) console.log(`(the manager is not running; read from ${dataDir})`);
       return;
     }
+    // Private stdio transport for the laptop helper. No vault credentials cross this pipe.
+    case 'bitwarden': {
+      if (!up || process.stdin.isTTY || process.stdout.isTTY) die('use the Bitwarden login helper');
+      const input = JSON.parse(await Bun.stdin.text());
+      console.log(JSON.stringify(await call('POST', '/api/bitwarden', input)));
+      return;
+    }
     case 'desk': {
       if (!up) die(`the manager is not running at ${url}`);
       if (rest[0] === 'pair-link') {

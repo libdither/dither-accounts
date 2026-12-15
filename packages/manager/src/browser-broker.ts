@@ -52,6 +52,7 @@ import { ExtractorError, type Supervisor } from './supervisor.ts';
 
 const DEFAULT_WAIT_SEC = 180;
 const MAX_WAIT_SEC = 300;
+const PRESS_WAIT_SEC = 3_600;
 const DEFAULT_POLL_MS = 1000;
 
 function newApprovalId(): string {
@@ -298,9 +299,9 @@ export class BrowserBroker {
     const i = c.input;
     const ref = String(i.ref ?? '');
     if (!/^e\d+$/.test(ref)) fail('invalid', 'ref must be one browser.read gave (e1, e2…)', 400);
-    const waitSec = i.waitSec === undefined ? DEFAULT_WAIT_SEC : Number(i.waitSec);
-    if (!Number.isInteger(waitSec) || waitSec < 5 || waitSec > MAX_WAIT_SEC) {
-      fail('invalid', `waitSec must be an integer between 5 and ${MAX_WAIT_SEC}`, 400);
+    const waitSec = i.waitSec === undefined ? PRESS_WAIT_SEC : Number(i.waitSec);
+    if (!Number.isInteger(waitSec) || waitSec < 5 || waitSec > PRESS_WAIT_SEC) {
+      fail('invalid', `waitSec must be an integer between 5 and ${PRESS_WAIT_SEC}`, 400);
     }
     if (!this.approvers.approvalKeys().length) {
       fail('offline', 'no paired approver device with an approval key is available', 503);

@@ -142,7 +142,7 @@ export const browser = iface({
       'Capture a redacted screenshot, ask paired approver devices to sign pressing a guarded button (bound to shot-sha256), re-check URL and button label, then click',
       s.object({ ...tab, ref: s.string, reason: s.optional(s.string), waitSec: s.optional(s.integer), requirePhone: s.optional(s.boolean) }),
       s.typed<BrowserConfirmPressResult>(),
-      320_000,
+      3_780_000, // One hour for approval plus preview, revalidation and click.
     ),
     'browser.fillCard': op(
       'write',

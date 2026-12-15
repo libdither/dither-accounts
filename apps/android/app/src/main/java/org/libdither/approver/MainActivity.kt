@@ -247,6 +247,17 @@ class MainActivity : Activity() {
         field("Manager", x.p.url)
         countdowns += text(expiresIn(x.a.ask.expires)) to x.a.ask.expires
 
+        liveViewLink(x.p.url, d.kind, d.asker, d.body)?.let { url ->
+            button("Open live view") {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    android.widget.Toast.makeText(this, "Open the live view link below in a browser.", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            text("Use Zoom to tap for small controls. Return here after completing the check.", muted = true)
+        }
+
         val handled = when (d.kind) {
             "card" -> renderCardAsk(x.a.id, d)
             "lease" -> renderLeaseAsk(x.a.id, d)

@@ -52,6 +52,10 @@ the page shows beside the new device.
   cancelled prompt leaves the request waiting. Below: each paired manager (URL, this phone's name and device id
   there, the identity key's fingerprint, the **approval key**'s fingerprint, the link's state, Unpair) and
   **Wake-ups** (UnifiedPush on or off).
+- **Browser checkpoint**: tap **Open live view** on the alert to open the account in the phone's browser.
+  The link must match the paired manager. The browser uses its own manager login. On small screens choose
+  **Zoom to tap**, tap near a small control to magnify it, then tap the control. **Fit** returns to the
+  full screen. Opening the link does not answer the alert or interact with the remote page.
 - **An approval** (on Requests): its title, kind (and urgency when not normal), who asks, the manager, a countdown to
   expiry, the body (monospace, scrolling inside its box past a third of the screen), the payload's lines, a box for a
   message (at most 1000 characters), and one button per action. An action marked 🔒 is `signed`: it opens the system

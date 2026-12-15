@@ -1335,7 +1335,38 @@ textarea.json-input {
 .lv-state.connected {
   color: var(--good);
 }
+.lv-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.lv-zoom { display: none; }
+@media (pointer: coarse), (max-width: 760px) {
+  .lv-zoom { display: inline-flex; }
+  .lv-bar .btn { min-height: 40px; }
+}
+.lv-target {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  cursor: zoom-in;
+  touch-action: manipulation;
+  border: 2px solid var(--good);
+}
+.lv-target span {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: #111;
+  color: white;
+}
 .lv-screen {
+  min-width: 0;
   flex: 1;
   min-height: 0;
   overflow: hidden;

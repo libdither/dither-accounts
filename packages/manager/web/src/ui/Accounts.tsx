@@ -684,6 +684,11 @@ function AccountPane({ a, tab, sub }: { a: AccountInfo; tab: Tab; sub?: string }
   const c = condition(a);
   const at = attentionOf(a);
 
+  // A phone alert can point directly at this account's live view. Consume the flag once.
+  useEffect(() => {
+    if (a.liveView && route.value.parts[0] === a.id && takeQuery('live') === '1') setLive(true);
+  }, [a.id, a.liveView, route.value]);
+
   // An account just added here: its live view opens as soon as it has one.
   // Note: AccountPane is keyed by `a.id`, so live/replacing reset cleanly on account switch without a mount effect
   // that could fire after an early click (or after openWhenReady) and slam the live view shut.

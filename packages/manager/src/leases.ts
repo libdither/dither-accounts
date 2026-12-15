@@ -41,7 +41,7 @@ const LEASE_HISTORY_MS = 86_400_000;
 const MAX_PENDING_PER_APP = 5;
 const MAX_REQUESTS_PER_HOUR = 20;
 const DEFAULT_WAIT_SEC = 180;
-const MAX_WAIT_SEC = 300;
+const MAX_WAIT_SEC = 3_600;
 
 export interface LeaseRequestInput {
   account: string;

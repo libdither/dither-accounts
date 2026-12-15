@@ -296,6 +296,8 @@ export async function requestLease(
   req: LeaseRequest,
 ): Promise<{ ok: true; lease: LeaseInfo } | { ok: false; status: number; outcome?: string; error: string }> {
   const r = await fetch(new URL(`/api/apps/${app}/leases/request`, url), {
+    // The manager holds the HTTP response until the phone answers or the request expires.
+    timeout: (Math.min(req.waitSec ?? 180, 3600) + 30) * 1000,
     method: 'POST',
     body: JSON.stringify(req),
     headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },

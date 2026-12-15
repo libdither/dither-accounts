@@ -154,7 +154,7 @@ async function main() {
     if (flag('press')) defaultOps.push('browser.press');
     const ops = opt('ops') ? opt('ops')!.split(',').map((s) => s.trim()).filter(Boolean) : defaultOps;
     const maxUses = opt('max-uses') !== undefined ? Number.parseInt(opt('max-uses')!, 10) : undefined;
-    const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
+    const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : 3600;
     const urlPrefix = opt('url-prefix');
     const reason = opt('reason');
     console.error(`requesting temporary browser lease on ${account} for ${ttlSec}s…`);
@@ -166,7 +166,7 @@ async function main() {
       ...(maxUses !== undefined ? { maxUses } : {}),
       ...(urlPrefix !== undefined ? { urlPrefix } : {}),
       ...(reason !== undefined ? { reason } : {}),
-      ...(waitSec !== undefined ? { waitSec } : {}),
+      waitSec,
     });
     if (json) console.log(JSON.stringify(res, null, 2));
     if (!res.ok) return die(`lease not granted (${res.outcome ?? res.status}): ${res.error}`, 2);

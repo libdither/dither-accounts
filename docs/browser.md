@@ -394,6 +394,18 @@ and wayvnc's control socket); the next start on that account empties it.
   account as they always do.
 - **Log what it reads or types.** The log names the op, the site and counts, never typed text or page contents.
 
+### Approval timing
+
+A guarded click with `press --confirm` waits up to one hour by default. Use `--wait` with 5 to 3600 seconds
+to shorten the window. Keep the client and manager running. The manager checks the screenshot, URL and
+button again after approval. A changed page requires fresh review. Check the merchant receipt after a click
+before reporting success or attempting another submission.
+
+For a sequence of operations, `browse.ts lease` waits up to one hour for the phone by default.
+Use `--ttl 1h` for an hour of access after approval and limit the permitted operations and use count.
+A lease for browser operations cannot enforce item or shipping prices. Keep purchase confirmation separate
+when those details matter. A site challenge still requires the account owner.
+
 ## From the command line: `scripts/browse.ts`
 
 ```

@@ -254,12 +254,15 @@ test('browser.confirmPress: binds redacted screenshot shot-sha256, attaches veri
   pressedButtons = [];
 
   let sawDisplay: any = null;
+  let windowMs = 0;
   phone.decideApproval = (r) => {
+    windowMs = r.expiresAt - Number(/^created (\d+)$/m.exec(r.ask)?.[1]);
     sawDisplay = r.display;
     return { action: 'approve' };
   };
 
   const res = await client.call(browser, BROWSER_ACC, 'browser.confirmPress', { ref: 'e42', reason: 'Confirm free-tier TURN' });
+  expect(windowMs).toBe(3_600_000);
   expect(sawDisplay.kind).toBe('press');
   expect(sawDisplay.image).toEqual({ mime: 'image/png', base64: FAKE_PNG.toString('base64') });
   const expectedHash = sha256hex(FAKE_PNG);
@@ -270,6 +273,15 @@ test('browser.confirmPress: binds redacted screenshot shot-sha256, attaches veri
     shotSha256: expectedHash,
     approvedBy: 'Pixel Broker',
   });
+  expect(pressedButtons.length).toBe(1);
+
+  await expect(client.call(browser, BROWSER_ACC, 'browser.confirmPress', { ref: 'e42', waitSec: 3601 })).rejects.toThrow(/between 5 and 3600/);
+  phone.decideApproval = (r) => {
+    windowMs = r.expiresAt - Number(/^created (\d+)$/m.exec(r.ask)?.[1]);
+    return { action: 'deny' };
+  };
+  await expect(client.call(browser, BROWSER_ACC, 'browser.confirmPress', { ref: 'e42', waitSec: 30 })).rejects.toThrow(/denied/);
+  expect(windowMs).toBe(30_000);
   expect(pressedButtons.length).toBe(1);
 
   // Same URL and button, but a different visual quote.

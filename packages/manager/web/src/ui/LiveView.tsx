@@ -37,6 +37,8 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
   const autoSyncRef = useRef<boolean>(readSavedSync());
   const [state, setState] = useState('connecting');
   const [fit, setFit] = useState(true);
+  const [targeting, setTargeting] = useState(false);
+  const focusPoint = useRef<{ x: number; y: number } | null>(null);
   const [text, setText] = useState('');
   const [show, setShow] = useState(false);
   const [autoSync, setAutoSync] = useState<boolean>(autoSyncRef.current);
@@ -312,6 +314,14 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
     rfb.scaleViewport = fit;
     rfb.clipViewport = false;
     rfb.dragViewport = false;
+    const point = focusPoint.current;
+    focusPoint.current = null;
+    const canvas = box.current?.querySelector('canvas');
+    const screen = canvas?.parentElement;
+    if (!fit && point && canvas && screen) {
+      screen.scrollLeft = point.x * canvas.clientWidth - screen.clientWidth / 2;
+      screen.scrollTop = point.y * canvas.clientHeight - screen.clientHeight / 2;
+    }
   }, [fit]);
 
   const submit = () => {
@@ -376,14 +386,35 @@ export function LiveView({ account, onClose }: { account: AccountInfo; onClose: 
         >
           {autoSync ? 'Clipboard sync: on' : 'Clipboard sync'}
         </button>
-        <button class="btn sm ghost" onClick={() => setFit(!fit)} title={fit ? 'Show at actual size with scrollbars' : 'Fit the whole screen in the window'} data-lv-fit>
+        {fit && state === 'connected' && (
+          <button class="btn sm ghost lv-zoom" aria-pressed={targeting} onClick={() => setTargeting(!targeting)}>
+            {targeting ? 'Cancel zoom' : 'Zoom to tap'}
+          </button>
+        )}
+        <button class="btn sm ghost" onClick={() => { setTargeting(false); setFit(!fit); }} title={fit ? 'Show at actual size with scrollbars' : 'Fit the whole screen in the window'} data-lv-fit>
           {fit ? 'Actual size' : 'Fit'}
         </button>
         <button class="btn sm" onClick={onClose} aria-label="Close live view" data-lv-close>
           Close
         </button>
       </header>
-      <div class={`lv-screen${fit ? '' : ' actual'}`} ref={box} />
+      <div class="lv-stage">
+        <div class={`lv-screen${fit ? '' : ' actual'}`} ref={box} />
+        {targeting && (
+          <button class="lv-target" onClick={(e) => {
+            const rect = box.current?.querySelector('canvas')?.getBoundingClientRect();
+            if (!rect || !rect.width || !rect.height) return;
+            const x = (e.clientX - rect.left) / rect.width;
+            const y = (e.clientY - rect.top) / rect.height;
+            if (x < 0 || x > 1 || y < 0 || y > 1) return;
+            focusPoint.current = { x, y };
+            setTargeting(false);
+            setFit(false);
+          }}>
+            <span>Tap an area to enlarge it</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 }

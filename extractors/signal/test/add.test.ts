@@ -511,7 +511,7 @@ describe('adding on Signal against a fake signal-cli', () => {
     expect(of('requests', at)[0].requests.map((r) => r.nativeId)).toEqual([`message:${ELI}`]);
   });
 
-  test('a restart: the same list from state.json; what was answered stays answered', async () => {
+  test('a restart: the same list from SQLite; what was answered stays answered', async () => {
     await adapter.shutdown();
     adapter = makeAdapter();
     const mark = events.length;

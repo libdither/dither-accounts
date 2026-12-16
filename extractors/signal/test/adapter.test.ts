@@ -1476,7 +1476,9 @@ describe('signal adapter against a fake signal-cli', () => {
     expect(await cmd({ t: 'action', action: 'stories' })).toEqual({ on: false, running: false });
     expect(await cmd({ t: 'action', action: 'stories', args: { on: true } })).toEqual({ on: true, running: false });
     // Kept, and not applied until signal-cli starts again.
-    expect(JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')).stories).toBe(true);
+    const saved = new AdapterState(dir);
+    expect(saved.stories).toBe(true);
+    saved.close();
     const mark = events.length;
     const daemons = argvs('daemon').length;
     const ready = logs.filter((l) => l.includes('daemon ready')).length;
@@ -1621,12 +1623,12 @@ describe('signal adapter against a fake signal-cli', () => {
   });
 });
 
-describe('edit chains in state.json', () => {
+describe('edit chains in SQLite', () => {
   test('every edit points at the first message, which keeps the newest timestamp across a reload', () => {
     const d = mkdtempSync(join(tmpdir(), 'dither-sig-state-'));
     try {
       const path = join(d, 'state.json');
-      const st = new AdapterState(path);
+      const st = new AdapterState(d);
       const id = (ts: number) => `${ALICE}:${ts}`;
       st.remember(id(T), DM_ALICE, 'v0');
       st.alias(id(T + 1), id(T), DM_ALICE);
@@ -1640,9 +1642,9 @@ describe('edit chains in state.json', () => {
       expect(st.latestTsOf(id(T))).toBe(T + 3);
       expect(st.latestTsOf(id(T + 2))).toBe(T + 3);
       expect(st.conversationOf(id(T + 3))).toBe(DM_ALICE);
-      st.flush();
+      st.close();
 
-      const again = new AdapterState(path);
+      const again = new AdapterState(d);
       expect(again.originalOf(id(T + 3))).toBe(id(T));
       expect(again.latestTsOf(id(T))).toBe(T + 3);
       expect(again.textOf(id(T))).toBe('v3');
@@ -1656,16 +1658,17 @@ describe('edit chains in state.json', () => {
       for (const k of [0, 1, 2, 3]) expect(again.conversationOf(id(T + k))).toBeUndefined();
       expect(again.latestTsOf(id(T))).toBeUndefined();
       expect(again.originalOf(`${SAM}:${T + 50}`)).toBe(`${SAM}:${T + 40}`);
-      again.flush();
+      again.close();
 
+      rmSync(join(d, 'state.sqlite'));
       // A state.json from before edits kept their newest timestamp: the edits' ids it has say it.
       writeFileSync(path, JSON.stringify({ v: 1, dms: [], index: [[id(T), { c: DM_ALICE, t: 'old' }], [id(T + 1), { c: DM_ALICE, t: '', o: id(T) }]], unread: {}, expiring: [], groups: {} }));
-      const old = new AdapterState(path);
+      const old = new AdapterState(d);
       expect(old.originalOf(id(T + 1))).toBe(id(T));
       expect(old.latestTsOf(id(T))).toBe(T + 1);
       old.alias(id(T + 2), id(T + 1), DM_ALICE);
       expect(old.latestTsOf(id(T))).toBe(T + 2);
-      old.flush();
+      old.close();
     } finally {
       rmSync(d, { recursive: true, force: true });
     }

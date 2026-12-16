@@ -274,7 +274,7 @@ export class SignalAdapter {
     this.signalDir = resolve(host.accountDir, 'signal-cli');
     this.socketPath = socketPathFor(host.accountDir);
     this.children = new ChildRegistry(join(host.accountDir, 'signal-cli.pids'), this.signalDir, host.log);
-    this.state = new AdapterState(join(host.accountDir, 'state.json'));
+    this.state = new AdapterState(host.accountDir);
     for (const [id, g] of this.state.groups) {
       this.knownGroups.add(id);
       if (g.messageExpirationTime) this.timers.set(`group:${id}`, g.messageExpirationTime);
@@ -442,7 +442,7 @@ export class SignalAdapter {
     this.stopSnapshots();
     await Promise.all([this.link?.stop(), this.daemon?.stop()]);
     await this.children.killAll(3000);
-    this.state.flush();
+    this.state.close();
   }
 
   private setStatus(status: P.AccountStatus, attention?: Status['attention'], self?: P.IdentityFact) {
@@ -1145,17 +1145,17 @@ export class SignalAdapter {
 
   /** Remember a disappearing message. Its timer starts when it is read (or at once for your own). */
   private trackExpiry(m: { nativeId: string; conversation: string; ts: number; files?: string[] }, ttl: number, started?: number) {
-    if (!ttl || this.state.expiring.some((e) => e.id === m.nativeId)) return;
-    this.state.expiring.push({ id: m.nativeId, conversation: m.conversation, ts: m.ts, ttl, ...(started ? { started } : {}), ...(m.files?.length ? { files: m.files } : {}) });
+    if (!ttl || this.state.expiring.has(m.nativeId)) return;
+    this.state.expiring.set(m.nativeId, { id: m.nativeId, conversation: m.conversation, ts: m.ts, ttl, ...(started ? { started } : {}), ...(m.files?.length ? { files: m.files } : {}) });
     this.state.save();
   }
 
   private startExpiry(conversation: string, upToTs: number) {
     const now = Date.now();
     let changed = false;
-    for (const e of this.state.expiring) {
+    for (const e of this.state.expiring.values()) {
       if (e.conversation === conversation && e.ts <= upToTs && !e.started) {
-        e.started = now;
+        this.state.expiring.set(e.id, { ...e, started: now });
         changed = true;
       }
     }
@@ -1196,16 +1196,13 @@ export class SignalAdapter {
       for (const p of ended) this.host.emit({ t: 'pin', conversation: p.conversation, message: p.message, pinned: false, ts: p.until });
       this.state.save();
     }
-    const keep: typeof this.state.expiring = [];
-    for (const e of this.state.expiring) {
+    for (const e of this.state.expiring.values()) {
       if (e.started && e.started + e.ttl * 1000 <= now) {
         this.host.emit({ t: 'delete', conversation: e.conversation, nativeId: e.id, reason: 'expired' });
         this.purge(e.id, e.files);
-      } else keep.push(e);
-    }
-    if (keep.length !== this.state.expiring.length) {
-      this.state.expiring = keep;
-      this.state.save();
+        this.state.expiring.delete(e.id);
+        this.state.save();
+      }
     }
   }
 

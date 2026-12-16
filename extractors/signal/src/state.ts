@@ -1,5 +1,5 @@
 /**
- * Adapter state that signal-cli does not keep for us, in <accountDir>/state.json:
+ * Adapter state that signal-cli does not keep for us, in <accountDir>/state.sqlite:
  *
  *   dms       peers we have a 1:1 with (Signal has no conversation list)
  *   index     recent message ids -> conversation, text, quoted message, files:
@@ -25,10 +25,12 @@
  *   stories   the owner turned stories on (off unless they did; the daemon reads it when it starts)
  *   storyFiles  files signal-cli downloaded for stories, and when each story ends: deleted then
  *
- * Writes are debounced and atomic (tmp + rename).
+ * Each debounced flush commits one transaction.
  */
 
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
+import { closeSync, existsSync, openSync, readFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import type { PinTimer, QuoteSource } from './mapping.ts';
 import type { KnownKey } from './people.ts';
 import type { SigGroup } from './types.ts';
@@ -88,12 +90,40 @@ const INDEX_MAX = 5000;
 const TEXT_MAX = 280;
 const UNREAD_MAX = 500;
 
+// A delete followed by a set must also move the row to the end of the message index.
+// Keep both operations pending until the transaction commits, including on write failure.
+class PendingMap<T> extends Map<string, T> {
+  readonly removed = new Set<string>();
+  readonly changed = new Set<string>();
+
+  override set(key: string, value: T) {
+    this.changed.add(key);
+    return super.set(key, value);
+  }
+
+  override delete(key: string) {
+    if (!super.delete(key)) return false;
+    this.changed.delete(key);
+    this.removed.add(key);
+    return true;
+  }
+
+  override clear() {
+    for (const key of this.keys()) this.delete(key);
+  }
+
+  committed() {
+    this.changed.clear();
+    this.removed.clear();
+  }
+}
+
 export class AdapterState {
   dms = new Set<string>();
   /** insertion-ordered; oldest first */
-  private index = new Map<string, IndexEntry>();
-  unread = new Map<string, [string, number][]>();
-  expiring: Expiring[] = [];
+  private index = new PendingMap<IndexEntry>();
+  unread = new PendingMap<[string, number][]>();
+  readonly expiring = new PendingMap<Expiring>();
   pins: PinTimer[] = [];
   groups = new Map<string, SigGroup>();
   abouts = new Map<string, About>();
@@ -107,48 +137,88 @@ export class AdapterState {
   stories = false;
   storyFiles: [path: string, until: number][] = [];
   private timer?: Timer;
+  private closed = false;
 
-  constructor(private path: string) {
-    this.load();
+  private readonly db: Database;
+  private readonly collections = { index: this.index, unread: this.unread, expiring: this.expiring };
+  private readonly saved = new Map<string, string>();
+
+  constructor(dir: string) {
+    const path = join(dir, 'state.sqlite');
+    const legacy = join(dir, 'state.json');
+    if (!existsSync(path)) closeSync(openSync(path, 'wx', 0o600));
+    this.db = new Database(path);
+    try {
+      this.db.exec('PRAGMA secure_delete = ON; PRAGMA synchronous = EXTRA');
+      this.db.exec('CREATE TABLE IF NOT EXISTS entries (section TEXT, name TEXT, value TEXT NOT NULL, PRIMARY KEY(section, name))');
+      if (this.db.query("SELECT 1 FROM entries WHERE section='meta' AND name='v'").get()) {
+        this.restore();
+      } else {
+        if (existsSync(legacy)) {
+          const raw = readFileSync(legacy, 'utf8');
+          let data: StateFile;
+          try {
+            data = JSON.parse(raw);
+          } catch {
+            throw new Error('Invalid Signal state.json');
+          }
+          if (data?.v !== 1) throw new Error('Unknown Signal state format');
+          this.load(data);
+        }
+        this.flush();
+      }
+      // Only remove the old copy after commit. A crash in between must never replay it.
+      if (existsSync(legacy)) unlinkSync(legacy);
+    } catch (err) {
+      this.db.close();
+      throw err;
+    }
   }
 
-  private load() {
-    if (!existsSync(this.path)) return;
-    try {
-      const s = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<StateFile>;
-      for (const d of s.dms ?? []) this.dms.add(d);
-      for (const [id, e] of s.index ?? []) if (e && typeof e === 'object') this.index.set(id, e);
-      // From before messages kept their newest edit: the edits' own ids (yours, then) say it.
-      for (const [id, e] of this.index) {
-        const o = e.o ? this.index.get(e.o) : undefined;
-        const ts = Number(id.slice(id.lastIndexOf(':') + 1));
-        if (o && Number.isSafeInteger(ts) && ts > (o.l ?? 0)) o.l = ts;
+  private restore() {
+    const meta = this.db.query<{ name: string; value: string }, []>("SELECT name, value FROM entries WHERE section='meta'").all();
+    for (const { name, value } of meta) this.saved.set(name, value);
+    const data = Object.fromEntries(meta.map(({ name, value }) => [name, JSON.parse(value)]));
+    if (data.v !== 1) throw new Error('Unknown Signal state format');
+    this.load(data);
+    const rows = this.db.query<{ name: string; value: string }, [string]>('SELECT name, value FROM entries WHERE section=? ORDER BY rowid');
+    for (const [section, map] of Object.entries(this.collections)) {
+      for (const { name, value } of rows.iterate(section)) map.set(name, JSON.parse(value));
+      map.committed();
+    }
+  }
+
+  private load(s: Partial<StateFile>) {
+    for (const d of s.dms ?? []) this.dms.add(d);
+    for (const [id, e] of s.index ?? []) if (e && typeof e === 'object') this.index.set(id, e);
+    // From before messages kept their newest edit: the edits' own ids (yours, then) say it.
+    for (const [id, e] of this.index) {
+      const o = e.o ? this.index.get(e.o) : undefined;
+      const ts = Number(id.slice(id.lastIndexOf(':') + 1));
+      if (o && Number.isSafeInteger(ts) && ts > (o.l ?? 0)) o.l = ts;
+    }
+    for (const [c, list] of Object.entries(s.unread ?? {})) this.unread.set(c, list);
+    for (const e of s.expiring ?? []) this.expiring.set(e.id, e);
+    this.pins = s.pins ?? [];
+    for (const [id, g] of Object.entries(s.groups ?? {})) this.groups.set(id, g);
+    for (const [id, a] of Object.entries(s.abouts ?? {})) this.abouts.set(id, a);
+    for (const [id, ts] of Object.entries(s.heard ?? {})) if (typeof ts === 'number') this.heard.set(id, ts);
+    for (const id of s.ours ?? []) this.ours.add(id);
+    for (const [id, inv] of Object.entries(s.invites ?? {})) if (inv && typeof inv.ts === 'number') this.invites.set(id, inv);
+    for (const [id, k] of Object.entries(s.keys ?? {})) if (k && typeof k.f === 'string') this.keys.set(id, k);
+    if (s.username?.name) this.username = s.username;
+    this.seenAt = typeof s.seenAt === 'number' ? s.seenAt : 0;
+    this.syncedAt = typeof s.syncedAt === 'number' ? s.syncedAt : 0;
+    this.stories = s.stories === true;
+    this.storyFiles = (s.storyFiles ?? []).filter((x) => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'number');
+    // From before message requests were kept: who wrote in a 1:1 and is still unread, as when their first message came.
+    if (s.heard === undefined) {
+      for (const [c, list] of this.unread) {
+        const m = /^dm:([^:]+):([^:]+)$/.exec(c);
+        if (!m || m[1] === m[2]) continue;
+        const ts = list.filter(([a]) => a === m[2]).map(([, t]) => t);
+        if (ts.length) this.heard.set(m[2], Math.min(...ts));
       }
-      for (const [c, list] of Object.entries(s.unread ?? {})) this.unread.set(c, list);
-      this.expiring = s.expiring ?? [];
-      this.pins = s.pins ?? [];
-      for (const [id, g] of Object.entries(s.groups ?? {})) this.groups.set(id, g);
-      for (const [id, a] of Object.entries(s.abouts ?? {})) this.abouts.set(id, a);
-      for (const [id, ts] of Object.entries(s.heard ?? {})) if (typeof ts === 'number') this.heard.set(id, ts);
-      for (const id of s.ours ?? []) this.ours.add(id);
-      for (const [id, inv] of Object.entries(s.invites ?? {})) if (inv && typeof inv.ts === 'number') this.invites.set(id, inv);
-      for (const [id, k] of Object.entries(s.keys ?? {})) if (k && typeof k.f === 'string') this.keys.set(id, k);
-      if (s.username?.name) this.username = s.username;
-      this.seenAt = typeof s.seenAt === 'number' ? s.seenAt : 0;
-      this.syncedAt = typeof s.syncedAt === 'number' ? s.syncedAt : 0;
-      this.stories = s.stories === true;
-      this.storyFiles = (s.storyFiles ?? []).filter((x) => Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'number');
-      // From before message requests were kept: who wrote in a 1:1 and is still unread, as when their first message came.
-      if (s.heard === undefined) {
-        for (const [c, list] of this.unread) {
-          const m = /^dm:([^:]+):([^:]+)$/.exec(c);
-          if (!m || m[1] === m[2]) continue;
-          const ts = list.filter(([a]) => a === m[2]).map(([, t]) => t);
-          if (ts.length) this.heard.set(m[2], Math.min(...ts));
-        }
-      }
-    } catch (e) {
-      console.error('[signal] state.json unreadable, starting fresh', e);
     }
   }
 
@@ -156,7 +226,7 @@ export class AdapterState {
     this.dms.clear();
     this.index.clear();
     this.unread.clear();
-    this.expiring = [];
+    this.expiring.clear();
     this.pins = [];
     this.groups.clear();
     this.abouts.clear();
@@ -209,7 +279,7 @@ export class AdapterState {
     this.index.set(editId, { c: conversation, t: '', o: original });
     const e = this.index.get(original);
     if (Number.isSafeInteger(ts) && ts > (e?.l ?? 0)) {
-      if (e) e.l = ts;
+      if (e) this.index.set(original, { ...e, l: ts });
       // Not seen here (linked later): a place for its newest timestamp until it is.
       else this.index.set(original, { c: conversation, t: '', l: ts });
     }
@@ -260,19 +330,24 @@ export class AdapterState {
   }
 
   save() {
-    if (this.timer) return;
-    this.timer = setTimeout(() => this.flush(), 1000);
+    if (this.closed || this.timer) return;
+    this.timer = setTimeout(() => {
+      try {
+        this.flush();
+      } catch {
+        console.error('[signal] could not persist adapter state');
+      }
+    }, 1000);
   }
 
   flush() {
     clearTimeout(this.timer);
     this.timer = undefined;
-    const data: StateFile = {
+    // Compare the smaller, infrequently changed sections individually. The hot collections
+    // above only serialize rows that changed, even with many pending expiry timers.
+    const data: Omit<StateFile, 'index' | 'unread' | 'expiring'> = {
       v: 1,
       dms: [...this.dms],
-      index: [...this.index],
-      unread: Object.fromEntries(this.unread),
-      expiring: this.expiring,
       pins: this.pins,
       groups: Object.fromEntries(this.groups),
       abouts: Object.fromEntries(this.abouts),
@@ -286,12 +361,28 @@ export class AdapterState {
       stories: this.stories,
       storyFiles: this.storyFiles,
     };
-    try {
-      const tmp = this.path + '.tmp';
-      writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-      renameSync(tmp, this.path);
-    } catch (e) {
-      console.error('[signal] could not write state.json', e);
+    const updates = new Map<string, string>();
+    for (const [key, item] of Object.entries(data)) {
+      const value = JSON.stringify(item);
+      if (this.saved.get(key) !== value) updates.set(key, value);
     }
+    const put = this.db.query('INSERT INTO entries VALUES (?, ?, ?) ON CONFLICT(section, name) DO UPDATE SET value=excluded.value');
+    const remove = this.db.query('DELETE FROM entries WHERE section=? AND name=?');
+    this.db.transaction(() => {
+      for (const [key, value] of updates) put.run('meta', key, value);
+      for (const [section, map] of Object.entries(this.collections)) {
+        for (const key of map.removed) remove.run(section, key);
+        for (const key of map.changed) put.run(section, key, JSON.stringify(map.get(key)));
+      }
+    })();
+    for (const [key, value] of updates) this.saved.set(key, value);
+    for (const map of Object.values(this.collections)) map.committed();
+  }
+
+  close() {
+    if (this.closed) return;
+    this.flush();
+    this.db.close();
+    this.closed = true;
   }
 }

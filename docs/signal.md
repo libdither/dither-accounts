@@ -8,6 +8,18 @@ keeping a message request quiet, about what a message carries besides its text (
 and about people and this device: safety numbers, blocking, nicknames and notes, your own profile and username,
 devices and captchas.
 
+## Local adapter state
+
+The adapter keeps its own state in `state.sqlite` inside the account directory. On the first start it imports
+`state.json` in one transaction and removes the JSON file after commit. A failed import stops startup and leaves
+the original file in place. Older versions only understand JSON, so keep a protected pre-upgrade backup if you
+need to roll back. Restoring that backup loses later changes.
+
+The adapter batches changes for one second and flushes on shutdown. It stores each indexed message and expiry
+timer separately and each conversation’s unread list in its own row. A read can start timers without rewriting
+the other conversations’ timers. The database contains private message data and should be protected like the
+rest of the account directory.
+
 ## What it advertises
 
 `resolve`, `join` and `requests`, with `openDirect` for Message. Not `connect`: Signal has no friend requests,
@@ -49,7 +61,7 @@ and `requestGone` for each that went, answered here or elsewhere, or withdrawn.
   that update, when one came while the adapter was running; `listGroups` does not say who invited you. An invitation
   goes when a read shows you a member (accepted on another device: the group then shows, with its update) or no longer
   invited (withdrawn, or declined elsewhere). Reads happen on every group update and every snapshot.
-- **Message requests:** a 1:1 where the other person wrote first (`heard` in `state.json`) and you have not written
+- **Message requests:** a 1:1 where the other person wrote first (`heard` in `state.sqlite`) and you have not written
   (`ours`: here, or a transcript from your phone), and signal-cli's record for them (`listContacts`) has
   `profileSharing: false`, no contact name (`name`, `givenName`, `familyName`: your address book), and is neither
   blocked nor unregistered (`src/add.ts isMessageRequest`). That is how Signal's apps decide. `profileSharing` is the
@@ -123,7 +135,7 @@ it edits by `targetSentTimestamp`. From then on Signal's apps name the message b
 reactions, quotes, deletes (yours and an admin's), pins, polls, receipts, read syncs and the next edit, whose target is
 the edit before it. The hub knows the message by the first one only (`<author>:<first ts>`).
 
-- **Coming in**, the state index (`state.json`) keeps each edit's own id, anyone's, pointing at the message it edits
+- **Coming in**, the state index (`state.sqlite`) keeps each edit's own id, anyone's, pointing at the message it edits
   (`o`), and the message keeps its newest edit's timestamp (`l`). An edit of an edit lands on the first message, so
   a chain of edits stays one message with `ts` the first send and `editedTs` the newest edit; a reaction, quote
   (`replyTo`), delete, pin or vote naming any version lands on it too. A read sync naming the newest version reads up
@@ -161,7 +173,7 @@ else: each change is one call from the owner's click.
 
 | What | How | signal-cli calls |
 |---|---|---|
-| Safety numbers | Every snapshot (30 minutes) reads everyone's identity key, locally. signal-cli sends no event when a key changes (e12), so a fingerprint that is not the one last seen (`keys` in `state.json`) is a change: a system line "Your safety number with X has changed." in your 1:1 with them, at the time the key came (`addedTimestamp`), and `safety.changedAt` on their profile. The first read changes nobody. Their profile shows the digits, the QR code's bytes (`scannable`, base64) and the trust level. `verify` marks it verified only if the number the owner compared is still the current one ("Their safety number changed since: look again"); `clear` trusts it unverified again. Both leave a line in the 1:1. | `listIdentities`, `trust` (`verifiedSafetyNumber`, `trustAllKnownKeys`) |
+| Safety numbers | Every snapshot (30 minutes) reads everyone's identity key, locally. signal-cli sends no event when a key changes (e12), so a fingerprint that is not the one last seen (`keys` in `state.sqlite`) is a change: a system line "Your safety number with X has changed." in your 1:1 with them, at the time the key came (`addedTimestamp`), and `safety.changedAt` on their profile. The first read changes nobody. Their profile shows the digits, the QR code's bytes (`scannable`, base64) and the trust level. `verify` marks it verified only if the number the owner compared is still the current one ("Their safety number changed since: look again"); `clear` trusts it unverified again. Both leave a line in the 1:1. | `listIdentities`, `trust` (`verifiedSafetyNumber`, `trustAllKnownKeys`) |
 | Trust mode | Unchanged: the daemon runs with `--trust-new-identities always` (account config `trustNewIdentities`), as Signal's apps keep receiving from someone whose key changed. `on-first-use` or `never` would hold back messages from anyone whose key changed until it is trusted, and nothing here asks you to: do not set them without building that. | |
 | Your list | Contacts (`listContacts` without allRecipients, not hidden) are `contact`, anyone blocked `blocked`: the whole list (`relationships`) once per connection and on every hub reconnect, then `relationship` for each change. A block made on the phone arrives as a sync that makes the next read. | `listContacts` |
 | Block, unblock | `block` a person or a group from their profile or the group's About; `remove` with `blocked` unblocks a person, with `contact` takes them off your contacts as Signal's "Remove" does (hidden; the chat and its messages stay). Each refuses when it is not so any more ("That changed; look again"). A group's About says `blocked`. | `block`, `unblock` (`recipient` or `groupId`), `removeContact` (`hide`) |
@@ -169,7 +181,7 @@ else: each change is one call from the owner's click.
 | Pictures | A person's or group's picture is signal-cli's copy under `avatars/` (`profile-…`, `contact-…`, `group-…`), served by `fetchMedia`. signal-cli deletes its copy when the picture is taken down, so a fact made when there is none carries `avatarUrl: ''`, which makes the hub drop the link it holds rather than ask for a file that is gone. | |
 | Archived 1:1s | A 1:1 archived on the phone has `archived: true` on its conversation fact, `false` when it is not (from `isArchived`); the hub follows it or not (its `followArchive`). Groups have no such field (e4). | `listContacts` |
 | Your profile | `setProfile` sends only the fields given: `bio` as `about`, `emoji` as `aboutEmoji`, `name` as given and family names (split as the phone had it), `avatar` a picture file (JPEG, PNG, WebP or GIF) or null to remove it. Your own PersonAbout lists them all as `editable`. | `updateProfile` |
-| Your username | `setProfile` `username`: Signal adds the number (`name.42`); null deletes it. The answer's link is kept (`username` in `state.json`) and shown as `username` and a Username link on your profile: signal-cli cannot read the link otherwise (e8), so a username set on the phone shows without one until it is set here. | `updateAccount` (`username`, `deleteUsername`) |
+| Your username | `setProfile` `username`: Signal adds the number (`name.42`); null deletes it. The answer's link is kept (`username` in `state.sqlite`) and shown as `username` and a Username link on your profile: signal-cli cannot read the link otherwise (e8), so a username set on the phone shows without one until it is set here. | `updateAccount` (`username`, `deleteUsername`) |
 | Devices | The account page's Session lists signal-cli's version, this device (its name and number, from signal-cli's account file) and every linked device, read on start and every 6 hours (a server call). The action `renameDevice` { name } renames this one; `devices` reads them again. | `version`, `listDevices`, `updateAccount` (`deviceName`) |
 | Relink | signal-cli 0.14.8 cannot take a linked device off the account: `removeDevice` is primary-only and `unregister` on a linked device only marks it unregistered here. So before wiping, the device is renamed "dither-chat (old)" (best effort; the wipe goes on if that fails) and the link screen says to remove it under Linked devices on your phone; Signal ages it out after about 30 days otherwise. | `updateAccount` (`deviceName`) |
 | Sync | Just after linking, or after the daemon was not up for a day, the phone is asked once for contacts, groups and settings (not again within the hour). | `sendSyncRequest` |
@@ -245,11 +257,11 @@ dither-chat's `docs/media-kinds.md` has the app's side; this is what the adapter
   placeholder, as Signal's apps show your own. An incoming view-once message stays a placeholder, and **the file
   signal-cli downloaded for it is deleted from disk as soon as the message is mapped** (`MapResult.discard`).
 - **Stories.** Off unless the owner turns them on: the account action `stories` (`{ on }`) keeps the choice in
-  `state.json`, and the daemon reads it **when it starts**: off, it runs with `--ignore-stories`; on, without. A change
+  `state.sqlite`, and the daemon reads it **when it starts**: off, it runs with `--ignore-stories`; on, without. A change
   does not restart anything; the action's answer says whether the running daemon has stories (`running`). With them on,
   a contact's or group's story (`storyMessage`) and one you posted from your phone (`syncMessage.sentStoryMessage`)
   become `story` events, never messages, ending a day after they were posted; a picture's or video's file is deleted
-  then (`state.json` `storyFiles`, swept with disappearing messages). Colours come from signal-cli as `#AARRGGBB` and
+  then (`state.sqlite` `storyFiles`, swept with disappearing messages). Colours come from signal-cli as `#AARRGGBB` and
   go out as CSS `#RRGGBBAA`. `storyViewed` sends a viewed receipt only with read receipts on in the phone's settings,
   never to someone whose message request waits (the quiet rule above), once per story. `storyReply` is `send
   --story-timestamp --story-author` (or `sendReaction --story` with an emoji), in the author's 1:1 or the group of a

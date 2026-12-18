@@ -398,8 +398,14 @@ function main() {
     const me = s.user.ourAci;
     const participants = [];
     let connected = false;
+    let outgoingState;
     if (c && c.callMode === 'Direct') {
       connected = c.callState === 'connected';
+      // RingRTC plays a local tone before the far end rings. Its outgoing call starts in the lobby, then 'idle'.
+      if (c.isIncoming === false) {
+        if (c.callState == null || c.callState === 'idle') outgoingState = 'calling';
+        else if (c.callState === 'ringing') outgoingState = 'ringing';
+      }
       const t = targetOf(call.conversationId);
       if (connected && t && t.peer) participants.push({ id: t.peer, muted: c.hasRemoteAudio === false, deafened: false, speaking: (c.remoteAudioLevel || 0) > SPEAKING, ...(c.hasRemoteVideo ? { video: true } : {}), ...(c.isSharingScreen ? { streaming: true } : {}) });
     } else if (c) {
@@ -413,7 +419,7 @@ function main() {
     return {
       participants,
       video: assignSlots(liveVideo(c, s)),
-      self: { connected, muted: a ? !a.hasLocalAudio : !!call.muted, deafened: !!call.deafened, camera: !!(a && a.hasLocalVideo), streaming: !!(a && a.presentingSource) },
+      self: { connected, outgoingState, muted: a ? !a.hasLocalAudio : !!call.muted, deafened: !!call.deafened, camera: !!(a && a.hasLocalVideo), streaming: !!(a && a.presentingSource) },
       _over: callOver(c, a),
     };
   }
@@ -594,6 +600,8 @@ function main() {
         );
         if (lobby.callMode !== 'Direct') A.setOutgoingRing(!!req.ring);
         A.startCall({ callMode: lobby.callMode, conversationId, hasLocalAudio: !req.muted, hasLocalVideo: false });
+        // Give the device the initial dialing state before its bridge comes up, even between polls.
+        if (lobby.callMode === 'Direct') tellState();
       }
       mine.started = Date.now();
       // Muted as the device is, once Signal has the call.

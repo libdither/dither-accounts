@@ -9,6 +9,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { CallSelf } from '@dither-chat/protocol';
 import { AppSandbox, type AudioDevices, cgroupWritable, displayName, displayState, freezeCgroup, type Network, pickFreeDisplay, reclaimCgroup, resolveBin, runtimeDir, thawCgroup } from '@dither-accounts/sandbox';
 
 type Log = (level: 'debug' | 'info' | 'warn' | 'error', msg: string, data?: unknown) => void;
@@ -50,7 +51,7 @@ export interface HookCallState {
   target: HookTarget;
   participants: { id: string; muted: boolean; deafened: boolean; speaking: boolean; video?: boolean; streaming?: boolean }[];
   video: { slot: string; who: string; source: 'camera' | 'stream' }[];
-  self: { connected: boolean; muted: boolean; deafened: boolean; camera?: boolean; streaming?: boolean };
+  self: CallSelf;
 }
 
 /** What the adapter needs of Desktop (SignalDesktop; a stub in tests). */

@@ -53,11 +53,16 @@ const BROWSER_PAGE = {
         .replace(CVV_TEXT_RE, (_m, label, sep, digits) => `${label}${sep}${'•'.repeat(digits.length)}`);
     const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
     const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+    const isSrOnly = (r, cs) =>
+      r.width <= 1 &&
+      r.height <= 1 &&
+      (cs.overflow === 'hidden' || cs.clipPath === 'inset(50%)' || cs.clip === 'rect(0px, 0px, 0px, 0px)');
     const shown = (el) => {
       const r = el.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) return false;
       const cs = getComputedStyle(el);
-      return cs.visibility !== 'hidden' && cs.display !== 'none' && Number(cs.opacity) !== 0;
+      if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) return false;
+      return !isSrOnly(r, cs);
     };
     const roleOf = (el) => {
       const r = el.getAttribute('role');
@@ -74,7 +79,8 @@ const BROWSER_PAGE = {
         return 'textbox';
       }
       if (el.isContentEditable) return 'textbox';
-      return tag;
+      if (tag === 'label' && el.control) return roleOf(el.control);
+      return 'button';
     };
     const nameOf = (el) => {
       const by = el.getAttribute('aria-labelledby');
@@ -104,39 +110,119 @@ const BROWSER_PAGE = {
       if (typeof el.value === 'string' && hasPan(el.value)) return true;
       return false;
     };
-    const SEL = [
+    const SEMANTIC_SEL = [
       'a[href]', 'button', 'input:not([type=hidden])', 'select', 'textarea', 'summary',
-      '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=tab]', '[role=menuitem]', '[role=option]',
-      '[role=combobox]', '[role=switch]', '[role=textbox]', '[contenteditable=""]', '[contenteditable=true]',
+      '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]', '[role=tab]', '[role=menuitem]',
+      '[role=menuitemcheckbox]', '[role=menuitemradio]', '[role=option]',
+      '[role=combobox]', '[role=switch]', '[role=textbox]', '[role=treeitem]', '[contenteditable=""]', '[contenteditable=true]',
     ].join(',');
+    const EXPLICIT_CLICK_SEL = '[onclick],[ng-click],[tabindex]:not([tabindex="-1"]),a';
+    const SKIP_SUBTREE_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'META', 'LINK', 'HEAD']);
+    const STRUCTURAL_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'FORM', 'NAV', 'HEADER', 'FOOTER', 'TABLE', 'TBODY', 'THEAD', 'UL', 'OL', 'SECTION', 'ARTICLE']);
+    const hasVisibleDescendant = (root, sel) => {
+      const checkRoot = (r) => {
+        for (const d of r.querySelectorAll(sel)) {
+          if (shown(d)) return true;
+        }
+        return false;
+      };
+      if (checkRoot(root)) return true;
+      for (const d of root.querySelectorAll('*')) {
+        if (d.shadowRoot && checkRoot(d.shadowRoot)) return true;
+      }
+      return false;
+    };
     const refs = new Map();
     globalThis.__browserRefs = refs;
     const elements = [];
     let elementsCut = false;
     let n = 0;
-    for (const el of document.querySelectorAll(SEL)) {
-      if (!shown(el)) continue;
+    const emit = (el, r, nameOverride) => {
       if (elements.length >= maxElements) {
         elementsCut = true;
-        break;
+        return false;
       }
       const ref = `e${++n}`;
       refs.set(ref, new WeakRef(el));
       const role = roleOf(el);
-      const name = cut(nameOf(el), 120);
-      const r = el.getBoundingClientRect();
+      const name = nameOverride !== undefined ? nameOverride : cut(nameOf(el), 120);
       const e = { ref, role, name, inView: r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth };
-      if (role === 'checkbox' || role === 'radio') e.value = String(el.checked ?? el.getAttribute('aria-checked') === 'true');
+      const ctrl = el.tagName === 'LABEL' && el.control ? el.control : el;
+      if (role === 'checkbox' || role === 'radio') e.value = String(ctrl.checked ?? ctrl.getAttribute('aria-checked') === 'true');
       else if (el.tagName === 'SELECT') e.value = squash(el.selectedOptions[0]?.text);
       else if (isSensitiveInput(el, name)) {
         e.value = el.value ? '(filled)' : '';
         e.sensitive = true;
       } else if (role === 'textbox' && typeof el.value === 'string') e.value = cut(scrubText(el.value), 200);
       if (el.tagName === 'A' && el.href) e.href = el.href;
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') e.disabled = true;
+      if (el.disabled || ctrl.disabled || el.getAttribute('aria-disabled') === 'true') e.disabled = true;
       if ((role === 'button' || role === 'link' || role === 'menuitem') && GUARD.test(name)) e.guarded = true;
       elements.push(e);
-    }
+      return true;
+    };
+    const viewportArea = Math.max(1, innerWidth * innerHeight);
+    const walk = (node, inInteractive, parentPointer) => {
+      if (elementsCut || !node) return;
+      for (let el = node.firstElementChild; el; el = el.nextElementSibling) {
+        if (elementsCut) return;
+        const tag = el.tagName;
+        if (SKIP_SUBTREE_TAGS.has(tag)) continue;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || Number(cs.opacity) === 0) continue;
+        const visible = cs.visibility !== 'hidden';
+        const semantic = el.matches(SEMANTIC_SEL);
+        if (semantic) {
+          let emitted = false;
+          if (visible) {
+            const r = el.getBoundingClientRect();
+            if (r.width >= 1 && r.height >= 1 && !isSrOnly(r, cs)) {
+              if (!emit(el, r)) return;
+              emitted = true;
+            }
+          }
+          if (el.shadowRoot) walk(el.shadowRoot, true, true);
+          walk(el, emitted || inInteractive, emitted || cs.cursor === 'pointer');
+          continue;
+        }
+        let emitted = false;
+        let nextParentPointer = parentPointer;
+        if (!inInteractive && visible && cs.pointerEvents !== 'none' && el.getAttribute('aria-hidden') !== 'true') {
+          const isPointerRoot = cs.cursor === 'pointer' && !parentPointer;
+          const isHiddenControlLabel = tag === 'LABEL' && !!el.control && !shown(el.control);
+          const tabIdx = el.getAttribute('tabindex');
+          const isFocusableWidget = tabIdx !== null && tabIdx.trim() !== '' && Number(tabIdx) >= 0 && !STRUCTURAL_TAGS.has(tag);
+          const hasExplicitClick =
+            tag === 'A' ||
+            el.hasAttribute('onclick') ||
+            el.hasAttribute('ng-click') ||
+            isFocusableWidget ||
+            isHiddenControlLabel;
+          if (isPointerRoot || hasExplicitClick) {
+            const r = el.getBoundingClientRect();
+            const isOversized = r.width * r.height > viewportArea * 0.55;
+            const isContainer =
+              STRUCTURAL_TAGS.has(tag) ||
+              isOversized ||
+              hasVisibleDescendant(el, SEMANTIC_SEL) ||
+              (!hasExplicitClick && hasVisibleDescendant(el, EXPLICIT_CLICK_SEL));
+            if (!isContainer && r.width >= 4 && r.height >= 4 && !isSrOnly(r, cs)) {
+              const rawName = nameOf(el);
+              if (rawName.length > 0 && rawName.length <= 300) {
+                if (!emit(el, r, cut(rawName, 120))) return;
+                emitted = true;
+                nextParentPointer = true;
+              }
+            } else {
+              // Container skipped: allow clickable tiles inside it to establish their own pointer root.
+              nextParentPointer = false;
+            }
+          }
+        }
+        if (el.shadowRoot) walk(el.shadowRoot, emitted || inInteractive, emitted ? true : nextParentPointer);
+        walk(el, emitted || inInteractive, emitted ? true : nextParentPointer);
+      }
+    };
+    if (document.body) walk(document.body, false, false);
     const rawText = document.body ? document.body.innerText.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim() : '';
     const text = scrubText(rawText);
     return {
@@ -158,9 +244,26 @@ const BROWSER_PAGE = {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return { error: `${ref} is not shown` };
     const cx = Math.max(1, Math.min(innerWidth - 2, r.left + r.width / 2));
-    const cy = Math.max(1, Math.min(innerHeight - 2, r.top + Math.min(r.height / 2, 20)));
-    const top = document.elementFromPoint(cx, cy);
-    const covered = top && top !== el && !el.contains(top) && !top.contains(el);
+    let cy = Math.max(1, Math.min(innerHeight - 2, r.top + Math.min(r.height / 2, 20)));
+    const probe = (x, y) => {
+      let top = document.elementFromPoint(x, y);
+      while (top && top.shadowRoot && top !== el) {
+        const inner = top.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === top) break;
+        top = inner;
+      }
+      const covered = Boolean(top && top !== el && !el.contains(top) && !top.contains(el));
+      return { top, covered };
+    };
+    let hit = probe(cx, cy);
+    if (hit.covered && r.height > 40) {
+      const midY = Math.max(1, Math.min(innerHeight - 2, r.top + r.height / 2));
+      const midHit = probe(cx, midY);
+      if (!midHit.covered) {
+        cy = midY;
+        hit = midHit;
+      }
+    }
     // The window's frame: Chromium's toolbars above the page, a border (0 here) on each side.
     const side = (outerWidth - innerWidth) / 2;
     const above = outerHeight - innerHeight - side;
@@ -171,16 +274,40 @@ const BROWSER_PAGE = {
       guarded: new RegExp(guardSrc, 'i').test(name),
       name,
       tag: el.tagName.toLowerCase(),
-      covered: covered ? String(top.tagName).toLowerCase() : null,
+      covered: hit.covered ? String(hit.top.tagName).toLowerCase() : null,
     };
+  },
+
+  /** Whether the ref's element (or its associated control / descendant) currently owns focus. */
+  isFocused: function (ref) {
+    const w = globalThis.__browserRefs && globalThis.__browserRefs.get(ref);
+    const el = w && w.deref();
+    if (!el || !el.isConnected) return false;
+    let active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    if (!active || active === document.body) return false;
+    if (active === el || el.contains(active)) return true;
+    if (el.tagName === 'LABEL' && el.control && active === el.control) return true;
+    return false;
   },
 
   /** Whether the focused element is one only browser.press may press. */
   focused: function (guardSrc) {
-    const el = document.activeElement;
+    let el = document.activeElement;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+      el = el.shadowRoot.activeElement;
+    }
     if (!el || el === document.body) return { guarded: false, name: '' };
     const name = String(el.getAttribute('aria-label') || el.innerText || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    const pressable = /^(BUTTON|A|SUMMARY)$/.test(el.tagName) || (el.tagName === 'INPUT' && /^(submit|button|image)$/i.test(el.type)) || /^(button|link|menuitem)$/.test(el.getAttribute('role') || '');
+    const tabIdx = el.getAttribute('tabindex');
+    const pressable =
+      /^(BUTTON|A|SUMMARY)$/.test(el.tagName) ||
+      (el.tagName === 'INPUT' && /^(submit|button|image)$/i.test(el.type)) ||
+      /^(button|link|menuitem)$/.test(el.getAttribute('role') || '') ||
+      (tabIdx !== null && tabIdx.trim() !== '' && Number(tabIdx) >= 0) ||
+      getComputedStyle(el).cursor === 'pointer';
     return { guarded: pressable && new RegExp(guardSrc, 'i').test(name), name };
   },
 

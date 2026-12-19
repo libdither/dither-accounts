@@ -334,6 +334,43 @@ function startFakeCloudflare(): FakeCloudflare {
           { headers: { 'content-type': 'text/html; charset=utf-8' } },
         );
       }
+      if (u.pathname === '/acct123/verify/methods') {
+        return new Response(
+          `<!doctype html><html><head><title>Verify — Cloudflare</title><style>
+            .tile { display:inline-block; width:180px; height:120px; border:1px solid #333; cursor:pointer; margin:8px; padding:12px; }
+            .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+            .overlay { position:absolute; inset:0; background:#eee; border:1px solid #999; z-index:99; }
+          </style></head><body style="margin:20px;font-family:sans-serif">
+            <section style="cursor:pointer">
+              <div id="cc-tile" class="tile"><div><b>Credit card</b></div></div>
+              <div id="del-tile" class="tile"><span>Delete profile</span></div>
+            </section>
+            <label id="radio-card" style="display:inline-block;padding:10px;border:1px solid #333;cursor:pointer">
+              <input id="hidden-radio" type="radio" class="sr-only" />
+              <span>Use backup method</span>
+            </label>
+            <div id="shadow-host"></div>
+            <div style="margin-top:20px;position:relative;display:inline-block">
+              <input id="secret-field" aria-label="Verification pin" type="text" style="width:240px;height:32px" />
+              <div id="blocking-popup" class="overlay">Autofill popup</div>
+            </div>
+            <div id="status"></div>
+            <script>
+              const status = document.getElementById('status');
+              document.getElementById('cc-tile').addEventListener('click', (ev) => { status.textContent = 'cc:' + ev.isTrusted; });
+              document.getElementById('hidden-radio').addEventListener('change', () => { status.textContent = 'radio:' + document.getElementById('hidden-radio').checked; });
+              const sh = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
+              sh.innerHTML = '<button id="sh-btn">Shadow action</button>';
+              sh.getElementById('sh-btn').addEventListener('click', (ev) => { status.textContent = 'shadow:' + ev.isTrusted; });
+              // Simulate a browser popup that steals the first click over #secret-field and closes on Escape.
+              document.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Escape') document.getElementById('blocking-popup').style.display = 'none';
+              });
+            </script>
+          </body></html>`,
+          { headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
       return new Response('not found', { status: 404 });
     },
   });
@@ -558,6 +595,35 @@ it(
     // Visible Turnstile captcha iframe DOES trigger challenge.
     const capNav = await call('browser.go', { tabId, url: `${fake.origin}/acct123/billing/visible-captcha` });
     expect(capNav.challenge).toBe('a captcha');
+
+    // General-purpose clickable elements (pointer-cursor tiles, sr-only radio label, shadow DOM, guarded tile)
+    // and focus-verified typing (dismissing an intercepting popup with Escape before typing).
+    await call('browser.go', { tabId, url: `${fake.origin}/acct123/verify/methods` });
+    const mPage = await call('browser.read', { tabId });
+    const mEl = (name: string) => mPage.elements.find((e: any) => e.name === name);
+    expect(mEl('Credit card')).toMatchObject({ role: 'button' });
+    expect(mPage.elements.filter((e: any) => e.name === 'Credit card').length).toBe(1);
+    expect(mEl('Delete profile')).toMatchObject({ role: 'button', guarded: true });
+    expect(mEl('Use backup method')).toMatchObject({ role: 'radio', value: 'false' });
+    expect(mEl('Shadow action')).toMatchObject({ role: 'button' });
+
+    await expect(call('browser.click', { tabId, ref: mEl('Delete profile').ref })).rejects.toThrow(/only browser.press/);
+    await call('browser.click', { tabId, ref: mEl('Credit card').ref });
+    expect((await call('browser.read', { tabId })).text).toContain('cc:true');
+
+    const mPage2 = await call('browser.read', { tabId });
+    await call('browser.click', { tabId, ref: mPage2.elements.find((e: any) => e.name === 'Use backup method').ref });
+    const mPage3 = await call('browser.read', { tabId });
+    expect(mPage3.elements.find((e: any) => e.name === 'Use backup method')).toMatchObject({ role: 'radio', value: 'true' });
+
+    await call('browser.click', { tabId, ref: mPage3.elements.find((e: any) => e.name === 'Shadow action').ref });
+    const mPage4 = await call('browser.read', { tabId });
+    expect(mPage4.text).toContain('shadow:true');
+
+    // Overlay sits directly over #secret-field until Escape dismisses it: browser.type recovers and focuses it.
+    await call('browser.type', { tabId, ref: mPage4.elements.find((e: any) => e.name === 'Verification pin').ref, text: 'hello-pin' });
+    const mPage5 = await call('browser.read', { tabId });
+    expect(mPage5.elements.find((e: any) => e.name === 'Verification pin')).toMatchObject({ value: 'hello-pin' });
 
     expect(await call('browser.close', { tabId })).toEqual({ closed: true });
     await expect(call('browser.read', { tabId })).rejects.toThrow(/not one this interface opened|closed/);

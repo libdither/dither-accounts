@@ -40,10 +40,13 @@ something only a person may give.
   backend, through the live view's own socket on the wayland one (below). So the site gets trusted events from an
   ordinary window, as it does from the owner: no synthetic events, no DevTools and no automation flags. The one exception is `browser.select`, which sets a `<select>`'s value and fires its input and
   change events, because a native select's list is a popup outside the page.
-- **Refs and redaction.** `browser.read` lists links, buttons, fields, selects, checkboxes and ARIA widgets that are
-  shown, in page order, with their role, accessible name and value. Password, card, CVV, expiry, routing and SSN fields
-  are marked `sensitive` and show only `(filled)` or empty, and Luhn-valid card numbers or labeled CVVs in page text are
-  scrubbed. `browser.shot` places temporary opaque overlays over visible sensitive fields, payment processor iframes
+- **Refs and redaction.** `browser.read` walks the visible DOM (including open shadow roots) in document order and lists
+  semantic controls (links, buttons, fields, selects, checkboxes, ARIA widgets) plus non-semantic clickable elements
+  (pointer-cursor roots, anchors without `href`, `onclick`/`tabindex` widgets, and visible `<label>` tiles backed by
+  visually-hidden inputs), skipping redundant nested children and oversized wrappers. Password, card, CVV, expiry,
+  routing and SSN fields are marked `sensitive` and show only `(filled)` or empty, and Luhn-valid card numbers or
+  labeled CVVs in page text are scrubbed. `browser.type` verifies focus actually landed on the target ref (dismissing
+  overlays with `Escape` and retrying once before refusing to type into the wrong field). `browser.shot` places temporary opaque overlays over visible sensitive fields, payment processor iframes
   (Stripe, Braintree, Adyen, PayPal, etc.), and card PAN / CVV text before grabbing the display PNG and removes them
   immediately afterward without mutating page DOM or form values; `redactedCount` reports how many regions were masked.
   The refs live in the extension's isolated world, which the page can't see, and they hold until the next read or a page

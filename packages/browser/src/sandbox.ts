@@ -141,6 +141,7 @@ export class Sandbox {
     } catch {}
     prefs.credentials_enable_service = false;
     prefs.profile = { ...prefs.profile, password_manager_enabled: false };
+    prefs.autofill = { ...prefs.autofill, profile_enabled: false, credit_card_enabled: false };
     screen.adjustPrefs(prefs);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(prefs));

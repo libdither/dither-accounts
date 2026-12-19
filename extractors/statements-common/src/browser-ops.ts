@@ -163,11 +163,7 @@ export class BrowserOps {
         const id = await this.tab(i.tabId);
         this.notBusy();
         if (typeof i.text !== 'string') throw new StatusError('text is required', 400);
-        const p = await this.point(id, i.ref);
-        await this.input(id, async (s) => {
-          await s.click(p.x, p.y);
-          await sleep(200);
-        });
+        const p = await this.focusRef(id, i.ref);
         if (i.clear) await this.input(id, (s) => s.keys(['ctrl+a']));
         if (i.text) await this.input(id, (s) => s.type(i.text, 35));
         if (i.enter) await this.keys(id, 'Return', 'browser.press');
@@ -336,11 +332,10 @@ export class BrowserOps {
         if (submit?.guarded) {
           throw new StatusError(`"${submit.name || submit.tag}" is guarded; use browser.confirmPress`, 403, 'guarded');
         }
+        if (target && typeof i.ref === 'string') {
+          await this.focusRef(id, i.ref, target);
+        }
         await this.input(id, async (s) => {
-          if (target) {
-            await s.click(target.x, target.y);
-            await sleep(150);
-          }
           if (i.clear) {
             await s.keys(['ctrl+a', 'BackSpace']);
             await sleep(80);
@@ -424,6 +419,31 @@ export class BrowserOps {
     if (p.error) throw new StatusError(p.error, 404);
     await sleep(120);
     return p;
+  }
+
+  /**
+   * Click a ref and verify focus actually landed on it. If a browser autofill popup or overlay intercepted the click,
+   * press Escape to dismiss it and click once more; refuse to type if the target still did not receive focus.
+   */
+  private async focusRef(tabId: number, ref: unknown, precomputed?: Point): Promise<Point> {
+    let p = precomputed ?? (await this.point(tabId, ref));
+    await this.input(tabId, async (s) => {
+      await s.click(p.x, p.y);
+      await sleep(180);
+    });
+    if (await this.call<boolean>(tabId, 'isFocused', [ref])) return p;
+    this.o.log('debug', `browser: ${String(ref)} did not receive focus after click; pressing Escape and retrying`);
+    await this.input(tabId, async (s) => {
+      await s.keys(['Escape']);
+      await sleep(120);
+    });
+    p = await this.point(tabId, ref);
+    await this.input(tabId, async (s) => {
+      await s.click(p.x, p.y);
+      await sleep(180);
+    });
+    if (await this.call<boolean>(tabId, 'isFocused', [ref])) return p;
+    throw new StatusError(`could not focus ${String(ref)} (${p.name || p.tag}) before typing; another overlay or field kept focus`, 409, 'focus');
   }
 
   /** Keys, unless Enter or space would press a guarded button that has the focus (only browser.press may). */

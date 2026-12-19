@@ -76,6 +76,10 @@ export type InternalApprovalOutcome =
 // Apps may ask for a stricter device requirement, never relax the operation's own rule.
 function phoneOnly(ask: Ask, display: Display): boolean {
   if (ask.kind === 'card' || ask.kind === 'fillcard' || ask.kind === 'purchase') return true;
+  if (ask.kind === 'policy') {
+    const payload = parsePayload(display.payload);
+    if (typeof payload !== 'string' && payload.format === 'dither-fillcode-v1') return true;
+  }
   if (ask.kind !== 'lease') return false;
   const payload = parsePayload(display.payload);
   if (typeof payload === 'string') return true;

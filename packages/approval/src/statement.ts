@@ -782,3 +782,96 @@ export async function verifyPressApproval(
   }
   return { ok: true, statement: s, press, device: dev };
 }
+
+// ------------------------------------------------------------------ secret-blind email code fill (dither-fillcode-v1)
+
+const MAIL_MSG_ID_RE = /^[\x21-\x7e]{1,256}$/;
+const MAIL_SENDER_RE = /^[\x21-\x7e]{1,254}$/;
+
+export interface FillEmailCodePayload {
+  app: string;
+  browserAccount: string;
+  url: string;
+  mailAccount: string;
+  messageId: string;
+  sender: string;
+}
+
+export function fillEmailCodePayload(f: FillEmailCodePayload): string {
+  return payloadText({
+    format: 'dither-fillcode-v1',
+    fields: [
+      ['app', f.app],
+      ['browser-account', f.browserAccount],
+      ['url', f.url],
+      ['mail-account', f.mailAccount],
+      ['message-id', f.messageId],
+      ['sender', f.sender],
+    ],
+  });
+}
+
+export function readFillEmailCode(p: Payload): FillEmailCodePayload | string {
+  if (p.format !== 'dither-fillcode-v1') return 'not a dither-fillcode-v1 payload';
+  const order = ['app', 'browser-account', 'url', 'mail-account', 'message-id', 'sender'];
+  if (p.fields.length !== order.length || p.fields.some(([k], i) => k !== order[i])) {
+    return `a fillcode payload has exact fields: ${order.join(', ')}`;
+  }
+  const app = one(p, 'app')!;
+  const browserAccount = one(p, 'browser-account')!;
+  const url = one(p, 'url')!;
+  const mailAccount = one(p, 'mail-account')!;
+  const messageId = one(p, 'message-id')!;
+  const sender = one(p, 'sender')!;
+  if (!APP_ID_RE.test(app)) return 'fillcode needs a valid app id';
+  if (!CARD_ID_RE.test(browserAccount)) return 'fillcode needs a valid browser-account id';
+  if (!URL_FULL_RE.test(url)) return 'fillcode needs a valid http(s) url';
+  if (!CARD_ID_RE.test(mailAccount)) return 'fillcode needs a valid mail-account id';
+  if (!MAIL_MSG_ID_RE.test(messageId)) return 'fillcode needs a valid message-id';
+  if (!MAIL_SENDER_RE.test(sender)) return 'fillcode needs a valid sender';
+  return { app, browserAccount, url, mailAccount, messageId, sender };
+}
+
+export type FillEmailCodeVerifyResult =
+  | { ok: true; statement: Statement; fill: FillEmailCodePayload; device: ApprovalDevice }
+  | { ok: false; error: string };
+
+export async function verifyFillEmailCodeApproval(
+  signed: Partial<SignedApproval> | null | undefined,
+  devices: readonly ApprovalDevice[],
+  expected: Partial<FillEmailCodePayload>,
+  now = Date.now(),
+): Promise<FillEmailCodeVerifyResult> {
+  if (!signed || typeof signed.statement !== 'string' || typeof signed.payload !== 'string' || typeof signed.signature !== 'string' || !signed.statement || !signed.payload || !signed.signature) {
+    return { ok: false, error: 'a signed fillcode approval (statement, payload, signature) is required' };
+  }
+  const s = parseStatement(signed.statement);
+  if (typeof s === 'string') return { ok: false, error: `invalid approval statement: ${s}` };
+  // Sent under `policy` so paired Android approvers accept the canonical `dither-fillcode-v1` payload without requiring an app update.
+  if (s.kind !== 'policy') return { ok: false, error: `approval kind is "${s.kind}", expected "policy"` };
+  if (s.action !== 'approve') return { ok: false, error: `approval action is "${s.action}", expected "approve"` };
+  if (s.expires <= now) return { ok: false, error: 'approval has expired' };
+  if (s.signed > now + 60_000) return { ok: false, error: 'approval signed timestamp is in the future' };
+  if (s.signed < s.created - 60_000) return { ok: false, error: 'approval signed timestamp precedes created timestamp' };
+  const dev = devices.find((d) => d.id === s.device && typeof d.approvalKey === 'string' && d.approvalKey.length > 0);
+  if (!dev) return { ok: false, error: `approving device ${s.device} is not paired or has no approval key` };
+  if (dev.kind !== 'phone') return { ok: false, error: 'email verification code fills require a phone signature' };
+  if (!(await verifySignature(dev.approvalKey, signed.statement, signed.signature))) {
+    return { ok: false, error: 'approval signature verification failed' };
+  }
+  if (sha256hex(signed.payload) !== s.payloadSha256) {
+    return { ok: false, error: 'approval payload does not match statement payload-sha256' };
+  }
+  const parsed = parsePayload(signed.payload);
+  if (typeof parsed === 'string') return { ok: false, error: `invalid fillcode payload: ${parsed}` };
+  const fill = readFillEmailCode(parsed);
+  if (typeof fill === 'string') return { ok: false, error: `invalid fillcode payload: ${fill}` };
+  if (fillEmailCodePayload(fill) !== signed.payload) return { ok: false, error: 'fillcode payload is not in canonical form' };
+  if (expected.app && fill.app !== expected.app) return { ok: false, error: 'fillcode approval app does not match' };
+  if (expected.browserAccount && fill.browserAccount !== expected.browserAccount) return { ok: false, error: 'fillcode approval browser-account does not match' };
+  if (expected.url && fill.url !== expected.url) return { ok: false, error: 'fillcode approval url does not match' };
+  if (expected.mailAccount && fill.mailAccount !== expected.mailAccount) return { ok: false, error: 'fillcode approval mail-account does not match' };
+  if (expected.messageId && fill.messageId !== expected.messageId) return { ok: false, error: 'fillcode approval message-id does not match' };
+  if (expected.sender && fill.sender !== expected.sender) return { ok: false, error: 'fillcode approval sender does not match' };
+  return { ok: true, statement: s, fill, device: dev };
+}

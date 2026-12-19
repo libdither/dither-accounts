@@ -7,15 +7,19 @@ import {
   displayHash,
   fillCardPayload,
   type FillCardPayload,
+  fillEmailCodePayload,
+  type FillEmailCodePayload,
   messageHash,
   parsePayload,
   pressPayload,
   type PressPayload,
   readFillCard,
+  readFillEmailCode,
   readPress,
   sha256hex,
   signText,
   verifyFillCardApproval,
+  verifyFillEmailCodeApproval,
   verifyPressApproval,
 } from '../src/statement.ts';
 
@@ -135,5 +139,36 @@ describe('dither-fillcard-v1 and dither-press-v1', () => {
       signed.now,
     );
     expect(typeof badImg).toBe('string');
+  });
+
+  test('fillEmailCodePayload round-trips and verifyFillEmailCodeApproval enforces phone signer and exact bindings', async () => {
+    const { pair, device } = await makeDevice();
+    const expected: FillEmailCodePayload = {
+      app: 'app_browser1',
+      browserAccount: 'acc_site1',
+      url: 'https://accounts.acme.example/login/verify',
+      mailAccount: 'acc_mail1',
+      messageId: 'INBOX.42.99',
+      sender: 'noreply@acme.example',
+    };
+    const payload = fillEmailCodePayload(expected);
+    const parsed = parsePayload(payload);
+    expect(typeof parsed).not.toBe('string');
+    expect(readFillEmailCode(parsed as any)).toEqual(expected);
+
+    const signed = await signPayload('policy', payload, pair, device.id);
+    expect((await verifyFillEmailCodeApproval(signed, [device], expected, signed.now)).ok).toBe(true);
+    // Desk signer rejected
+    expect((await verifyFillEmailCodeApproval(signed, [{ ...device, kind: 'desk' }], expected, signed.now)).ok).toBe(false);
+    // Wrong kind rejected
+    const wrongKind = await signPayload('fillcard', payload, pair, device.id);
+    expect((await verifyFillEmailCodeApproval(wrongKind, [device], expected, wrongKind.now)).ok).toBe(false);
+    // Field mismatches rejected
+    expect((await verifyFillEmailCodeApproval(signed, [device], { ...expected, url: 'https://evil.example/' }, signed.now)).ok).toBe(false);
+    expect((await verifyFillEmailCodeApproval(signed, [device], { ...expected, messageId: 'INBOX.42.100' }, signed.now)).ok).toBe(false);
+    expect((await verifyFillEmailCodeApproval(signed, [device], { ...expected, sender: 'other@acme.example' }, signed.now)).ok).toBe(false);
+    // Denied action rejected
+    const denied = await signPayload('policy', payload, pair, device.id, 'deny');
+    expect((await verifyFillEmailCodeApproval(denied, [device], expected, denied.now)).ok).toBe(false);
   });
 });

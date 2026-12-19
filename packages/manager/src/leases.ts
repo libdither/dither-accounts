@@ -90,6 +90,7 @@ const PHONE_ONLY_LEASE_OPS = new Set([
   'privacy.cards.close',
   'privacy.cards.reveal',
   'browser.fillCard',
+  'browser.fillEmailCode',
   'browser.press',
 ]);
 

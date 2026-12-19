@@ -15,6 +15,7 @@
  *   bun scripts/browse.ts tabs | close
  *   bun scripts/browse.ts press <ref> [--confirm] [--reason "..."]
  *   bun scripts/browse.ts fill-card --card-account <id> --card-id <id> [--pan-ref e1 --exp-ref e2 --cvv-ref e3 | --focus-ref e1 | --focus-frame] [--exp-format MMYY|MM/YY|MM/YYYY] [--reason "..."]
+ *   bun scripts/browse.ts fill-code --mail-account <id> [--ref e1] [--sender <email|domain>] [--subject <text>] [--since 900] [--clear] [--enter | --submit-ref e2] [--wait 600] [--reason "..."]
  *   bun scripts/browse.ts wait-clear [--wait 180] [--no-notify] [--reason "..."]
  *   bun scripts/browse.ts lease --account <id> [--ttl 15m] [--max-uses N] [--url-prefix U] [--press] [--reason "..."]
  *   bun scripts/browse.ts status                                this tool's grant, requests and active leases
@@ -37,7 +38,7 @@ import { AccountsClient, type AccountView, CallFailed, register, requestLease, s
 import { type BrowserAfter, type BrowserPage, browser } from '@dither-accounts/interfaces';
 
 const argv = process.argv.slice(2);
-const VALUE_FLAGS = ['account', 'url', 'tab', 'text', 'ttl', 'max-uses', 'url-prefix', 'reason', 'wait', 'ops', 'card-account', 'card-id', 'pan-ref', 'exp-ref', 'cvv-ref', 'focus-ref', 'exp-format'];
+const VALUE_FLAGS = ['account', 'url', 'tab', 'text', 'ttl', 'max-uses', 'url-prefix', 'reason', 'wait', 'ops', 'card-account', 'card-id', 'pan-ref', 'exp-ref', 'cvv-ref', 'focus-ref', 'exp-format', 'mail-account', 'ref', 'sender', 'subject', 'since', 'submit-ref'];
 const opt = (n: string) => {
   const i = argv.indexOf(`--${n}`);
   return i >= 0 ? argv[i + 1] : undefined;
@@ -54,7 +55,7 @@ const die = (msg: string, code = 1): never => {
   console.error(msg);
   process.exit(code);
 };
-const usage = () => die(readFileSync(import.meta.path, 'utf8').split('\n').slice(1, 30).map((l) => l.replace(/^ \* ?/, '')).join('\n'));
+const usage = () => die(readFileSync(import.meta.path, 'utf8').split('\n').slice(1, 31).map((l) => l.replace(/^ \* ?/, '')).join('\n'));
 
 interface Creds {
   url: string;
@@ -150,6 +151,7 @@ async function main() {
     const ttlSec = Number(tm[1]) * (unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
     const defaultOps = ['browser.tabs', 'browser.read', 'browser.shot', 'browser.waitClear', 'browser.open', 'browser.go', 'browser.click', 'browser.type', 'browser.select', 'browser.key', 'browser.scroll', 'browser.close'];
     if (flag('fill-card')) defaultOps.push('browser.fillCard');
+    if (flag('fill-code')) defaultOps.push('browser.fillEmailCode');
     if (flag('confirm-press')) defaultOps.push('browser.confirmPress');
     if (flag('press')) defaultOps.push('browser.press');
     const ops = opt('ops') ? opt('ops')!.split(',').map((s) => s.trim()).filter(Boolean) : defaultOps;
@@ -235,6 +237,28 @@ async function main() {
           ...(waitSec !== undefined ? { waitSec } : {}),
         });
         if (!json) console.log(`filled ••••${out.lastFour ?? '????'} (${out.memo}) [${out.filled.join(', ')}] (approved on ${out.approvedBy})`);
+        break;
+      }
+      case 'fill-code': {
+        const mailAccount = opt('mail-account');
+        if (!mailAccount) return die('fill-code requires --mail-account <mailAccountId>');
+        const sinceSec = opt('since') !== undefined ? Number.parseInt(opt('since')!, 10) : undefined;
+        const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
+        console.error('requesting phone approval for secret-blind email verification code fill…');
+        out = await call('browser.fillEmailCode', {
+          ...t,
+          mailAccount,
+          ...(opt('ref') ? { ref: opt('ref') } : {}),
+          ...(opt('sender') ? { sender: opt('sender') } : {}),
+          ...(opt('subject') ? { subject: opt('subject') } : {}),
+          ...(sinceSec !== undefined ? { sinceSec } : {}),
+          ...(flag('clear') ? { clear: true } : {}),
+          ...(flag('enter') ? { enter: true } : {}),
+          ...(opt('submit-ref') ? { submitRef: opt('submit-ref') } : {}),
+          ...(opt('reason') ? { reason: opt('reason') } : {}),
+          ...(waitSec !== undefined ? { waitSec } : {}),
+        });
+        if (!json) console.log(`filled ${out.codeLength}-char code from ${out.from} ("${out.subject}")${out.submitted ? ' and submitted' : ''} (approved on ${out.approvedBy})`);
         break;
       }
       case 'wait-clear': {

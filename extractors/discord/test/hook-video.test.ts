@@ -133,11 +133,11 @@ afterEach(() => {
 
 // ------------------------------------------------------------------ the client
 
-function client(o: { enabled?: boolean; muted?: boolean } = {}) {
+function client(o: { enabled?: boolean; muted?: boolean; deafened?: boolean; holdVoiceServer?: boolean } = {}) {
   const calls: any[] = [];
   const listeners = new Set<() => void>();
   const voice: Record<string, any> = {};
-  const media = { enabled: o.enabled ?? true, muted: o.muted ?? false, video: false };
+  const media = { enabled: o.enabled ?? true, muted: o.muted ?? false, deafened: o.deafened ?? false, video: false };
   const conns: any[] = [];
   const holder: { nav?: any } = {};
   let interceptor: ((a: any) => boolean) | null = null;
@@ -150,31 +150,44 @@ function client(o: { enabled?: boolean; muted?: boolean } = {}) {
     e.D = store('GuildStore', { getGuilds: () => ({}), getGuild: () => null });
     e.G = store('VoiceStateStore', { getVoiceStatesForChannel: (c: string) => Object.fromEntries(Object.entries(voice).filter(([, v]) => v.channelId === c)), getAllVoiceStates: () => ({ [GUILD]: voice }) });
     e.H = store('SpeakingStore', { isSpeaking: () => false });
+    // Faithful to Discord's real MediaEngineStore: isSelfMute() is unconditionally true while !isEnabled() or isSelfDeaf().
     e.I = store('MediaEngineStore', {
       isEnabled: () => media.enabled,
-      isSelfMute: () => media.muted,
-      isSelfDeaf: () => false,
+      isSelfMute: () => !media.enabled || media.muted || media.deafened,
+      isSelfDeaf: () => media.deafened,
       isVideoEnabled: () => media.video,
       getMode: () => 'VOICE_ACTIVITY',
       getMediaEngine: () => ({ eachConnection: (cb: (c: any) => void) => conns.forEach(cb) }),
     });
-    // The audio settings: unmuting a client whose audio is off enables it instead, which asks for the microphone.
+    // Faithful to Discord's real AudioActions: toggleSelfMute() calls enable(true) when !isEnabled().
+    const enable = (unmute: boolean) =>
+      holder.nav.mediaDevices.getUserMedia({ audio: { deviceId: 'default' } }).then((s: any) => {
+        calls.push(['enabled', s.getAudioTracks()[0]?.id]);
+        media.enabled = true;
+        if (unmute) media.muted = false;
+      });
     e.J = {
       toggleSelfMute() {
         calls.push(['toggleSelfMute']);
+        if (!media.enabled) return enable(true);
         media.muted = !media.muted;
+        if (!media.muted) media.deafened = false;
       },
-      toggleSelfDeaf() {},
+      toggleSelfDeaf() {
+        calls.push(['toggleSelfDeaf']);
+        media.deafened = !media.deafened;
+      },
       setSelfMute: (_ctx: string, on: boolean) => (calls.push(['setSelfMute', on]), (media.muted = on)),
-      enable: (unmute: boolean) =>
-        holder.nav.mediaDevices.getUserMedia({ audio: { deviceId: 'default' } }).then((s: any) => {
-          calls.push(['enabled', s.getAudioTracks()[0]?.id]);
-          media.enabled = true;
-          if (unmute) media.muted = false;
-        }),
+      enable,
       setVideoEnabled: (on: boolean) => (calls.push(['setVideoEnabled', on]), (media.video = on)),
     };
-    e.K = { selectVoiceChannel: (c: string) => (calls.push(['select', c]), interceptor?.({ type: 'VOICE_SERVER_UPDATE', guildId: GUILD, endpoint: 'c-1.discord.media', token: 'vt' })), disconnect() {} };
+    e.K = {
+      selectVoiceChannel: (c: string) => {
+        calls.push(['select', c, { selfMute: !media.enabled || media.muted || media.deafened }]);
+        if (!o.holdVoiceServer) interceptor?.({ type: 'VOICE_SERVER_UPDATE', guildId: GUILD, endpoint: 'c-1.discord.media', token: 'vt' });
+      },
+      disconnect: () => void calls.push(['disconnect']),
+    };
     e.L = store('SelectedChannelStore', { getVoiceChannelId: () => voice[ME]?.channelId ?? null, getChannelId: () => null });
     e.M = store('AuthenticationStore', { getSessionId: () => 'session' });
     e.N = store('ApplicationStreamingStore', { getCurrentUserActiveStream: () => null });
@@ -209,7 +222,8 @@ function client(o: { enabled?: boolean; muted?: boolean } = {}) {
 
 function page(c: ReturnType<typeof client>) {
   const posted: any[] = [];
-  const timers: (() => void)[] = [];
+  const timers = new Map<number, () => void>();
+  let timerSeq = 0;
   const events = new EventTarget();
   events.addEventListener(UP, (e: any) => {
     if (e.detail === null || e.detail === undefined) events.dispatchEvent(new CustomEvent(DOWN, { detail: null }));
@@ -230,7 +244,20 @@ function page(c: ReturnType<typeof client>) {
   mediaDevices.getUserMedia = (cs: unknown) => original(cs);
   const nav = { webdriver: false, mediaDevices };
   c.holder.nav = nav;
-  new Function('window', 'document', 'location', 'navigator', 'sessionStorage', 'setTimeout', 'setInterval', HOOK)(win, doc, loc, nav, { getItem: () => null, setItem() {} }, (fn: () => void) => timers.push(fn), () => 0);
+  new Function('window', 'document', 'location', 'navigator', 'sessionStorage', 'setTimeout', 'setInterval', 'clearTimeout', HOOK)(
+    win,
+    doc,
+    loc,
+    nav,
+    { getItem: () => null, setItem() {} },
+    (fn: () => void) => {
+      const id = ++timerSeq;
+      timers.set(id, fn);
+      return id;
+    },
+    () => 0,
+    (id: number) => void timers.delete(id),
+  );
   const cache: Record<string, { exports: any }> = {};
   const T: any = (id: string) => cache[id]!.exports;
   T.c = cache;
@@ -244,7 +271,11 @@ function page(c: ReturnType<typeof client>) {
   };
   win.webpackChunkdiscord_app.push([['700'], { client: c.modules }]);
   const tick = () => {
-    for (let i = 0; i < 5 && timers.length; i++) timers.splice(0).forEach((fn) => fn());
+    for (let i = 0; i < 5 && timers.size; i++) {
+      const batch = [...timers.values()];
+      timers.clear();
+      batch.forEach((fn) => fn());
+    }
   };
   tick();
   let n = 0;
@@ -260,8 +291,14 @@ function page(c: ReturnType<typeof client>) {
     await settle();
     return posted.find((m) => m.t === 'reply' && m.id === id);
   };
+  const send = (command: unknown) => {
+    const id = `c${n++}`;
+    win.down({ t: 'cmd', id, cmd: command });
+    return id;
+  };
+  const reply = (id: string) => posted.find((m) => m.t === 'reply' && m.id === id);
   const state = () => posted.filter((m) => m.t === 'call' && m.state).at(-1)?.state;
-  return { posted, cmd, tick, settle, state, mediaDevices };
+  return { posted, cmd, send, reply, tick, settle, state, mediaDevices };
 }
 
 /** A bridge call with the device's offer answered; returns the bridge's own peer connection. */
@@ -392,14 +429,60 @@ describe("hook.js's bridge video", () => {
     await p.cmd({ kind: 'call', call: 'b1', op: 'leave' });
   });
 
-  test('direct mode: no video, and a client whose audio is off gets its gateway mute set without enabling anything', async () => {
+  test('direct mode: no video, and a client whose audio is off enables audio via a temporary probe so isSelfMute() is false before selectVoiceChannel', async () => {
+    Object.assign(globalThis, GLOBALS);
+    const c = client({ enabled: false, muted: true });
+    const p = page(c);
+    const wrapper = p.mediaDevices.getUserMedia;
+    c.voice[ME] = { userId: ME, channelId: VOICE };
+    expect((await p.cmd({ kind: 'call', call: 'd1', op: 'join', channelId: VOICE, mode: 'direct' })).ok).toBe(true);
+    // Audio was enabled through the temporary probe before selectVoiceChannel, and the wrapper was restored afterward.
+    expect(c.calls).toContainEqual(['enabled', 'device-mic']);
+    expect(c.calls).toContainEqual(['select', VOICE, { selfMute: false }]);
+    expect(p.mediaDevices.getUserMedia).toBe(wrapper);
+    expect(c.media.enabled).toBe(true);
+    expect(c.media.muted).toBe(false);
+    expect(p.state().self).toMatchObject({ connected: true, muted: false, deafened: false });
+    // Mid-call mute / deafen / unmute stay in sync.
+    const muted = await p.cmd({ kind: 'call', call: 'd1', op: 'mute', muted: true, deafened: false });
+    expect(muted.result).toEqual({ ok: true, muted: true, deafened: false });
+    expect(p.state().self).toMatchObject({ muted: true, deafened: false });
+    const deafened = await p.cmd({ kind: 'call', call: 'd1', op: 'mute', muted: true, deafened: true });
+    expect(deafened.result).toEqual({ ok: true, muted: true, deafened: true });
+    const unmuted = await p.cmd({ kind: 'call', call: 'd1', op: 'mute', muted: false, deafened: false });
+    expect(unmuted.result).toEqual({ ok: true, muted: false, deafened: false });
+    expect(p.state().self).toMatchObject({ muted: false, deafened: false });
+    // Video ops remain bridge-only.
+    expect((await p.cmd({ kind: 'call', call: 'd1', op: 'video', camera: true, screen: false })).error).toMatch(/bridge mode/);
+    await p.cmd({ kind: 'call', call: 'd1', op: 'leave' });
+  });
+
+  test('direct mode: mid-call unmute retry enables audio if the client was still disabled', async () => {
     Object.assign(globalThis, GLOBALS);
     const c = client({ enabled: false, muted: true });
     const p = page(c);
     c.voice[ME] = { userId: ME, channelId: VOICE };
-    expect((await p.cmd({ kind: 'call', call: 'd1', op: 'join', channelId: VOICE, mode: 'direct' })).ok).toBe(true);
-    expect(c.calls.some((x) => x[0] === 'enabled')).toBe(false);
-    expect(c.calls).toContainEqual(['setSelfMute', false]);
-    expect((await p.cmd({ kind: 'call', call: 'd1', op: 'video', camera: true, screen: false })).error).toMatch(/bridge mode/);
+    // Join muted first, then simulate audio becoming disabled again before a mid-call unmute retry.
+    expect((await p.cmd({ kind: 'call', call: 'd2', op: 'join', channelId: VOICE, mode: 'direct', muted: true })).ok).toBe(true);
+    c.media.enabled = false;
+    c.media.muted = true;
+    const retry = await p.cmd({ kind: 'call', call: 'd2', op: 'mute', muted: false, deafened: false });
+    expect(retry.result).toEqual({ ok: true, muted: false, deafened: false });
+    expect(c.media.enabled).toBe(true);
+    expect(c.media.muted).toBe(false);
+    await p.cmd({ kind: 'call', call: 'd2', op: 'leave' });
+  });
+
+  test('direct mode: leaving while waiting for VOICE_SERVER_UPDATE cancels the join immediately', async () => {
+    Object.assign(globalThis, GLOBALS);
+    const c = client({ enabled: true, muted: false, holdVoiceServer: true });
+    const p = page(c);
+    c.voice[ME] = { userId: ME, channelId: VOICE };
+    const joinId = p.send({ kind: 'call', call: 'd3', op: 'join', channelId: VOICE, mode: 'direct' });
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    expect(p.reply(joinId)).toBeUndefined();
+    const leaveReply = await p.cmd({ kind: 'call', call: 'd3', op: 'leave' });
+    expect(leaveReply.ok).toBe(true);
+    expect(p.reply(joinId)).toMatchObject({ ok: false, error: expect.stringMatching(/left before the call started/) });
   });
 });

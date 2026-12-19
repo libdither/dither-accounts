@@ -1415,6 +1415,12 @@
     // Any voice server handed out from here on is the page's again, after a moment for one already on its way. The next
     // join decides at once (callJoin): a call switched to bridge mode joins again right after this leave.
     if (wasDirect) {
+      if (external.cancel) {
+        const cancel = external.cancel;
+        external.cancel = null;
+        external.waiter = null;
+        cancel();
+      }
       clearTimeout(externalOff);
       externalOff = setTimeout(() => {
         externalOff = null;
@@ -1455,42 +1461,123 @@
     });
   }
 
-  function callMute(muted, deafened) {
+  /**
+   * Temporary audio-input shim for direct mode (where patchMedia is not active): Discord's MediaEngine._enable()
+   * calls getUserMedia + enumerateDevices once to mark audio enabled and immediately destroys the probe stream.
+   * Without audio enabled, MediaEngineStore.isSelfMute() unconditionally returns true even after setSelfMute(false).
+   */
+  function patchAudioProbe() {
+    const md = navigator.mediaDevices;
+    if (!md) return () => {};
+    let probeCtx = null;
+    let probeMic = null;
+    try {
+      probeCtx = new AudioContext({ latencyHint: 'interactive' });
+      probeMic = probeCtx.createMediaStreamDestination();
+    } catch (e) {
+      log('warn', 'could not open silent audio probe', String(e));
+      return () => {};
+    }
+    const gumPatch = (gum) => ({
+      getUserMedia(constraints) {
+        if (!constraints || !constraints.audio || constraints.video) return cloak.apply(gum, this, arguments);
+        const track = probeMic.stream.getAudioTracks()[0];
+        return track ? Promise.resolve(new MediaStream([track.clone()])) : cloak.apply(gum, this, arguments);
+      },
+    }).getUserMedia;
+    const restore = [
+      cloak.replace(Object.getPrototypeOf(md), 'getUserMedia', gumPatch),
+      ...(cloak.apply(hasOwn, md, ['getUserMedia']) ? [cloak.replace(md, 'getUserMedia', gumPatch)] : []),
+      cloak.replace(Object.getPrototypeOf(md), 'enumerateDevices', (enumerate) => ({
+        enumerateDevices() {
+          return cloak.apply(promiseThen, cloak.apply(enumerate, this, arguments), [
+            (list) => (list.some((d) => d.kind === 'audioinput') ? list : [...list, standInMic()]),
+          ]);
+        },
+      }).enumerateDevices),
+    ];
+    return () => {
+      for (const r of restore) r();
+      try {
+        probeCtx && probeCtx.close();
+      } catch (e) {}
+    };
+  }
+
+  /** Begin enabling Discord's audio engine if it has never been enabled in this sandbox (bounded to 3 s). */
+  function beginAudioEnable(unmute) {
+    const ms = mod.MediaEngineStore;
+    const act = mod.AudioActions;
+    if (!ms || !act || typeof ms.isEnabled !== 'function' || ms.isEnabled() || typeof act.enable !== 'function') return null;
+    const cleanup = call.unpatch ? null : patchAudioProbe();
+    let timer = null;
+    const enabled = Promise.resolve(act.enable(unmute)).catch((e) => log('warn', 'the client did not enable its audio', String(e)));
+    return {
+      wait: Promise.race([
+        enabled,
+        new Promise((r) => {
+          timer = setTimeout(r, 3000);
+        }),
+      ]),
+      done() {
+        if (timer !== null) clearTimeout(timer);
+        cleanup && cleanup();
+      },
+    };
+  }
+
+  /** Reconcile the client's deafen and mute flags with the device's choice. */
+  function applyMuteFlags(muted, deafened) {
     const me = mod.MediaEngineStore;
     const act = mod.AudioActions;
     if (!me || !act) throw new Error('the client has no audio settings module');
     if (!!me.isSelfDeaf() !== !!deafened) act.toggleSelfDeaf();
     // Undeafening restores the previous mute, so read it again.
-    if (!!me.isSelfMute() !== !!muted) act.toggleSelfMute();
+    if (!!me.isSelfMute() !== !!muted) {
+      act.toggleSelfMute();
+      if (!!me.isSelfMute() !== !!muted && typeof act.setSelfMute === 'function') act.setSelfMute('default', !!muted);
+    }
+  }
+
+  async function callMute(muted, deafened) {
+    const me = mod.MediaEngineStore;
+    const act = mod.AudioActions;
+    if (!me || !act) throw new Error('the client has no audio settings module');
+    // Unmuting when audio was never enabled requires enabling audio first, otherwise toggleSelfMute/isSelfMute stay muted.
+    if (!muted && !deafened) {
+      const en = beginAudioEnable(true);
+      if (en) {
+        try {
+          await en.wait;
+        } finally {
+          en.done();
+        }
+      }
+    }
+    applyMuteFlags(!!muted, !!deafened);
     if (call.push) call.push();
-    return { ok: true };
+    return { ok: true, muted: !!me.isSelfMute(), deafened: !!me.isSelfDeaf() };
   }
 
   /**
    * The device's mute and deafen at the start of a call, whatever the client kept from its last one. A client whose audio
-   * was never enabled (no microphone ever granted in its sandbox) only answers its unmute by enabling audio: it asks
-   * getUserMedia, which in bridge mode now hands it the device's microphone, and unmutes once that worked. In direct
-   * mode the device sends, so only the gateway's flags matter: set them as they are, without enabling anything.
+   * was never enabled (no microphone ever granted in its sandbox) reports isSelfMute() === true until audio is enabled
+   * via AudioActions.enable(), in both bridge and direct modes. Bridge mode uses patchMedia's microphone; direct mode
+   * uses a temporary silent audio probe so Discord's gateway voice state reflects the device's unmuted state.
    */
   async function syncMute(cmd) {
-    const ms = mod.MediaEngineStore;
-    const act = mod.AudioActions;
     try {
-      if (ms && act && typeof ms.isEnabled === 'function' && !ms.isEnabled()) {
-        if (call.mode === 'bridge' && typeof act.enable === 'function') {
-          // Its getUserMedia is ours by now, so this takes a moment; never more than 3 s of the join.
-          const enabled = Promise.resolve(act.enable(!cmd.muted)).catch((e) => log('warn', 'the client did not enable its audio', String(e)));
-          await Promise.race([enabled, new Promise((r) => setTimeout(r, 3000))]);
-          callMute(!!cmd.muted, !!cmd.deafened);
-          return;
-        }
-        if (typeof act.setSelfMute === 'function') {
-          if (!!ms.isSelfMute() !== !!cmd.muted) act.setSelfMute('default', !!cmd.muted);
-          if (!!ms.isSelfDeaf() !== !!cmd.deafened) act.toggleSelfDeaf();
-          return;
+      const en = beginAudioEnable(!cmd.muted);
+      if (en) {
+        try {
+          await en.wait;
+        } finally {
+          en.done();
         }
       }
-      callMute(!!cmd.muted, !!cmd.deafened);
+      if (call.id !== cmd.call) return;
+      applyMuteFlags(!!cmd.muted, !!cmd.deafened);
+      if (call.push) call.push();
     } catch (e) {
       log('warn', 'could not set the client\'s mute at the start of the call', String(e));
     }
@@ -1571,7 +1658,7 @@
   // it: one Dispatcher interceptor swallows VOICE_SERVER_UPDATE, so the page's own connection waits
   // for an endpoint that never comes. The voice token is scoped to this one connection; the account's
   // login token stays here.
-  const external = { active: false, channelId: null, guildId: null, waiter: null };
+  const external = { active: false, channelId: null, guildId: null, waiter: null, cancel: null };
   /** The timer that hands voice servers back to the page a moment after a direct leave (callLeave). */
   let externalOff = null;
   let interceptor = false;
@@ -1618,17 +1705,33 @@
     Object.assign(external, { active: true, channelId: cmd.channelId, guildId });
     Object.assign(call, { id: cmd.call, mode: 'direct', channelId: cmd.channelId, joinedAt: Date.now() });
     call.unsub = watchCall();
-    syncMute(cmd);
+    await syncMute(cmd);
+    if (call.id !== cmd.call) throw new Error('left before the call started');
     let server;
+    let timer = null;
     try {
       server = await new Promise((resolve, reject) => {
-        external.waiter = resolve;
-        setTimeout(() => reject(new Error('Discord gave no voice server within 20 s')), 20_000);
+        external.waiter = (v) => {
+          external.cancel = null;
+          clearTimeout(timer);
+          resolve(v);
+        };
+        external.cancel = () => {
+          clearTimeout(timer);
+          reject(new Error('left before the call started'));
+        };
+        timer = setTimeout(() => {
+          external.waiter = null;
+          external.cancel = null;
+          reject(new Error('Discord gave no voice server within 20 s'));
+        }, 20_000);
         mod.VoiceActions.selectVoiceChannel(cmd.channelId);
         ringOthers(cmd);
       });
     } catch (e) {
       external.waiter = null;
+      external.cancel = null;
+      clearTimeout(timer);
       await callLeave(false);
       throw e;
     }

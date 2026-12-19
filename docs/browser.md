@@ -25,6 +25,7 @@ its `onCommand`, and `'browser'` in its manifest's and hello's `interfaces`.
 | `browser.key` / `browser.scroll` | write | key presses (xdotool's names, on either display backend), or about a screen of scrolling |
 | `browser.close` | write | close one of its tabs |
 | `browser.fillCard` | write | manager-brokered secret-blind virtual card fill from a Privacy account (requires phone-signed `dither-fillcard-v1`; PAN/CVV/expiry never reach the caller) |
+| `browser.fillEmailCode` | write | manager-brokered secret-blind email verification code fill from a `mail` account (requires phone-signed `dither-fillcode-v1`; the code never reaches the caller) |
 | `browser.confirmPress` | write | visual two-phase commit for guarded buttons: takes a redacted PNG screenshot, sends `dither-press-v1` (bound to `shot-sha256`, with verified PNG preview on Android) to paired approver devices, requires a phone for guarded actions, rechecks the exact redacted PNG, URL and button label, then clicks |
 | `browser.waitClear` | read | if a visible captcha/checkpoint is present, pushes an alert with a live-view link to paired approver devices and waits until the owner clears it |
 | `browser.press` | manage | a click that may buy, pay, send or delete without per-click confirmation. A temporary lease for this operation requires a phone. |
@@ -390,8 +391,9 @@ and wayvnc's control socket); the next start on that account empties it.
   `write`.
 - **Solve a challenge.** A visible captcha (ignoring hidden or invisible Turnstile/reCAPTCHA widgets and badges), an
   "I am human" checkpoint, a code by text or email or an unusual-activity page comes back as `challenge` and is logged.
-  Nothing here answers one: the owner clears it in the live view. The kind's own pulls see the same page and hold the
-  account as they always do.
+  Nothing here solves a captcha automatically: the owner clears it in the live view. For email verification codes,
+  `browser.fillEmailCode` lets the owner approve a one-shot phone-signed fill from a configured `mail` account without
+  exposing the code to the calling app. The kind's own pulls see the same page and hold the account as they always do.
 - **Log what it reads or types.** The log names the op, the site and counts, never typed text or page contents.
 
 ### Approval timing
@@ -414,6 +416,7 @@ bun scripts/browse.ts --account amazon open https://www.amazon.com/dp/<ASIN>
 bun scripts/browse.ts --account amazon read           # elements with refs, then the text
 bun scripts/browse.ts --account amazon click e42
 bun scripts/browse.ts --account amazon shot cart.png
+bun scripts/browse.ts --account site-id fill-code --mail-account mail-id --ref e3 --submit-ref e4 --reason "Verify sign-in"
 bun scripts/browse.ts --account amazon close
 bun scripts/browse.ts lease --account <id> --ttl 15m --url-prefix https://example.com/ --reason "One-off check"
 ```

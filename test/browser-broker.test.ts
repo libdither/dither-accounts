@@ -23,8 +23,10 @@ import { FakeDevice } from '../packages/passkey/test/fake-device.ts';
 
 const BROWSER_ACC = 'acc_broker_cf';
 const PRIVACY_ACC = 'acc_broker_priv';
+const MAIL_ACC = 'acc_broker_mail';
 const SECRET_PAN = '4111111111114242';
 const SECRET_CVV = '789';
+const SECRET_OTP = '739204';
 const FAKE_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 
 let m: Manager;
@@ -36,10 +38,15 @@ let clientNoPrivacy: AccountsClient;
 let currentUrl = 'https://dash.cloudflare.com/billing/payment';
 let currentButtonName = 'Activate Realtime TURN';
 let currentChallenge: string | null = null;
+let currentGuarded = true;
 let typedCards: Record<string, unknown>[] = [];
+let typedSecrets: Record<string, unknown>[] = [];
 let shotBytes = FAKE_PNG;
 let pressedButtons: Record<string, unknown>[] = [];
 let usedPrivacyApprovals: Record<string, number> = {};
+let mailMessages: any[] = [];
+let mailBodyById: Record<string, { subject: string; text: string | null; html: string | null }> = {};
+let mailGetCalls: string[] = [];
 
 const until = async (f: () => boolean | Promise<boolean>, ms = 8000, what = 'condition') => {
   const end = Date.now() + ms;
@@ -64,6 +71,7 @@ beforeAll(async () => {
   const kinds = new Map([
     ['fakebrowser', kindOf({ kind: 'fakebrowser', name: 'Cloudflare', interfaces: ['browser'], entry: '' }, '')],
     ['fakeprivacy', kindOf({ kind: 'fakeprivacy', name: 'Privacy.com', interfaces: ['privacy.cards'], entry: '' }, '')],
+    ['fakemail', kindOf({ kind: 'fakemail', name: 'Mail', interfaces: ['mail'], entry: '' }, '')],
   ]);
   m = await createManager({
     openPage: true,
@@ -95,6 +103,17 @@ beforeAll(async () => {
     '{}',
     'tok2',
     join(dir, PRIVACY_ACC),
+    now,
+    now,
+  );
+  m.store.run(
+    'INSERT INTO account (id, kind, label, config, token, dir, enabled, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)',
+    MAIL_ACC,
+    'fakemail',
+    'Inbox Demo',
+    '{}',
+    'tok3',
+    join(dir, MAIL_ACC),
     now,
     now,
   );
@@ -135,13 +154,31 @@ beforeAll(async () => {
     return res;
   });
 
+  m.router.inProcess.set(MAIL_ACC, async (op, input) => {
+    if (op === 'mail.mailboxes') {
+      return { mailboxes: [{ id: 'INBOX', name: 'INBOX', path: 'INBOX', parentId: null, role: 'inbox', unread: 1, total: mailMessages.length }] };
+    }
+    if (op === 'mail.list') {
+      return { messages: mailMessages, next: null };
+    }
+    if (op === 'mail.get') {
+      const id = String(input.id ?? '');
+      mailGetCalls.push(id);
+      const summary = mailMessages.find((x) => x.id === id);
+      const body = mailBodyById[id];
+      if (!summary || !body) throw new Error(`no message ${id}`);
+      return { ...summary, bcc: [], replyTo: [], inReplyTo: null, references: [], text: body.text, html: body.html, attachments: [] };
+    }
+    throw new Error(`unexpected mail op ${op}`);
+  });
+
   // Stand-in browser account simulating BrowserOps internal commands + TOCTOU checks.
   m.router.inProcess.set(BROWSER_ACC, async (op, input) => {
     if (op === 'browser._challenge') {
       return { tabId: 7, url: currentUrl, title: 'Payment — Cloudflare', challenge: currentChallenge };
     }
     if (op === 'browser._inspectRef') {
-      return { tabId: 7, url: currentUrl, title: 'Payment — Cloudflare', name: currentButtonName, tag: 'button', guarded: true, x: 200, y: 300 };
+      return { tabId: 7, url: currentUrl, title: 'Payment — Cloudflare', name: currentButtonName, tag: 'button', guarded: currentGuarded, x: 200, y: 300 };
     }
     if (op === 'browser.shot') {
       return { tabId: 7, mime: 'image/png', base64: shotBytes.toString('base64'), redactedCount: 2 };
@@ -156,6 +193,11 @@ beforeAll(async () => {
       if (input.expectedUrl !== currentUrl) throw new Error('page URL changed since card-fill approval; fill aborted');
       typedCards.push(input);
       return { tabId: 7, url: currentUrl, title: 'Payment — Cloudflare', filled: ['pan', 'exp', 'cvv'], challenge: null };
+    }
+    if (op === 'browser._typeSecret') {
+      if (input.expectedUrl !== currentUrl) throw new Error('page URL changed since approval; fill aborted');
+      typedSecrets.push(input);
+      return { tabId: 7, url: input.submitRef || input.enter ? `${currentUrl}/verified` : currentUrl, title: 'Verified', challenge: null };
     }
     throw new Error(`unexpected browser op ${op}`);
   });
@@ -334,4 +376,143 @@ test('browser.waitClear: sends live-view alert to phone while challenge is prese
   const cancelled = await client.call(browser, BROWSER_ACC, 'browser.waitClear', { timeoutSec: 10 });
   expect(cancelled.cleared).toBe(false);
   expect(cancelled.challenge).toBe('a captcha');
+});
+
+test('browser.fillEmailCode: phone approves dither-fillcode-v1, types code blind to caller, enforces TOCTOU and guarded refs', async () => {
+  currentUrl = 'https://accounts.acme.example/login/verify';
+  currentButtonName = 'Verify';
+  currentChallenge = 'enter verification code';
+  currentGuarded = false;
+  typedSecrets = [];
+  mailGetCalls = [];
+
+  const now = Date.now();
+  mailMessages = [
+    {
+      id: 'INBOX.1.10',
+      mailboxId: 'INBOX',
+      messageId: '<m10@acme.example>',
+      threadId: null,
+      from: [{ name: 'ACME Security', email: 'noreply@acme.example' }],
+      to: [{ name: 'Ann Lee', email: 'ann@example.com' }],
+      cc: [],
+      subject: 'Your ACME verification code',
+      date: now - 15_000,
+      receivedAt: now - 15_000,
+      flags: { seen: false, flagged: false, answered: false, draft: false },
+      labels: [],
+      size: 512,
+      preview: null,
+      hasAttachments: false,
+    },
+    {
+      id: 'INBOX.1.11',
+      mailboxId: 'INBOX',
+      messageId: '<m11@other.example>',
+      threadId: null,
+      from: [{ name: 'Other Auth', email: 'auth@other.example' }],
+      to: [{ name: 'Ann Lee', email: 'ann@example.com' }],
+      cc: [],
+      subject: 'Login code',
+      date: now - 5_000,
+      receivedAt: now - 5_000,
+      flags: { seen: false, flagged: false, answered: false, draft: false },
+      labels: [],
+      size: 512,
+      preview: null,
+      hasAttachments: false,
+    },
+  ];
+  mailBodyById = {
+    'INBOX.1.10': { subject: 'Your ACME verification code', text: `Hello Ann,\n\nYour verification code is ${SECRET_OTP}.\n`, html: null },
+    'INBOX.1.11': { subject: 'Login code', text: 'Your security code is 111222 and your confirmation code is 333444.', html: null },
+  };
+
+  // 1. Phone denies -> mail.get is NEVER called, nothing typed
+  let sawDisplay: any = null;
+  phone.decideApproval = (r) => {
+    sawDisplay = r.display;
+    return { action: 'deny', message: 'unexpected sign-in' };
+  };
+  await expect(
+    clientNoPrivacy.call(browser, BROWSER_ACC, 'browser.fillEmailCode', {
+      mailAccount: MAIL_ACC,
+      ref: 'e1',
+      submitRef: 'e2',
+      reason: 'Sign in to ACME',
+    }),
+  ).rejects.toThrow(/unexpected sign-in/);
+  expect(mailGetCalls).toEqual([]);
+  expect(typedSecrets).toEqual([]);
+  expect(sawDisplay.kind).toBe('policy');
+  expect(sawDisplay.payload).toContain('dither-fillcode-v1');
+  expect(sawDisplay.payload).toContain(`mail-account ${MAIL_ACC}`);
+  expect(sawDisplay.payload).toContain('message-id INBOX.1.10');
+  expect(sawDisplay.payload).toContain('sender noreply@acme.example');
+  expect(sawDisplay.body).not.toContain('WARNING:');
+
+  // 2. Phone approves -> mail.get runs once, code typed into browser, caller NEVER sees SECRET_OTP
+  phone.decideApproval = () => ({ action: 'approve' });
+  const res = await clientNoPrivacy.call(browser, BROWSER_ACC, 'browser.fillEmailCode', {
+    mailAccount: MAIL_ACC,
+    ref: 'e1',
+    submitRef: 'e2',
+    reason: 'Sign in to ACME',
+  });
+  expect(res).toMatchObject({
+    tabId: 7,
+    url: `${currentUrl}/verified`,
+    mailAccount: MAIL_ACC,
+    messageId: 'INBOX.1.10',
+    from: 'noreply@acme.example',
+    subject: 'Your ACME verification code',
+    codeLength: SECRET_OTP.length,
+    submitted: true,
+    approvedBy: 'Pixel Broker',
+  });
+  expect(JSON.stringify(res)).not.toContain(SECRET_OTP);
+  expect(mailGetCalls).toEqual(['INBOX.1.10']);
+  expect(typedSecrets).toEqual([
+    { tabId: 7, expectedUrl: currentUrl, value: SECRET_OTP, ref: 'e1', submitRef: 'e2' },
+  ]);
+
+  // 3. Sender domain mismatch adds WARNING to phone prompt, and ambiguous body fails with 422
+  sawDisplay = null;
+  phone.decideApproval = (r) => {
+    sawDisplay = r.display;
+    return { action: 'approve' };
+  };
+  await expect(
+    clientNoPrivacy.call(browser, BROWSER_ACC, 'browser.fillEmailCode', {
+      mailAccount: MAIL_ACC,
+      sender: 'other.example',
+      ref: 'e1',
+    }),
+  ).rejects.toThrow(/multiple candidate verification codes/);
+  expect(sawDisplay.body).toContain('WARNING: sender domain differs from target site');
+  expect(typedSecrets.length).toBe(1);
+
+  // 4. TOCTOU: URL changes while waiting for phone approval -> fill aborted
+  phone.decideApproval = () => {
+    currentUrl = 'https://evil.example/phish';
+    return { action: 'approve' };
+  };
+  await expect(
+    clientNoPrivacy.call(browser, BROWSER_ACC, 'browser.fillEmailCode', {
+      mailAccount: MAIL_ACC,
+      ref: 'e1',
+    }),
+  ).rejects.toThrow(/URL changed/);
+  expect(typedSecrets.length).toBe(1);
+
+  // 5. Guarded submitRef refused before even asking the phone
+  currentUrl = 'https://accounts.acme.example/login/verify';
+  currentGuarded = true;
+  await expect(
+    clientNoPrivacy.call(browser, BROWSER_ACC, 'browser.fillEmailCode', {
+      mailAccount: MAIL_ACC,
+      submitRef: 'e9',
+    }),
+  ).rejects.toThrow(/guarded/);
+  currentGuarded = true;
 });

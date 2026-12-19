@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { askText, type Display, displayHash, sha256hex } from '@dither-accounts/approval';
+import { askText, type Display, displayHash, fillEmailCodePayload, sha256hex } from '@dither-accounts/approval';
 import { AccountsClient, CallFailed, register } from '@dither-accounts/client';
 import { approvals } from '@dither-accounts/interfaces';
 import { createManager, type Manager } from '@dither-accounts/manager';
@@ -216,6 +216,21 @@ describe('approvals mirroring, phone-only tier, and smart wake', () => {
     await expect(call('approvals.intent', { id: r.id, action: 'approve' })).rejects.toThrow(/phone/);
     await call('approvals.cancel', { id: r.id });
     expect((await call('approvals.answers', { ids: [r.id] })).ended).toEqual([{ id: r.id, outcome: 'cancelled' }]);
+
+    expect(leaseRequiresPhone(['browser.fillEmailCode'])).toBe(true);
+    const fcPayload = fillEmailCodePayload({
+      app: 'app_demo',
+      browserAccount: 'acc_site1',
+      url: 'https://accounts.acme.example/verify',
+      mailAccount: 'acc_mail1',
+      messageId: 'INBOX.1.2',
+      sender: 'noreply@acme.example',
+    });
+    const fc = makeAsk({ kind: 'policy', payload: fcPayload });
+    await call('approvals.ask', { ask: fc.ask, display: fc.display });
+    expect((await call('approvals.waiting', {})).items.find((x) => x.id === fc.id)?.requirePhone).toBe(true);
+    await expect(call('approvals.intent', { id: fc.id, action: 'approve' })).rejects.toThrow(/phone/);
+    await call('approvals.cancel', { id: fc.id });
   });
 
   test('smart wake delays phone push while desk signer & hub subscriber are online, and chat-only suppresses phone push', async () => {

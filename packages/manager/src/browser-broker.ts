@@ -1,5 +1,5 @@
 /**
- * Manager-brokered high-assurance browser operations (`browser.fillCard`, `browser.confirmPress`, `browser.waitClear`):
+ * Manager-brokered high-assurance browser operations (`browser.fillCard`, `browser.fillEmailCode`, `browser.confirmPress`, `browser.waitClear`):
  *
  * 1. `browser.fillCard` (secret-blind virtual card filling):
  *    - Verifies the calling app can read the source Privacy account's card metadata, checks the target browser tab's
@@ -10,12 +10,20 @@
  *      browser via internal `browser._typeCard` (real OS keystrokes + URL TOCTOU check), and returns ONLY metadata
  *      (`lastFour`, `memo`, `filled`) to the caller. PAN, expiry and CVV never reach the agent or logs.
  *
- * 2. `browser.confirmPress` (visual two-phase commit):
+ * 2. `browser.fillEmailCode` (secret-blind email verification code filling):
+ *    - Finds the newest matching recent message in a `mail` account by metadata only (`mail.list`), inspects the target
+ *      browser tab's URL, and asks paired phone approver devices to sign `dither-fillcode-v1` naming both accounts, the
+ *      exact URL, message id, and sender (with a warning when the sender domain differs from the target site).
+ *    - Only after verifying the phone's P-256 signature and anti-replay, fetches the message body (`mail.get`),
+ *      extracts a single unambiguous verification code, and types it directly into the target browser via internal
+ *      `browser._typeSecret` (real OS keystrokes + URL TOCTOU check). The code never reaches the caller or logs.
+ *
+ * 3. `browser.confirmPress` (visual two-phase commit):
  *    - Inspects the target button (`browser._inspectRef`), grabs an automatically redacted PNG (`browser.shot`), hashes
  *      it (`shot-sha256`), and asks paired approver devices to sign `dither-press-v1` (requiring a redacted preview).
  *    - Re-verifies URL and button label (`browser._pressVerified`, TOCTOU defense) before clicking.
  *
- * 3. `browser.waitClear` (human-in-the-loop checkpoint handoff):
+ * 4. `browser.waitClear` (human-in-the-loop checkpoint handoff):
  *    - Checks whether the tab currently shows a visible captcha/checkpoint (`browser._challenge`).
  *    - If so, notifies paired approver devices with a direct live-view link and waits until the challenge clears (or
  *      is cancelled/times out).
@@ -27,18 +35,24 @@ import {
   type Display,
   displayHash,
   fillCardPayload,
+  fillEmailCodePayload,
   formatCardLimit,
   MAX_IMAGE_BASE64,
   pressPayload,
   sha256hex,
   verifyFillCardApproval,
+  verifyFillEmailCodeApproval,
   verifyPressApproval,
 } from '@dither-accounts/approval';
 import type {
   BrowserAfter,
   BrowserConfirmPressResult,
   BrowserFillCardResult,
+  BrowserFillEmailCodeResult,
   BrowserWaitClearResult,
+  Mailbox,
+  MailMessage,
+  MailSummary,
   PrivacyCard,
   PrivacyCardSecret,
 } from '@dither-accounts/interfaces';
@@ -47,12 +61,16 @@ import type { Approvers } from './approvers.ts';
 import { BitwardenLogins } from './bitwarden.ts';
 import type { Store } from './db.ts';
 import type { Kind } from './kinds.ts';
+import { domainMatchesHost, extractVerificationCode, registrableDomain } from './otp.ts';
 import { type Call, CallFailure, PAGE_APP, type Router } from './router.ts';
 import { ExtractorError, type Supervisor } from './supervisor.ts';
 
 const DEFAULT_WAIT_SEC = 180;
 const MAX_WAIT_SEC = 300;
 const PRESS_WAIT_SEC = 3_600;
+const EMAIL_CODE_WAIT_SEC = 600;
+const DEFAULT_EMAIL_SINCE_SEC = 900;
+const MAX_EMAIL_SINCE_SEC = 3_600;
 const DEFAULT_POLL_MS = 1000;
 
 function newApprovalId(): string {
@@ -126,6 +144,8 @@ export class BrowserBroker {
     switch (c.op) {
       case 'browser.fillCard':
         return this.fillCard(c);
+      case 'browser.fillEmailCode':
+        return this.fillEmailCode(c);
       case 'browser.confirmPress':
         return this.confirmPress(c);
       case 'browser.waitClear':
@@ -292,6 +312,227 @@ export class BrowserBroker {
       filled: typed.filled,
       approvedBy: verified.device.name,
       challenge: typed.challenge,
+    };
+  }
+
+  private async fillEmailCode(c: Call): Promise<BrowserFillEmailCodeResult> {
+    const i = c.input;
+    const mailAccountId = String(i.mailAccount ?? '');
+    if (!mailAccountId) fail('invalid', 'mailAccount is required', 400);
+
+    const mailAcc = this.store.account(mailAccountId);
+    if (!mailAcc || !mailAcc.enabled) fail('invalid', `no enabled mail account ${mailAccountId}`, 404);
+    const mailKind = this.kinds.get(mailAcc!.kind);
+    if (!mailKind?.ifaces.some((x) => x.name === 'mail')) {
+      fail('invalid', `${mailAcc!.label} (${mailAcc!.kind}) does not offer mail`, 400);
+    }
+
+    const ref = i.ref === undefined ? undefined : String(i.ref);
+    if (ref !== undefined && !/^e\d+$/.test(ref)) fail('invalid', 'ref must be one browser.read gave (e1, e2…)', 400);
+    const submitRef = i.submitRef === undefined ? undefined : String(i.submitRef);
+    if (submitRef !== undefined && !/^e\d+$/.test(submitRef)) fail('invalid', 'submitRef must be one browser.read gave (e1, e2…)', 400);
+
+    const sinceSec = i.sinceSec === undefined ? DEFAULT_EMAIL_SINCE_SEC : Number(i.sinceSec);
+    if (!Number.isInteger(sinceSec) || sinceSec < 10 || sinceSec > MAX_EMAIL_SINCE_SEC) {
+      fail('invalid', `sinceSec must be an integer between 10 and ${MAX_EMAIL_SINCE_SEC}`, 400);
+    }
+    const waitSec = i.waitSec === undefined ? EMAIL_CODE_WAIT_SEC : Number(i.waitSec);
+    if (!Number.isInteger(waitSec) || waitSec < 5 || waitSec > PRESS_WAIT_SEC) {
+      fail('invalid', `waitSec must be an integer between 5 and ${PRESS_WAIT_SEC}`, 400);
+    }
+    if (!this.approvers.approvalKeys().some((k) => k.kind === 'phone')) {
+      fail('offline', 'no paired phone approver device with an approval key is available', 503);
+    }
+
+    // 1. Inspect target tab URL (and refs, if named) before touching email.
+    const tabArg = i.tabId !== undefined ? { tabId: i.tabId } : {};
+    const tab = await this.execAccount<BrowserAfter>(c.account.id, 'browser._challenge', tabArg, 30_000);
+    if (!tab.url || !/^https?:\/\/[\x21-\x7e]{1,512}$/.test(tab.url)) {
+      fail('invalid', `target tab URL "${tab.url}" is not an eligible http(s) page`, 400);
+    }
+    if (ref) {
+      const targetEl = await this.execAccount<{ guarded: boolean }>(c.account.id, 'browser._inspectRef', { tabId: tab.tabId, ref }, 30_000);
+      if (targetEl.guarded) fail('denied', 'ref points to a guarded element; refusing to click it via fillEmailCode', 403);
+    }
+    let submitLabel: string | null = null;
+    if (submitRef) {
+      const subEl = await this.execAccount<{ name: string; tag: string; guarded: boolean }>(c.account.id, 'browser._inspectRef', { tabId: tab.tabId, ref: submitRef }, 30_000);
+      if (subEl.guarded) fail('denied', 'submitRef points to a guarded button; use browser.confirmPress instead', 403);
+      submitLabel = cleanLine(subEl.name || subEl.tag || submitRef, 80) || submitRef;
+    }
+
+    // 2. Find the newest matching recent email by metadata only (no body fetched until phone signs).
+    const mbRes = await this.execAccount<{ mailboxes: Mailbox[] }>(mailAccountId, 'mail.mailboxes', {}, 60_000);
+    const mailboxes = mbRes?.mailboxes ?? [];
+    const inbox = mailboxes.find((m) => m.role === 'inbox') ?? mailboxes.find((m) => m.name.toLowerCase() === 'inbox') ?? mailboxes[0];
+    if (!inbox) fail('failed', `no inbox found on ${mailAcc!.label}`, 404);
+
+    const cutoff = this.now() - sinceSec * 1000;
+    const listRes = await this.execAccount<{ messages: MailSummary[] }>(
+      mailAccountId,
+      'mail.list',
+      { mailboxId: inbox.id, limit: 30, since: cutoff },
+      60_000,
+    );
+    const senderFilter = cleanLine(i.sender, 200).toLowerCase();
+    const subjectFilter = cleanLine(i.subject, 200).toLowerCase();
+    const targetDomain = registrableDomain(new URL(tab.url).hostname);
+
+    const candidates = (listRes?.messages ?? [])
+      .filter((m) => {
+        const ts = m.receivedAt || m.date || 0;
+        if (ts < cutoff) return false;
+        const froms = m.from ?? [];
+        if (senderFilter) {
+          const hit = froms.some(
+            (a) => (a.email ?? '').toLowerCase().includes(senderFilter) || (a.name ?? '').toLowerCase().includes(senderFilter),
+          );
+          if (!hit) return false;
+        } else {
+          if (!targetDomain) return false;
+          const hit = froms.some((a) => registrableDomain(a.email ?? '') === targetDomain);
+          if (!hit) return false;
+        }
+        if (subjectFilter && !(m.subject ?? '').toLowerCase().includes(subjectFilter)) return false;
+        return typeof m.id === 'string' && /^[\x21-\x7e]{1,256}$/.test(m.id);
+      })
+      .sort((a, b) => (b.receivedAt || b.date || 0) - (a.receivedAt || a.date || 0));
+
+    const match = candidates[0];
+    if (!match) {
+      fail('failed', `no matching recent email found in ${mailAcc!.label} within the last ${sinceSec}s`, 404);
+    }
+
+    const fromRaw = (match.from?.[0]?.email ?? '').trim().toLowerCase();
+    const senderField = fromRaw && /^[\x21-\x7e]{1,254}$/.test(fromRaw) ? fromRaw : 'unknown';
+    const subjectLine = cleanLine(match.subject, 200) || '(no subject)';
+    const receivedAt = match.receivedAt || match.date || this.now();
+    const ageSec = Math.max(0, Math.round((this.now() - receivedAt) / 1000));
+    const domainMatch = fromRaw ? domainMatchesHost(fromRaw, tab.url) : false;
+
+    // 3. Ask paired phone approver devices to sign `dither-fillcode-v1`.
+    const appId = c.app.id === PAGE_APP.id ? 'app_page' : c.app.id;
+    const payload = fillEmailCodePayload({
+      app: appId,
+      browserAccount: c.account.id,
+      url: tab.url,
+      mailAccount: mailAccountId,
+      messageId: match.id,
+      sender: senderField,
+    });
+    const reason = cleanLine(i.reason, 300);
+    const title = cleanTitle(`Fill email code into ${c.account.label}`);
+    const bodyLines = [
+      `Target: ${c.account.label} (${c.account.kind})`,
+      `URL: ${tab.url}`,
+      `Mail: ${mailAcc!.label} (${mailAcc!.kind})`,
+      `From: ${senderField}`,
+      `Subject: ${subjectLine}`,
+      `Received: ${ageSec}s ago`,
+      `App: ${c.app.name}`,
+    ];
+    if (!domainMatch) bodyLines.push(`WARNING: sender domain differs from target site (${new URL(tab.url).hostname})`);
+    if (submitLabel) bodyLines.push(`Submit: click "${submitLabel}"`);
+    else if (i.enter === true) bodyLines.push('Submit: press Enter');
+    if (reason) bodyLines.push(`Reason: ${reason}`);
+    const body = bodyLines.join('\n');
+
+    const id = newApprovalId();
+    const created = this.now();
+    const ask = askText({
+      id,
+      kind: 'policy',
+      asker: 'accounts',
+      created,
+      expires: created + waitSec * 1000,
+      payloadSha256: sha256hex(payload),
+      displaySha256: displayHash(title, body),
+    });
+    const display: Display = {
+      kind: 'policy',
+      asker: 'accounts',
+      title,
+      body,
+      payload,
+      urgency: 'high',
+      actions: [
+        { id: 'approve', label: 'Fill code', needs: 'signed' },
+        { id: 'deny', label: 'Deny', needs: 'any' },
+      ],
+    };
+
+    const outcome = await this.approvals.askAndWait(ask, display, { requirePhone: true });
+    if (outcome.kind === 'ended') {
+      if (outcome.outcome === 'denied') {
+        fail('denied', outcome.message ? `denied: ${outcome.message}` : 'email-code fill was denied', 403);
+      }
+      fail('denied', outcome.outcome === 'expired' ? 'email-code fill timed out' : 'email-code fill was cancelled', 408);
+    }
+    const ans = outcome.answer;
+    if (!ans.ok || ans.action !== 'approve' || !ans.statement || !ans.signature) {
+      fail('denied', ans.ok && ans.message ? `denied: ${ans.message}` : 'email-code fill was denied on device', 403);
+    }
+    const phoneKeys = this.approvers.approvalKeys().filter((k) => k.kind === 'phone');
+    const verified = await verifyFillEmailCodeApproval(
+      { statement: ans.statement, payload, signature: ans.signature },
+      phoneKeys,
+      {
+        app: appId,
+        browserAccount: c.account.id,
+        url: tab.url,
+        mailAccount: mailAccountId,
+        messageId: match.id,
+        sender: senderField,
+      },
+      this.now(),
+    );
+    if (!verified.ok) fail('denied', verified.error, 403);
+    this.consumeApproval(verified.statement.id, verified.statement.expires);
+
+    // 4. Fetch the approved email body, extract one unambiguous verification code, and type it directly into the browser.
+    const full = await this.execAccount<MailMessage>(mailAccountId, 'mail.get', { id: match.id }, 60_000);
+    const extracted = extractVerificationCode({
+      subject: full?.subject ?? match.subject ?? '',
+      text: full?.text ?? null,
+      html: full?.html ?? null,
+    });
+    if (!extracted.ok) {
+      fail(
+        'failed',
+        extracted.reason === 'ambiguous'
+          ? `multiple candidate verification codes (${extracted.count}) found in the approved email; aborting`
+          : 'could not find a verification code in the approved email',
+        422,
+      );
+    }
+
+    const typed = await this.execAccount<BrowserAfter>(
+      c.account.id,
+      'browser._typeSecret',
+      {
+        tabId: tab.tabId,
+        expectedUrl: tab.url,
+        value: extracted.code,
+        ...(ref ? { ref } : {}),
+        ...(i.clear === true ? { clear: true } : {}),
+        ...(submitRef ? { submitRef } : i.enter === true ? { enter: true } : {}),
+      },
+      75_000,
+    );
+
+    return {
+      tabId: typed.tabId,
+      url: typed.url,
+      title: typed.title,
+      challenge: typed.challenge,
+      mailAccount: mailAccountId,
+      messageId: match.id,
+      from: senderField,
+      subject: subjectLine,
+      receivedAt,
+      codeLength: extracted.code.length,
+      submitted: Boolean(submitRef || i.enter === true),
+      approvedBy: verified.device.name,
     };
   }
 

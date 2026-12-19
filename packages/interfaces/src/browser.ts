@@ -80,6 +80,18 @@ export interface BrowserFillCardResult {
   challenge: string | null;
 }
 
+/** Result of manager-brokered secret-blind `browser.fillEmailCode` (never includes the verification code). */
+export interface BrowserFillEmailCodeResult extends BrowserAfter {
+  mailAccount: string;
+  messageId: string;
+  from: string;
+  subject: string;
+  receivedAt: number;
+  codeLength: number;
+  submitted: boolean;
+  approvedBy: string;
+}
+
 /** Result of phone-confirmed `browser.confirmPress` bound to a redacted screenshot SHA-256. */
 export interface BrowserConfirmPressResult extends BrowserAfter {
   button: string;
@@ -162,6 +174,25 @@ export const browser = iface({
       }),
       s.typed<BrowserFillCardResult>(),
       320_000,
+    ),
+    'browser.fillEmailCode': op(
+      'write',
+      'Ask paired phone approver devices to approve extracting a recent email verification code from a mail account and typing it directly into this tab with real keystrokes; the code never reaches the caller',
+      s.object({
+        ...tab,
+        mailAccount: s.string,
+        ref: s.optional(s.string),
+        sender: s.optional(s.string),
+        subject: s.optional(s.string),
+        sinceSec: s.optional(s.integer),
+        clear: s.optional(s.boolean),
+        enter: s.optional(s.boolean),
+        submitRef: s.optional(s.string),
+        reason: s.optional(s.string),
+        waitSec: s.optional(s.integer),
+      }),
+      s.typed<BrowserFillEmailCodeResult>(),
+      3_780_000,
     ),
     'browser.waitClear': op(
       'read',

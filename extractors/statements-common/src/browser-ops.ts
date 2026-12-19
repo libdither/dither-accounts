@@ -317,6 +317,47 @@ export class BrowserOps {
         const after = await this.after(id);
         return { ...after, filled };
       }
+      case 'browser._typeSecret': {
+        const id = await this.tab(i.tabId);
+        this.notBusy();
+        const info = await this.info(id);
+        if (typeof i.expectedUrl === 'string' && info.url !== i.expectedUrl) {
+          throw new StatusError('page URL changed since approval; fill aborted', 409, 'changed');
+        }
+        const value = typeof i.value === 'string' ? i.value : '';
+        if (!value || value.length > 64 || !/^[\x20-\x7e]+$/.test(value)) {
+          throw new StatusError('secret value must be 1 to 64 printable ASCII characters', 400);
+        }
+        const target = typeof i.ref === 'string' ? await this.point(id, i.ref) : null;
+        if (target?.guarded) {
+          throw new StatusError(`"${target.name || target.tag}" is guarded; refusing to click it`, 403, 'guarded');
+        }
+        const submit = typeof i.submitRef === 'string' ? await this.point(id, i.submitRef) : null;
+        if (submit?.guarded) {
+          throw new StatusError(`"${submit.name || submit.tag}" is guarded; use browser.confirmPress`, 403, 'guarded');
+        }
+        await this.input(id, async (s) => {
+          if (target) {
+            await s.click(target.x, target.y);
+            await sleep(150);
+          }
+          if (i.clear) {
+            await s.keys(['ctrl+a', 'BackSpace']);
+            await sleep(80);
+          }
+          await s.type(value, 35);
+          if (submit) {
+            await sleep(120);
+            await s.click(submit.x, submit.y);
+          } else if (i.enter === true) {
+            await sleep(120);
+            await s.keys(['Return']);
+          }
+        });
+        // Never log the typed secret or its length.
+        this.o.log('info', 'browser._typeSecret: filled secret field');
+        return submit || i.enter === true ? this.settle(id) : this.after(id);
+      }
     }
     throw new StatusError(`no browser operation "${cmd.t}"`, 400);
   }

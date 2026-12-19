@@ -1794,6 +1794,13 @@
      "cardAccount": ""
     }
    },
+   "browser.fillEmailCode": {
+    "input": "{\n  mailAccount: string;\n  ref?: string;\n  clear?: boolean;\n  tabId?: number;\n  enter?: boolean;\n  reason?: string;\n  waitSec?: number;\n  sender?: string;\n  subject?: string;\n  sinceSec?: number;\n  submitRef?: string;\n}",
+    "output": "{\n  mailAccount: string;\n  messageId: string;\n  from: string;\n  subject: string;\n  receivedAt: number;\n  codeLength: number;\n  submitted: boolean;\n  approvedBy: string;\n  tabId: number;\n  url: string;\n  title: string;\n  challenge: null | string;\n}",
+    "example": {
+     "mailAccount": ""
+    }
+   },
    "browser.waitClear": {
     "input": "{ notify?: boolean; tabId?: number; reason?: string; timeoutSec?: number }",
     "output": "{ tabId: number; cleared: boolean; url: string; title: string; challenge: null | string }",

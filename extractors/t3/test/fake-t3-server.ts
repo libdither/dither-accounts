@@ -38,10 +38,21 @@ export interface FakeThread {
   subagent: boolean;
   items: FakeItem[];
 }
+export interface FakeUserActionItem {
+  id: string;
+  threadId: string;
+  label: string;
+  reason: string;
+  url?: string;
+  actionLabel?: string;
+  actionStatus: 'pending' | 'completed' | 'declined' | 'cancelled' | 'failed';
+}
 export interface FakeOpts {
   baseDir: string;
   /** The shell stream answers 426 (another orchestration protocol): the extractor falls back to the list. */
   noShell?: boolean;
+  /** Simulate an older T3 Code server without `userActions.answerRequest`. */
+  noUserActions?: boolean;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -53,13 +64,17 @@ export class FakeT3 {
   ];
   threads = new Map<string, FakeThread>();
   sessions = new Map<string, { id: string; subject: string; scopes: string[]; revoked: boolean }>();
-  tickets = new Set<string>();
+  tickets = new Map<string, { scopes: string[] }>();
   /** Every turn the fake CLI sent: { threadId, message }. */
   sends: { threadId: string; message: string }[] = [];
   /** MCP tool calls, by name. */
   calls = new Map<string, number>();
-  server: Server<{ ticket: string }>;
-  private sockets = new Set<ServerWebSocket<{ ticket: string }>>();
+  /** `user_action_request` turn items, keyed by `${threadId}\0${itemId}`. */
+  userActions = new Map<string, FakeUserActionItem>();
+  /** Every `userActions.answerRequest` call accepted by the fake server. */
+  answeredUserActions: { threadId: string; turnItemId: string; answer: { type: string } }[] = [];
+  server: Server<{ ticket: string; scopes: string[] }>;
+  private sockets = new Set<ServerWebSocket<{ ticket: string; scopes: string[] }>>();
   private seq = 100;
   private n = 0;
   private clock = Date.parse('2026-01-05T10:00:00Z');
@@ -67,7 +82,7 @@ export class FakeT3 {
   constructor(readonly opts: FakeOpts) {
     this.seed();
     const self = this;
-    this.server = Bun.serve<{ ticket: string }>({
+    this.server = Bun.serve<{ ticket: string; scopes: string[] }>({
       port: 0,
       hostname: '127.0.0.1',
       async fetch(req, server) {
@@ -75,14 +90,16 @@ export class FakeT3 {
         if (url.pathname === '/ws') {
           if (url.searchParams.get('orchestrationProtocol') !== '2' || self.opts.noShell) return Response.json({ code: 'orchestration_protocol_incompatible' }, { status: 426 });
           const ticket = url.searchParams.get('wsTicket') ?? '';
-          if (!self.tickets.delete(ticket)) return new Response('no', { status: 401 });
-          return server.upgrade(req, { data: { ticket } }) ? undefined : new Response('upgrade failed', { status: 400 });
+          const info = self.tickets.get(ticket);
+          if (!info) return new Response('no', { status: 401 });
+          self.tickets.delete(ticket);
+          return server.upgrade(req, { data: { ticket, scopes: info.scopes } }) ? undefined : new Response('upgrade failed', { status: 400 });
         }
         if (url.pathname === '/api/auth/websocket-ticket' && req.method === 'POST') {
           const s = self.auth(req);
           if (!s || s.subject === 'mcp-client') return new Response('no', { status: 401 });
           const ticket = `ticket-${self.n++}`;
-          self.tickets.add(ticket);
+          self.tickets.set(ticket, { scopes: s.scopes });
           return Response.json({ ticket, expiresAt: iso(Date.now() + 60_000) });
         }
         if (url.pathname === '/mcp') return self.mcp(req);
@@ -95,8 +112,49 @@ export class FakeT3 {
         message(ws, raw) {
           const m = JSON.parse(String(raw));
           if (m._tag === 'Ping') return void ws.send(JSON.stringify({ _tag: 'Pong' }));
-          if (m._tag === 'Request' && m.tag === 'orchestration.subscribeShell') {
+          if (m._tag !== 'Request') return;
+          if (m.tag === 'orchestration.subscribeShell') {
             ws.send(JSON.stringify({ _tag: 'Chunk', requestId: m.id, values: [{ kind: 'snapshot', snapshot: { schemaVersion: 1, snapshotSequence: self.seq, projects: self.projects, threads: [...self.threads.values()].map((t) => self.shell(t)), archivedThreads: [] } }] }));
+            return;
+          }
+          if (m.tag === 'orchestration.getTurnItem') {
+            if (!ws.data.scopes.includes('orchestration:read')) {
+              ws.send(JSON.stringify({ _tag: 'Exit', requestId: m.id, exit: { _tag: 'Failure', cause: [{ _tag: 'Fail', error: { _tag: 'EnvironmentAuthorizationError', message: 'Missing orchestration:read scope' } }] } }));
+              return;
+            }
+            const ua = self.userActions.get(`${m.payload?.threadId}\0${m.payload?.itemId}`);
+            ws.send(JSON.stringify({ _tag: 'Exit', requestId: m.id, exit: { _tag: 'Success', value: { item: ua ? { ...ua, type: 'user_action_request' } : null } } }));
+            return;
+          }
+          if (m.tag === 'userActions.answerRequest') {
+            if (self.opts.noUserActions) {
+              ws.send(JSON.stringify({ _tag: 'Exit', requestId: m.id, exit: { _tag: 'Failure', cause: [{ _tag: 'Die', defect: 'Unknown RPC: userActions.answerRequest' }] } }));
+              return;
+            }
+            if (!ws.data.scopes.includes('orchestration:operate')) {
+              ws.send(JSON.stringify({ _tag: 'Exit', requestId: m.id, exit: { _tag: 'Failure', cause: [{ _tag: 'Fail', error: { _tag: 'EnvironmentAuthorizationError', message: 'Missing orchestration:operate scope' } }] } }));
+              return;
+            }
+            const threadId = String(m.payload?.threadId ?? '');
+            const turnItemId = String(m.payload?.turnItemId ?? '');
+            const answerType = m.payload?.answer?.type;
+            const ua = self.userActions.get(`${threadId}\0${turnItemId}`);
+            if (!ua) {
+              ws.send(JSON.stringify({ _tag: 'Exit', requestId: m.id, exit: { _tag: 'Failure', cause: [{ _tag: 'Fail', error: { _tag: 'UserActionRequestError', reason: 'not_found' } }] } }));
+              return;
+            }
+            if (ua.actionStatus !== 'pending') {
+              ws.send(JSON.stringify({ _tag: 'Exit', requestId: m.id, exit: { _tag: 'Failure', cause: [{ _tag: 'Fail', error: { _tag: 'UserActionRequestError', reason: 'already_answered' } }] } }));
+              return;
+            }
+            ua.actionStatus = answerType === 'decline' ? 'declined' : 'completed';
+            self.answeredUserActions.push({ threadId, turnItemId, answer: { type: String(answerType) } });
+            const t = self.threads.get(threadId);
+            if (t && t.pending?.id === turnItemId) {
+              t.pending = null;
+              self.push(threadId);
+            }
+            ws.send(JSON.stringify({ _tag: 'Exit', requestId: m.id, exit: { _tag: 'Success', value: null } }));
           }
         },
       },
@@ -208,6 +266,32 @@ export class FakeT3 {
     this.projects.push(p);
     const frame = JSON.stringify({ _tag: 'Chunk', requestId: '1', values: [{ kind: 'project.updated', sequence: ++this.seq, project: p }] });
     for (const ws of this.sockets) ws.send(frame);
+  }
+
+  /** Adds a `user_action_request` turn item to a thread and marks it pending when `actionStatus` is pending. */
+  addUserAction(
+    threadId: string,
+    opts: { id?: string; label: string; reason: string; url?: string; actionLabel?: string; actionStatus?: FakeUserActionItem['actionStatus'] },
+  ): FakeUserActionItem {
+    const t = this.threads.get(threadId);
+    if (!t) throw new Error(`unknown fake thread ${threadId}`);
+    const id = opts.id ?? `turn-item:user-action-request:${threadId}:${this.n++}`;
+    const ua: FakeUserActionItem = {
+      id,
+      threadId,
+      label: opts.label,
+      reason: opts.reason,
+      ...(opts.url !== undefined ? { url: opts.url } : {}),
+      ...(opts.actionLabel !== undefined ? { actionLabel: opts.actionLabel } : {}),
+      actionStatus: opts.actionStatus ?? 'pending',
+    };
+    this.userActions.set(`${threadId}\0${id}`, ua);
+    if (ua.actionStatus === 'pending') {
+      t.pending = { id, kind: 'user_input' };
+      t.status = 'running';
+      this.push(threadId);
+    }
+    return ua;
   }
 
   /** The agent says something (settled), and the stream hears of it. */

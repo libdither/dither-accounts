@@ -8,9 +8,9 @@
  *   bun packages/manager/src/cli.ts grant <app> <interface> <level> [--accounts a,b] [--kinds k,l] [--dry-run]
  *   bun packages/manager/src/cli.ts import-dither-chat --hub-data <dir> (--accounts id,id | --all) [--dry-run]
  *   bun packages/manager/src/cli.ts forget <account>      stop it and drop it from the registry; its directory stays
- *   bun packages/manager/src/cli.ts add <kind> [key=value…] [--label L] [--sign-in-with <account>] [--provider <provider>]
+ *   bun packages/manager/src/cli.ts add <kind> [key=value…] [--label L] [--sign-in-with <account>] [--provider <provider>] [--t3-resolve]
  *                                                     a new account, as the page's Add does (no secret fields: those are the page's)
- *   bun packages/manager/src/cli.ts sign-in <account> --with <account> [--provider <provider>] [--no-wait]
+ *   bun packages/manager/src/cli.ts sign-in <account> --with <account> [--provider <provider>] [--no-wait] [--t3-resolve] [--t3-thread <id>] [--t3-turn-item <id>]
  *                                                     link an account here (Google, GitHub…) to it and sign it in with that:
  *                                                     its browser presses the site's "Continue with …" button itself
  *   bun packages/manager/src/cli.ts display <account> <backend>|default   the screen its sandboxes draw on: x11, tigervnc, kasmvnc, wayland or wayland-tigervnc (restarts it)
@@ -47,6 +47,7 @@ import { CLI_HEADER, CLI_TOKEN_FILE, ensureSessionTable, LOGIN_FILE, MIN_PASSWOR
 import { newToken, Store } from './db.ts';
 import { ownDir } from './files.ts';
 import { accountProcesses, LOCK } from './supervisor.ts';
+import { resolveT3UserAction } from './t3-actions.ts';
 
 const argv = process.argv.slice(2);
 const flag = (n: string) => argv.includes(`--${n}`);
@@ -54,7 +55,7 @@ const opt = (n: string) => {
   const i = argv.indexOf(`--${n}`);
   return i >= 0 ? argv[i + 1] : undefined;
 };
-const positional = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--') && !['--dry-run', '--all', '--no-wait'].includes(argv[i - 1])));
+const positional = argv.filter((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--') && !['--dry-run', '--all', '--no-wait', '--t3-resolve'].includes(argv[i - 1])));
 const [cmd, ...rest] = positional;
 const root = resolve(import.meta.dir, '../../..');
 const url = (opt('url') ?? process.env.DITHER_ACCOUNTS_URL ?? 'http://127.0.0.1:8486').replace(/\/$/, '');
@@ -95,12 +96,24 @@ function store(): Store {
 const list = (s: string | undefined) => (s ? s.split(',').map((x) => x.trim()).filter(Boolean) : undefined);
 
 /** A started sign-in (signin.ts start), until it ends: how it went, and the exit code says so. */
-async function waitSignIn(id: string) {
+async function waitSignIn(id: string, linked?: string) {
   const end = Date.now() + 12 * 60_000;
   while (Date.now() < end) {
     const r = (await call('GET', `/api/accounts/${encodeURIComponent(id)}/sign-in`)).signIn;
     if (r && !r.running) {
-      if (r.ok) return void console.log(`${id}: signed in (${r.note})`);
+      if (r.ok) {
+        console.log(`${id}: signed in (${r.note})`);
+        if (flag('t3-resolve') || opt('t3-thread') || opt('t3-turn-item')) {
+          const t3 = await resolveT3UserAction({
+            threadId: opt('t3-thread'),
+            turnItemId: opt('t3-turn-item'),
+            accountIds: linked ? [id, linked] : [id],
+          });
+          if (t3.resolved) console.log(`${id}: resolved T3 user action (${t3.threadId})`);
+          else console.error(`${id}: note: could not resolve T3 user action: ${t3.reason}`);
+        }
+        return;
+      }
       die(`${id}: not signed in: ${r.note}`);
     }
     await Bun.sleep(2000);
@@ -271,7 +284,7 @@ async function main() {
       const r = await call('POST', '/api/accounts', { kind, ...(opt('label') ? { label: opt('label') } : {}), config, ...(using ? { signInWith: { [signInProvider!]: using } } : {}) });
       console.log(`added ${r.id} (${kind})`);
       if (r.signIn?.error) die(`not signed in with ${using}: ${r.signIn.error}`);
-      if (using) await waitSignIn(r.id);
+      if (using) await waitSignIn(r.id, using);
       return;
     }
     case 'sign-in': {
@@ -282,7 +295,7 @@ async function main() {
       const provider = opt('provider');
       await call('POST', `/api/accounts/${encodeURIComponent(id)}/sign-in`, { ...(provider ? { provider } : {}), account: using });
       console.log(`${id}: signing in with ${using}`);
-      if (!flag('no-wait')) await waitSignIn(id);
+      if (!flag('no-wait')) await waitSignIn(id, using);
       return;
     }
     case 'set-password':

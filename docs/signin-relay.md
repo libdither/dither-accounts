@@ -64,7 +64,7 @@ bun packages/manager/src/cli.ts sign-in <account> --with <google or github-web a
 ```
 
 When `--provider` is omitted, the provider (`google` or `github`) is inferred from the answering account's kind.
-Each waits for the sign-in to end and says how it went. On the page's API: `POST /api/accounts` takes
+Each waits for the sign-in to end and says how it went. Pass `--t3-resolve` (or `--t3-thread <id>`) to complete a waiting T3 Code `user_action_request` card automatically once the sign-in succeeds. On the page's API: `POST /api/accounts` takes
 `signInWith: { google: <id> }` (or `{ github: <id> }`), `POST /api/accounts/<id>/sign-in` takes `{ provider?, account }`,
 and `GET /api/accounts/<id>/sign-in` says how the last one went. The page's add form uses the first.
 

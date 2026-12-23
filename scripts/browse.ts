@@ -16,7 +16,7 @@
  *   bun scripts/browse.ts press <ref> [--confirm] [--reason "..."]
  *   bun scripts/browse.ts fill-card --card-account <id> --card-id <id> [--pan-ref e1 --exp-ref e2 --cvv-ref e3 | --focus-ref e1 | --focus-frame] [--exp-format MMYY|MM/YY|MM/YYYY] [--reason "..."]
  *   bun scripts/browse.ts fill-code --mail-account <id> [--ref e1] [--sender <email|domain>] [--subject <text>] [--since 900] [--clear] [--enter | --submit-ref e2] [--wait 600] [--reason "..."]
- *   bun scripts/browse.ts wait-clear [--wait 180] [--no-notify] [--reason "..."]
+ *   bun scripts/browse.ts wait-clear [--wait 180] [--no-notify] [--reason "..."] [--t3-resolve] [--t3-thread <id>] [--t3-turn-item <id>]
  *   bun scripts/browse.ts lease --account <id> [--ttl 15m] [--max-uses N] [--url-prefix U] [--press] [--reason "..."]
  *   bun scripts/browse.ts status                                this tool's grant, requests and active leases
  *
@@ -36,9 +36,10 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AccountsClient, type AccountView, CallFailed, register, requestLease, self } from '@dither-accounts/client';
 import { type BrowserAfter, type BrowserPage, browser } from '@dither-accounts/interfaces';
+import { resolveT3UserAction } from '@dither-accounts/manager/t3-actions';
 
 const argv = process.argv.slice(2);
-const VALUE_FLAGS = ['account', 'url', 'tab', 'text', 'ttl', 'max-uses', 'url-prefix', 'reason', 'wait', 'ops', 'card-account', 'card-id', 'pan-ref', 'exp-ref', 'cvv-ref', 'focus-ref', 'exp-format', 'mail-account', 'ref', 'sender', 'subject', 'since', 'submit-ref'];
+const VALUE_FLAGS = ['account', 'url', 'tab', 'text', 'ttl', 'max-uses', 'url-prefix', 'reason', 'wait', 'ops', 'card-account', 'card-id', 'pan-ref', 'exp-ref', 'cvv-ref', 'focus-ref', 'exp-format', 'mail-account', 'ref', 'sender', 'subject', 'since', 'submit-ref', 't3-thread', 't3-turn-item'];
 const opt = (n: string) => {
   const i = argv.indexOf(`--${n}`);
   return i >= 0 ? argv[i + 1] : undefined;
@@ -269,7 +270,20 @@ async function main() {
           ...(opt('reason') ? { reason: opt('reason') } : {}),
           ...(flag('no-notify') ? { notify: false } : {}),
         });
-        if (!json) {
+        const wantT3Resolve = flag('t3-resolve') || Boolean(opt('t3-thread')) || Boolean(opt('t3-turn-item'));
+        if (out.cleared && wantT3Resolve) {
+          const t3 = await resolveT3UserAction({
+            threadId: opt('t3-thread'),
+            turnItemId: opt('t3-turn-item'),
+            accountIds: [acc.id],
+          });
+          out = { ...out, t3 };
+          if (!json) {
+            console.log(`cleared: ${out.title}\n${out.url}`);
+            if (t3.resolved) console.log(`resolved T3 user action (${t3.threadId})`);
+            else console.error(`note: could not resolve T3 user action: ${t3.reason}`);
+          }
+        } else if (!json) {
           if (out.cleared) console.log(`cleared: ${out.title}\n${out.url}`);
           else return die(`CHALLENGE still present (${out.challenge}) after wait.`, 3);
         }

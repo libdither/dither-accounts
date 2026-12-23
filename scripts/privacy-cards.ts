@@ -177,7 +177,7 @@ async function getApproval(p: {
   const reason = opt('reason');
   if (reason) askArgs.push('--reason', reason);
 
-  console.error(`requesting phone approval for privacy.cards.${p.op} (waiting up to ${waitSec}s)…`);
+  console.error(`requesting approval for privacy.cards.${p.op} (waiting up to ${waitSec}s)…`);
   const proc = Bun.spawn(askArgs, { stdout: 'pipe', stderr: 'inherit' });
   const stdout = await new Response(proc.stdout).text();
   const code = await proc.exited;

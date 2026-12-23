@@ -66,7 +66,7 @@ describe('dither-fillcard-v1 and dither-press-v1', () => {
 
     const signed = await signPayload('fillcard', payload, pair, device.id);
     const ok = await verifyFillCardApproval(signed, [device], expected, signed.now);
-    expect((await verifyFillCardApproval(signed, [{ ...device, kind: 'desk' }], expected, signed.now)).ok).toBe(false);
+    expect((await verifyFillCardApproval(signed, [{ ...device, kind: 'desk' }], expected, signed.now)).ok).toBe(true);
     expect(ok.ok).toBe(true);
 
     // Mismatched URL or cardId rejected
@@ -158,8 +158,8 @@ describe('dither-fillcard-v1 and dither-press-v1', () => {
 
     const signed = await signPayload('policy', payload, pair, device.id);
     expect((await verifyFillEmailCodeApproval(signed, [device], expected, signed.now)).ok).toBe(true);
-    // Desk signer rejected
-    expect((await verifyFillEmailCodeApproval(signed, [{ ...device, kind: 'desk' }], expected, signed.now)).ok).toBe(false);
+    // Desk signer accepted
+    expect((await verifyFillEmailCodeApproval(signed, [{ ...device, kind: 'desk' }], expected, signed.now)).ok).toBe(true);
     // Wrong kind rejected
     const wrongKind = await signPayload('fillcard', payload, pair, device.id);
     expect((await verifyFillEmailCodeApproval(wrongKind, [device], expected, wrongKind.now)).ok).toBe(false);

@@ -119,15 +119,16 @@ afterAll(async () => {
 });
 
 describe('approvals mirroring, phone-only tier, and smart wake', () => {
-  test('leaseRequiresPhone flags financial/card ops and maxCents, allows read-only & browser ops', () => {
+  test('leaseRequiresPhone allows laptop desk signing for all lease ops and maxCents', () => {
     expect(leaseRequiresPhone(['privacy.cards.list'])).toBe(false);
     expect(leaseRequiresPhone(['browser.open', 'browser.read', 'browser.click'])).toBe(false);
-    expect(leaseRequiresPhone(['privacy.cards.create'])).toBe(true);
-    expect(leaseRequiresPhone(['privacy.cards.reveal'])).toBe(true);
-    expect(leaseRequiresPhone(['browser.fillCard'])).toBe(true);
-    expect(leaseRequiresPhone(['browser.press'])).toBe(true);
-    expect(leaseRequiresPhone(['exchange.take'])).toBe(true);
-    expect(leaseRequiresPhone(['browser.open'], 500)).toBe(true);
+    expect(leaseRequiresPhone(['privacy.cards.create'])).toBe(false);
+    expect(leaseRequiresPhone(['privacy.cards.reveal'])).toBe(false);
+    expect(leaseRequiresPhone(['browser.fillCard'])).toBe(false);
+    expect(leaseRequiresPhone(['browser.fillEmailCode'])).toBe(false);
+    expect(leaseRequiresPhone(['browser.press'])).toBe(false);
+    expect(leaseRequiresPhone(['exchange.take'])).toBe(false);
+    expect(leaseRequiresPhone(['browser.open'], 500)).toBe(false);
   });
 
   test('internal askAndWait mirrors approvals.asked, lists in approvals.waiting, and resolves on approvals.deny', async () => {
@@ -203,7 +204,7 @@ describe('approvals mirroring, phone-only tier, and smart wake', () => {
     }
   }, 15_000);
 
-  test('a laptop cannot change its role or key, and direct card requests are phone-only without a flag', async () => {
+  test('a laptop cannot change its role or key, and direct card/fillcode requests allow laptop signing unless requirePhone is set', async () => {
     const n = desk.received.filter((x) => x.t === 'pong').length;
     desk.send(await desk.keysFrame({ kind: 'phone' }));
     desk.send(await desk.keysFrame({ approval: phone.approvalSpki }));
@@ -212,12 +213,11 @@ describe('approvals mirroring, phone-only tier, and smart wake', () => {
     expect(m.approvers.device(desk.deviceId)).toMatchObject({ kind: 'desk', approvalKey: desk.approvalSpki });
     const r = makeAsk({ kind: 'card' });
     await call('approvals.ask', { ask: r.ask, display: r.display });
-    expect((await call('approvals.waiting', {})).items.find((x) => x.id === r.id)?.requirePhone).toBe(true);
-    await expect(call('approvals.intent', { id: r.id, action: 'approve' })).rejects.toThrow(/phone/);
+    expect((await call('approvals.waiting', {})).items.find((x) => x.id === r.id)?.requirePhone).toBeUndefined();
     await call('approvals.cancel', { id: r.id });
     expect((await call('approvals.answers', { ids: [r.id] })).ended).toEqual([{ id: r.id, outcome: 'cancelled' }]);
 
-    expect(leaseRequiresPhone(['browser.fillEmailCode'])).toBe(true);
+    expect(leaseRequiresPhone(['browser.fillEmailCode'])).toBe(false);
     const fcPayload = fillEmailCodePayload({
       app: 'app_demo',
       browserAccount: 'acc_site1',
@@ -228,8 +228,7 @@ describe('approvals mirroring, phone-only tier, and smart wake', () => {
     });
     const fc = makeAsk({ kind: 'policy', payload: fcPayload });
     await call('approvals.ask', { ask: fc.ask, display: fc.display });
-    expect((await call('approvals.waiting', {})).items.find((x) => x.id === fc.id)?.requirePhone).toBe(true);
-    await expect(call('approvals.intent', { id: fc.id, action: 'approve' })).rejects.toThrow(/phone/);
+    expect((await call('approvals.waiting', {})).items.find((x) => x.id === fc.id)?.requirePhone).toBeUndefined();
     await call('approvals.cancel', { id: fc.id });
   });
 

@@ -357,10 +357,11 @@ event approvals.answer     { id, ok:true, action, message, signed, signature?, s
                          | { id, ok:false, reason, message?, device, deviceName }
 ```
 
-- **Phone-only actions.** A card request, card fill, email-code fill (`dither-fillcode-v1`), guarded button, [test purchase](purchases.md), or lease for
-  card changes, card reveal, card fill, email-code fill, raw press, exchange operations or capped spending requires a phone.
-  The manager derives these rules and callers can request a stricter check. Only eligible devices receive the ask.
-  The chat page can still deny it. A matching repeated denial is acknowledged without changing its note.
+- **Paired device signing.** Any paired approver device with an approval key (phone or laptop `desk` signer) may
+  sign card requests, card fills, email-code fills (`dither-fillcode-v1`), guarded button presses,
+  [test purchases](purchases.md), and capability leases. Callers may still pass `requirePhone: true` explicitly to
+  restrict a specific ask to phone devices only. The chat page can still deny any waiting ask. A matching repeated
+  denial is acknowledged without changing its note.
 - **Recovery.** Query up to 500 ids at a time. Alongside device answers, the manager returns page denials,
   cancellations and expirations. A restart interrupts a manager-owned request. Chat can resend its own interrupted
   requests. A purchase progress update reports execution separately from approval. Keep the highest revision.

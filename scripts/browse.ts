@@ -207,7 +207,7 @@ async function main() {
         need(1);
         if (cmd === 'press' && flag('confirm')) {
           const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
-          console.error('requesting approval with a redacted preview (guarded buttons require a phone)…');
+          console.error('requesting approval with a redacted preview…');
           out = await call('browser.confirmPress', {
             ...t,
             ref: args[0],
@@ -223,7 +223,7 @@ async function main() {
         const cardId = opt('card-id');
         if (!cardAccount || !cardId) return die('fill-card requires --card-account <privacyAccountId> --card-id <cardId>');
         const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
-        console.error('requesting phone approval for secret-blind card fill…');
+        console.error('requesting approval for secret-blind card fill…');
         out = await call('browser.fillCard', {
           ...t,
           cardAccount,
@@ -245,7 +245,7 @@ async function main() {
         if (!mailAccount) return die('fill-code requires --mail-account <mailAccountId>');
         const sinceSec = opt('since') !== undefined ? Number.parseInt(opt('since')!, 10) : undefined;
         const waitSec = opt('wait') !== undefined ? Number.parseInt(opt('wait')!, 10) : undefined;
-        console.error('requesting phone approval for secret-blind email verification code fill…');
+        console.error('requesting approval for secret-blind email verification code fill…');
         out = await call('browser.fillEmailCode', {
           ...t,
           mailAccount,

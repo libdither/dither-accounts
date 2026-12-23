@@ -10,7 +10,8 @@
     "./api-types": "./src/api-types.ts",
     "./wire-capture": "./src/wire-capture.ts",
     "./schema-drift": "./src/schema-drift.ts",
-    "./schema-drift-signal": "./src/schema-drift-signal.ts"
+    "./schema-drift-signal": "./src/schema-drift-signal.ts",
+    "./t3-actions": "./src/t3-actions.ts"
   },
   "dependencies": {
     "@dither-accounts/spec": "workspace:*",

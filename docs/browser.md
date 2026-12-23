@@ -420,6 +420,7 @@ bun scripts/browse.ts --account amazon read           # elements with refs, then
 bun scripts/browse.ts --account amazon click e42
 bun scripts/browse.ts --account amazon shot cart.png
 bun scripts/browse.ts --account site-id fill-code --mail-account mail-id --ref e3 --submit-ref e4 --reason "Verify sign-in"
+bun scripts/browse.ts --account site-id wait-clear --t3-resolve --reason "Clear sign-in checkpoint"
 bun scripts/browse.ts --account amazon close
 bun scripts/browse.ts lease --account <id> --ttl 15m --url-prefix https://example.com/ --reason "One-off check"
 ```
@@ -427,7 +428,7 @@ bun scripts/browse.ts lease --account <id> --ttl 15m --url-prefix https://exampl
 It is an app named `browser-cli`. Its first run registers it with a request for `browser` at `write`; the owner
 approves it on the manager's page for the accounts it may drive, or approves a temporary phone-signed lease per task
 with `scripts/browse.ts lease` (see [approver.md](approver.md#temporary-capability-leases-dither-lease-v1)). Its token goes in
-`~/.config/dither-accounts/browser-cli.json`. A challenge prints `CHALLENGE` and exits 3.
+`~/.config/dither-accounts/browser-cli.json`. A challenge prints `CHALLENGE` and exits 3. Passing `--t3-resolve` (or `--t3-thread <id>`) to `wait-clear` also completes the waiting T3 Code `user_action_request` card once the challenge clears, reading `$T3CODE_THREAD_ID` when set or matching the account id otherwise.
 
 ## Tests
 

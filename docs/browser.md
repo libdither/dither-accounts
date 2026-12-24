@@ -24,11 +24,11 @@ its `onCommand`, and `'browser'` in its manifest's and hello's `interfaces`.
 | `browser.select` | write | pick a `<select>`'s option |
 | `browser.key` / `browser.scroll` | write | key presses (xdotool's names, on either display backend), or about a screen of scrolling |
 | `browser.close` | write | close one of its tabs |
-| `browser.fillCard` | write | manager-brokered secret-blind virtual card fill from a Privacy account (requires phone-signed `dither-fillcard-v1`; PAN/CVV/expiry never reach the caller) |
-| `browser.fillEmailCode` | write | manager-brokered secret-blind email verification code fill from a `mail` account (requires phone-signed `dither-fillcode-v1`; the code never reaches the caller) |
-| `browser.confirmPress` | write | visual two-phase commit for guarded buttons: takes a redacted PNG screenshot, sends `dither-press-v1` (bound to `shot-sha256`, with verified PNG preview on Android) to paired approver devices, requires a phone for guarded actions, rechecks the exact redacted PNG, URL and button label, then clicks |
+| `browser.fillCard` | write | manager-brokered secret-blind virtual card fill from a Privacy account (requires signed `dither-fillcard-v1` from a paired approver device; PAN/CVV/expiry never reach the caller) |
+| `browser.fillEmailCode` | write | manager-brokered secret-blind email verification code fill from a `mail` account (requires signed `dither-fillcode-v1` from a paired approver device; the code never reaches the caller) |
+| `browser.confirmPress` | write | visual two-phase commit for guarded buttons: takes a redacted PNG screenshot, sends `dither-press-v1` (bound to `shot-sha256`, with verified PNG preview on Android) to paired approver devices, rechecks the exact redacted PNG, URL and button label, then clicks |
 | `browser.waitClear` | read | if a visible captcha/checkpoint is present, pushes an alert with a live-view link to paired approver devices and waits until the owner clears it |
-| `browser.press` | manage | a click that may buy, pay, send or delete without per-click confirmation. A temporary lease for this operation requires a phone. |
+| `browser.press` | manage | a click that may buy, pay, send or delete without per-click confirmation. |
 
 Every answer to a write says where the tab is now (`url`, `title`) and carries `challenge` when the page asks for
 something only a person may give.

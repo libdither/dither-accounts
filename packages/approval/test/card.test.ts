@@ -95,7 +95,7 @@ describe('card payloads and verification', () => {
     };
     const signed = await signCard(expected, pair, device.id);
     const res = await verifyCardApproval(signed, [device], expected, signed.now);
-    expect((await verifyCardApproval(signed, [{ ...device, kind: 'desk' }], expected, signed.now)).ok).toBe(false);
+    expect((await verifyCardApproval(signed, [{ ...device, kind: 'desk' }], expected, signed.now)).ok).toBe(true);
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.statement.id).toBe('apv_3qJ0d1x8Yc4mT2bE9kQwZp');

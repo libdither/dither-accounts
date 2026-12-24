@@ -239,7 +239,7 @@ export class BrowserBroker {
       ],
     };
 
-    const outcome = await this.approvals.askAndWait(ask, display, { requirePhone: true });
+    const outcome = await this.approvals.askAndWait(ask, display);
     if (outcome.kind === 'ended') {
       if (outcome.outcome === 'denied') {
         fail('denied', outcome.message ? `denied: ${outcome.message}` : 'card-fill approval was denied', 403);
@@ -251,10 +251,10 @@ export class BrowserBroker {
       fail('denied', ans.ok && ans.message ? `denied: ${ans.message}` : 'card-fill approval was denied on device', 403);
     }
     const signed = { statement: ans.statement, payload, signature: ans.signature };
-    const phoneKeys = this.approvers.approvalKeys().filter((k) => k.kind === 'phone');
+    const allowedKeys = this.approvers.approvalKeys();
     const verified = await verifyFillCardApproval(
       signed,
-      phoneKeys,
+      allowedKeys,
       {
         app: c.app.id === PAGE_APP.id ? 'app_page' : c.app.id,
         browserAccount: c.account.id,
@@ -340,8 +340,8 @@ export class BrowserBroker {
     if (!Number.isInteger(waitSec) || waitSec < 5 || waitSec > PRESS_WAIT_SEC) {
       fail('invalid', `waitSec must be an integer between 5 and ${PRESS_WAIT_SEC}`, 400);
     }
-    if (!this.approvers.approvalKeys().some((k) => k.kind === 'phone')) {
-      fail('offline', 'no paired phone approver device with an approval key is available', 503);
+    if (!this.approvers.approvalKeys().length) {
+      fail('offline', 'no paired approver device with an approval key is available', 503);
     }
 
     // 1. Inspect target tab URL (and refs, if named) before touching email.
@@ -461,7 +461,7 @@ export class BrowserBroker {
       ],
     };
 
-    const outcome = await this.approvals.askAndWait(ask, display, { requirePhone: true });
+    const outcome = await this.approvals.askAndWait(ask, display);
     if (outcome.kind === 'ended') {
       if (outcome.outcome === 'denied') {
         fail('denied', outcome.message ? `denied: ${outcome.message}` : 'email-code fill was denied', 403);
@@ -472,10 +472,10 @@ export class BrowserBroker {
     if (!ans.ok || ans.action !== 'approve' || !ans.statement || !ans.signature) {
       fail('denied', ans.ok && ans.message ? `denied: ${ans.message}` : 'email-code fill was denied on device', 403);
     }
-    const phoneKeys = this.approvers.approvalKeys().filter((k) => k.kind === 'phone');
+    const allowedKeys = this.approvers.approvalKeys();
     const verified = await verifyFillEmailCodeApproval(
       { statement: ans.statement, payload, signature: ans.signature },
-      phoneKeys,
+      allowedKeys,
       {
         app: appId,
         browserAccount: c.account.id,
@@ -616,7 +616,7 @@ export class BrowserBroker {
       image: { mime: 'image/png', base64: shot.base64 },
     };
 
-    const requirePhone = inspected.guarded !== false || i.requirePhone === true;
+    const requirePhone = i.requirePhone === true;
     const outcome = await this.approvals.askAndWait(ask, display, { requirePhone });
     if (outcome.kind === 'ended') {
       if (outcome.outcome === 'denied') {

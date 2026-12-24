@@ -133,12 +133,12 @@ export class PurchasePilot {
     if (!inserted.changes) return job;
     const stop = (why: string) => this.publish(this.move(job, 'stopped', why));
     try {
-      const waiting = this.approvals.askAndWait(ask, display, { signal, requirePhone: true });
+      const waiting = this.approvals.askAndWait(ask, display, { signal });
       this.publish(job);
       const result = await waiting;
       if (result.kind !== 'answer' || !result.answer.ok || result.answer.action !== 'approve') return stop('No approval. Nothing submitted.');
       const a = result.answer;
-      const key = () => this.approvals.devices().find((d) => d.id === a.device && d.kind === 'phone')?.approvalKey;
+      const key = () => this.approvals.devices().find((d) => d.id === a.device && (d.kind === 'phone' || d.kind === 'desk'))?.approvalKey;
       const pk = key();
       const statement = ask + answerText({ action: 'approve', signed: a.signed, device: a.device, messageSha256: messageHash(a.message) });
       if (!pk || a.statement !== statement || !a.signature || !(await verifySignature(pk, statement, a.signature))) return stop('Approval did not verify.');

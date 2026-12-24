@@ -16,9 +16,8 @@
  *   table) gets op `approve`, the asker as the account and the kind as the reason: never the title, body, payload or
  *   signed message. A denial from the page keeps its note so chat can recover it after a lost reply.
  */
-import { type Action, answerText, type Ask, askText, b64u, checkRequest, type Display, displayHash, fingerprint, MAX_MESSAGE, messageHash, parsePayload, readLease, sha256hex, verifySignature } from '@dither-accounts/approval';
+import { type Action, answerText, type Ask, askText, b64u, checkRequest, type Display, displayHash, fingerprint, MAX_MESSAGE, messageHash, sha256hex, verifySignature } from '@dither-accounts/approval';
 import { type ApprovalAnswer, type ApprovalDevice, type ApprovalEnded, type ApprovalProgress, type ApprovalWaiting, approvals } from '@dither-accounts/interfaces';
-import { leaseRequiresPhone } from './leases.ts';
 import type { Approvers } from './approvers.ts';
 import { newToken, type Store } from './db.ts';
 import { type Kind, kindOf } from './kinds.ts';
@@ -73,18 +72,9 @@ export type InternalApprovalOutcome =
   | { kind: 'answer'; answer: ApprovalAnswer }
   | { kind: 'ended'; outcome: 'expired' | 'cancelled' | 'denied'; message?: string | null };
 
-// Apps may ask for a stricter device requirement, never relax the operation's own rule.
-function phoneOnly(ask: Ask, display: Display): boolean {
-  if (ask.kind === 'card' || ask.kind === 'fillcard' || ask.kind === 'purchase') return true;
-  if (ask.kind === 'policy') {
-    const payload = parsePayload(display.payload);
-    if (typeof payload !== 'string' && payload.format === 'dither-fillcode-v1') return true;
-  }
-  if (ask.kind !== 'lease') return false;
-  const payload = parsePayload(display.payload);
-  if (typeof payload === 'string') return true;
-  const lease = readLease(payload);
-  return typeof lease === 'string' || leaseRequiresPhone(lease.ops, lease.maxCents);
+// No operation forces phone-only by default; callers may still pass `requirePhone: true` explicitly.
+function phoneOnly(_ask: Ask, _display: Display): boolean {
+  return false;
 }
 
 export class Approvals {

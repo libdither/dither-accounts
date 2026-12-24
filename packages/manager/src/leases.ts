@@ -82,20 +82,8 @@ function urlMatchesPrefix(urlRaw: unknown, prefix: string): boolean {
   }
 }
 
-/** Operations whose leases require a phone approval (laptop `desk` signing is rejected). */
-const PHONE_ONLY_LEASE_OPS = new Set([
-  'privacy.cards.create',
-  'privacy.cards.update',
-  'privacy.cards.state',
-  'privacy.cards.close',
-  'privacy.cards.reveal',
-  'browser.fillCard',
-  'browser.fillEmailCode',
-  'browser.press',
-]);
-
-export const leaseRequiresPhone = (ops: readonly string[], maxCents?: number | null): boolean =>
-  (maxCents !== null && maxCents !== undefined) || ops.some((op) => PHONE_ONLY_LEASE_OPS.has(op) || op.startsWith('exchange.'));
+/** Paired laptop (`desk`) and phone devices may approve any lease. */
+export const leaseRequiresPhone = (_ops: readonly string[], _maxCents?: number | null): boolean => false;
 
 export class Leases {
   private pendingByApp = new Map<string, number>();

@@ -505,7 +505,7 @@ test('browser.fillEmailCode: phone approves dither-fillcode-v1, types code blind
   ).rejects.toThrow(/URL changed/);
   expect(typedSecrets.length).toBe(1);
 
-  // 5. Guarded submitRef refused before even asking the phone
+  // 5. Guarded submitRef refused before even asking the approver
   currentUrl = 'https://accounts.acme.example/login/verify';
   currentGuarded = true;
   await expect(
@@ -515,4 +515,46 @@ test('browser.fillEmailCode: phone approves dither-fillcode-v1, types code blind
     }),
   ).rejects.toThrow(/guarded/);
   currentGuarded = true;
+});
+
+test('paired laptop (desk) signer can approve fillCard, fillEmailCode, and guarded confirmPress', async () => {
+  const desk = await FakeDevice.make('Laptop Signer');
+  const pair = await api<{ link: string }>('/api/approvers/pair?kind=desk', 'POST');
+  expect((await desk.pair(m.url, FakeDevice.parseLink(pair.data.link).code)).status).toBe(200);
+  desk.kind = 'desk';
+  await desk.connect(m.url);
+  await until(() => m.approvers.keyedOnline(desk.deviceId!), 8000, 'desk keyed online');
+  phone.decideApproval = () => 'ignore';
+  desk.decideApproval = () => ({ action: 'approve' });
+
+  try {
+    currentUrl = 'https://dash.cloudflare.com/billing/payment';
+    currentButtonName = 'Buy storage';
+    currentGuarded = true;
+    const cardRes = await client.call(browser, BROWSER_ACC, 'browser.fillCard', {
+      cardAccount: PRIVACY_ACC,
+      cardId: 'card_cf_1',
+      reason: 'Laptop-signed card fill',
+    });
+    expect(cardRes.approvedBy).toBe('Laptop Signer');
+
+    const pressRes = await client.call(browser, BROWSER_ACC, 'browser.confirmPress', {
+      ref: 'e42',
+      reason: 'Laptop-signed guarded press',
+    });
+    expect(pressRes.approvedBy).toBe('Laptop Signer');
+
+    currentUrl = 'https://accounts.acme.example/login/verify';
+    currentGuarded = false;
+    const codeRes = await clientNoPrivacy.call(browser, BROWSER_ACC, 'browser.fillEmailCode', {
+      mailAccount: MAIL_ACC,
+      ref: 'e1',
+      reason: 'Laptop-signed email code fill',
+    });
+    expect(codeRes.approvedBy).toBe('Laptop Signer');
+  } finally {
+    currentGuarded = true;
+    desk.close();
+    m.approvers.remove(desk.deviceId!);
+  }
 });

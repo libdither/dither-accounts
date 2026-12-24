@@ -124,8 +124,6 @@ export class BrowserOps {
         const { count: redactedCount } = await this.call<{ count: number }>(id, 'redact');
         let png: Buffer;
         try {
-          // Give Xvfb/compositor one frame after DOM paint before grabbing the display PNG.
-          if (redactedCount > 0) await sleep(80);
           png = await this.screen();
         } finally {
           if (redactedCount > 0) await this.call(id, 'unredact').catch(() => {});

@@ -540,11 +540,32 @@ const BROWSER_PAGE = {
       if (b.width >= 68 && b.height >= 16) mask.textContent = 'REDACTED';
       root.appendChild(mask);
     }
-    document.documentElement.appendChild(root);
-    await Promise.race([
-      new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
-      new Promise((r) => setTimeout(r, 250)),
-    ]);
+    // Wait for Chromium to report this overlay's own paint. A timer or an animation
+    // callback can run before the compositor presents the frame on a busy display.
+    const marker = [...root.children].find((mask) => mask.textContent) || root.firstElementChild;
+    if (!marker.textContent) {
+      marker.textContent = '•';
+      marker.style.setProperty('font-size', '1px', 'important');
+    }
+    marker.setAttribute('elementtiming', 'redaction');
+    let observer, timer;
+    try {
+      const painted = await new Promise((resolve) => {
+        observer = new PerformanceObserver((list) => {
+          if (list.getEntries().some((entry) => entry.element === marker && entry.renderTime > 0)) resolve(true);
+        });
+        observer.observe({ type: 'element' });
+        timer = setTimeout(() => resolve(false), 5000);
+        document.documentElement.appendChild(root);
+      });
+      if (!painted || !marker.isConnected || document.hidden) throw new Error('redaction paint was not confirmed');
+    } catch (err) {
+      root.remove();
+      throw err;
+    } finally {
+      observer?.disconnect();
+      clearTimeout(timer);
+    }
     return { count: boxes.length };
   },
 

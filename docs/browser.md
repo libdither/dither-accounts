@@ -52,7 +52,9 @@ precedence and are reported immediately. Reads and `browser.waitClear` probes al
   labeled CVVs in page text are scrubbed. `browser.type` verifies focus actually landed on the target ref (dismissing
   overlays with `Escape` and retrying once before refusing to type into the wrong field). `browser.shot` places temporary opaque overlays over visible sensitive fields, payment processor iframes
   (Stripe, Braintree, Adyen, PayPal, etc.), and card PAN / CVV text before grabbing the display PNG and removes them
-  immediately afterward without mutating page DOM or form values; `redactedCount` reports how many regions were masked.
+  immediately afterward without changing form values. For a masked capture, the browser waits for Chromium to
+  report a paint of the new overlay. If it cannot confirm that paint within five seconds it refuses the capture.
+  `redactedCount` reports how many regions were masked.
   The refs live in the extension's isolated world, which the page can't see, and they hold until the next read or a page
   load. After that a ref answers 404 "read the page again".
 - **Its own tabs only.** The kind's own tabs (a pull, a sign-in) are never read or touched. A tab id this interface

@@ -24,6 +24,7 @@ its `onCommand`, and `'browser'` in its manifest's and hello's `interfaces`.
 | `browser.select` | write | pick a `<select>`'s option |
 | `browser.key` / `browser.scroll` | write | key presses (xdotool's names, on either display backend), or about a screen of scrolling |
 | `browser.close` | write | close one of its tabs |
+| `browser.fillLogin` | write | request one [Bitwarden fill](bitwarden.md#let-an-app-request-a-fill) by active `tabId` on a Website account. The laptop owner chooses the app, item and exact HTTPS origin and approves each fill by fingerprint. The owner submits and closes the private tab. |
 | `browser.fillCard` | write | manager-brokered secret-blind virtual card fill from a Privacy account (requires signed `dither-fillcard-v1` from a paired approver device; PAN/CVV/expiry never reach the caller) |
 | `browser.fillEmailCode` | write | manager-brokered secret-blind email verification code fill from a `mail` account (requires signed `dither-fillcode-v1` from a paired approver device; the code never reaches the caller) |
 | `browser.confirmPress` | write | visual two-phase commit for guarded buttons: takes a redacted PNG screenshot, sends `dither-press-v1` (bound to `shot-sha256`, with verified PNG preview on Android) to paired approver devices, rechecks the exact redacted PNG, URL and button label, then clicks |
@@ -42,8 +43,9 @@ precedence and are reported immediately. Reads and `browser.waitClear` probes al
 - **Real input.** The extension only reads the page and says where an element's middle is on the screen. The
   extractor owns the account's display, and it moves the mouse, clicks and types there: with xdotool on the x11
   backend, through the live view's own socket on the wayland one (below). So the site gets trusted events from an
-  ordinary window, as it does from the owner: no synthetic events, no DevTools and no automation flags. The one exception is `browser.select`, which sets a `<select>`'s value and fires its input and
-  change events, because a native select's list is a popup outside the page.
+  ordinary window, as it does from the owner. Two operations set values and fire input and change events
+  directly. `browser.select` handles native lists outside the page, and `browser.fillLogin` keeps the
+  decrypted login inside the approved document.
 - **Refs and redaction.** `browser.read` walks the visible DOM (including open shadow roots) in document order and lists
   semantic controls (links, buttons, fields, selects, checkboxes, ARIA widgets) plus non-semantic clickable elements
   (pointer-cursor roots, anchors without `href`, `onclick`/`tabindex` widgets, and visible `<label>` tiles backed by

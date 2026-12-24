@@ -7,6 +7,8 @@ export interface Login {
   origin: string;
   item: string;
   signer: string;
+  /** Set only by the laptop when waiting for a request from a specific registered app. */
+  app?: string;
 }
 
 export interface Destination {
@@ -16,6 +18,7 @@ export interface Destination {
 }
 
 export const LIFETIME = 60_000;
+export const LISTEN_MS = 5 * 60_000;
 export const isOrigin = (s: string) => {
   try {
     return typeof s === 'string' && s.length <= 270 && new URL(s).origin === s && s.startsWith('https://');
@@ -26,6 +29,7 @@ export const isOrigin = (s: string) => {
 
 export function validLogin(r: Login): boolean {
   return !!r && typeof r.id === 'string' && ID_RE.test(r.id) && typeof r.account === 'string' && /^[\w-]{4,64}$/.test(r.account)
+    && (r.app === undefined || (typeof r.app === 'string' && /^app_[\w-]{16}$/.test(r.app)))
     && isOrigin(r.origin) && typeof r.item === 'string' && /^[a-f0-9]{64}$/.test(r.item)
     && typeof r.signer === 'string' && /^(?:[a-f0-9]{2}:){7}[a-f0-9]{2}$/.test(r.signer);
 }
@@ -39,12 +43,14 @@ export function loginAsk(r: Login, d: Destination) {
   const title = 'Fill a Bitwarden login once';
   const body = [
     r.origin,
+    ...(r.app ? [`Requested by app ${r.app}`] : []),
     `Account ${r.account} · tab ${d.tabId}`,
     `Item fingerprint ${r.item.slice(0, 16)} · request ${r.id.slice(4, 12)}`,
     'This site will receive your username and password. Finish signing in yourself in the live view.',
   ].join('\n');
   const payload = [
     'dither-bitwarden-v1', `account ${r.account}`, `origin ${r.origin}`, `tab ${d.tabId}`,
+    ...(r.app ? [`app ${r.app}`] : []),
     `item-sha256 ${r.item}`, `signer ${r.signer}`, `document-key-sha256 ${sha256hex(d.publicKey)}`, '',
   ].join('\n');
   const display: Display = { kind, asker, title, body, payload, urgency: 'normal', actions: [

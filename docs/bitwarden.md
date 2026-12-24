@@ -2,7 +2,8 @@
 
 Use the official [Bitwarden Password Manager CLI](https://bitwarden.com/help/cli/) on a trusted laptop.
 It can point to a self-hosted Vaultwarden server. The accounts manager needs no vault connection.
-This is an owner-run helper for the [Website](site.md) kind. Apps cannot start it or choose an item.
+This is an owner-run helper for the [Website](site.md) kind. You can fill manually or let one app
+request a fill. Only you can start the helper, choose an item and approve the destination.
 
 ## Set up once
 
@@ -30,7 +31,7 @@ bw unlock --raw | bun bitwarden-login.mjs "$ACCOUNT" "$ORIGIN" "$ITEM_ID" "$APPR
   ssh -T -o BatchMode=yes manager 'cd accounts && bun packages/manager/src/cli.ts bitwarden'
 ```
 
-The helper runs the command after `--` twice, with a request and then an encrypted reply on stdin.
+The helper runs the command after `--` with a request and then an encrypted reply on stdin.
 The manager only accepts these operations from its authenticated local CLI. Never use a command supplied
 by a web page or an agent. Disable shell tracing and keep the pipe private.
 
@@ -38,7 +39,49 @@ In **Accounts**, check the origin, account, item fingerprint and request code ag
 Choose **Fill once** and touch the laptop reader within 60 seconds. Deny unexpected requests.
 Review and submit the form in the live view, handle any extra verification there, then close that tab.
 The helper never presses submit. A site can see and act on a value as soon as it is filled.
-An approval in chat records permission. Only the helper reports a confirmed fill.
+An approval in chat records permission. A confirmed fill requires a separate response from the document.
+
+## Let an app request a fill
+
+Use `bun packages/manager/src/cli.ts apps` on the manager to check the app ID and its grants.
+Pin the ID as `APP_ID` on the laptop. The app needs a standing `browser` write or manage grant on
+the Website account. Dry runs and temporary leases cannot authorize a fill. Use a dedicated app.
+Apps with `accounts` manage access for Website accounts have direct control of the live view
+and cannot request fills. Only grant that separate permission to apps you trust with the live view.
+
+For a single request, use the same private laptop terminal and settings as above.
+
+```sh
+bw unlock --raw | bun bitwarden-login.mjs "$ACCOUNT" "$ORIGIN" "$ITEM_ID" "$APPROVAL_FP" \
+  --for-app "$APP_ID" -- ssh -T -o BatchMode=yes manager 'cd accounts && bun packages/manager/src/cli.ts bitwarden'
+```
+
+The laptop holds the fresh session for up to five minutes waiting for one request. The app opens
+the sign-in page through `browser.open`, focuses the username field and calls `browser.fillLogin`
+with just the active tab ID. For example, the registered browser CLI can run
+`bun scripts/browse.ts fill-login --account "$ACCOUNT" --tab "$TAB_ID"`.
+Check the app ID and tab as well as the site, account, item and request in **Accounts**.
+Each fill needs its own fingerprint approval within 60 seconds. The app receives only
+`{ "filled": true }` on success. Submit in the live view and close the tab yourself.
+
+### Keep a listener ready with the vault locked
+
+If you already have a trusted local program that can issue a fresh CLI session, the laptop can
+wait for successive requests. Set `SESSION_PROGRAM` to its absolute path. The program runs with
+no arguments or stdin, only after the laptop has verified the signed approval. It must return
+just the fresh `bw unlock --raw` session on stdout for the same private profile within 30 seconds
+and before the approval expires. It may prompt locally. Protect it and the helper from modification
+by apps or agents. Never store a master password or reusable session in a script or service file.
+
+```sh
+bun bitwarden-login.mjs "$ACCOUNT" "$ORIGIN" "$ITEM_ID" "$APPROVAL_FP" \
+  --serve "$APP_ID" "$SESSION_PROGRAM" -- ssh -T -o BatchMode=yes manager 'cd accounts && bun packages/manager/src/cli.ts bitwarden'
+```
+
+The listener renews its wait every five minutes and after each confirmed fill, with a new request
+ID. It exits on refusal, failed verification, a failed lock or a transport error. Stop it to withdraw
+availability. The manager holds one listener per account in memory. It never queues requests for
+an absent helper. A failed or expired attempt needs a fresh request and approval.
 
 ## What can fail
 
@@ -58,7 +101,7 @@ An approval in chat records permission. Only the helper reports a confirmed fill
 
 The laptop creates a random request ID. The extension makes a non-exportable private key inside the
 document's isolated world. The signed statement binds the request, account, tab, origin, item digest,
-signer fingerprint, document public key and expiry. Approval metadata is visible to chat and approval
+signer fingerprint, document public key, expiry and requesting app ID when present. Approval metadata is visible to chat and approval
 subscribers. The helper encrypts just the username and password with a fresh AES-GCM key wrapped by
 RSA-OAEP for that document, binding both operations to the request ID. The manager and extractor
 relay ciphertext. The manager consumes its in-memory authorization on the first attempt. The extension

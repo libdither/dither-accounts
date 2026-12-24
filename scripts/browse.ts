@@ -13,6 +13,7 @@
  *   bun scripts/browse.ts go <url>
  *   bun scripts/browse.ts shot [file.png]                       a PNG of the display (default ./shot.png)
  *   bun scripts/browse.ts tabs | close
+ *   bun scripts/browse.ts fill-login --tab <id>                 request one laptop-approved Bitwarden fill
  *   bun scripts/browse.ts press <ref> [--confirm] [--reason "..."]
  *   bun scripts/browse.ts fill-card --card-account <id> --card-id <id> [--pan-ref e1 --exp-ref e2 --cvv-ref e3 | --focus-ref e1 | --focus-frame] [--exp-format MMYY|MM/YY|MM/YYYY] [--reason "..."]
  *   bun scripts/browse.ts fill-code --mail-account <id> [--ref e1] [--sender <email|domain>] [--subject <text>] [--since 900] [--clear] [--enter | --submit-ref e2] [--wait 600] [--reason "..."]
@@ -218,6 +219,12 @@ async function main() {
           out = await call(cmd === 'click' ? 'browser.click' : 'browser.press', { ...t, ref: args[0] });
         }
         break;
+      case 'fill-login': {
+        if (!tabId || tabId < 1 || String(tabId) !== opt('tab')) return die('fill-login requires --tab <id> from tabs');
+        out = await call('browser.fillLogin', { tabId });
+        if (!json) console.log(out.filled ? 'Filled. Finish signing in and close the tab in the live view.' : 'Dry run. No login requested.');
+        break;
+      }
       case 'fill-card': {
         const cardAccount = opt('card-account');
         const cardId = opt('card-id');

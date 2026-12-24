@@ -466,7 +466,14 @@ export class Http {
       if (!logins) return bad('browser broker unavailable', 503);
       try {
         const b = await body<any>(req);
-        const result = b?.op === 'prepare' ? await logins.prepare(b, req.signal) : b?.op === 'finish' ? await logins.finish(b) : null;
+        if (b?.op === 'listen') server.timeout(req, 0); // The listener and approval each have their own deadline.
+        if (b?.op === 'cancel') {
+          logins.cancel(b.id);
+          return json({ cancelled: true });
+        }
+        const result = b?.op === 'listen' ? await logins.listen(b, req.signal)
+          : b?.op === 'prepare' ? await logins.prepare(b, req.signal)
+          : b?.op === 'finish' ? await logins.finish(b) : null;
         if (result) return json(result);
       } catch {
         // Never echo page or transport errors into logs or back to the helper.

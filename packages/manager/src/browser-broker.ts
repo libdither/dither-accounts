@@ -1,5 +1,5 @@
 /**
- * Manager-brokered high-assurance browser operations (`browser.fillCard`, `browser.fillEmailCode`, `browser.confirmPress`, `browser.waitClear`):
+ * Manager-brokered browser operations. See bitwarden.ts for laptop-approved browser.fillLogin.
  *
  * 1. `browser.fillCard` (secret-blind virtual card filling):
  *    - Verifies the calling app can read the source Privacy account's card metadata, checks the target browser tab's
@@ -56,6 +56,7 @@ import type {
   PrivacyCard,
   PrivacyCardSecret,
 } from '@dither-accounts/interfaces';
+import { covers } from '@dither-accounts/spec';
 import type { Approvals } from './approvals.ts';
 import type { Approvers } from './approvers.ts';
 import { BitwardenLogins } from './bitwarden.ts';
@@ -98,7 +99,16 @@ export class BrowserBroker {
     private approvals: Approvals,
     private opts: { publicUrl: string; pollMs?: number; now?: () => number },
   ) {
-    this.logins = new BitwardenLogins(store, approvals, (account, op, input) => this.execAccount(account, op, input, 15_000));
+    this.logins = new BitwardenLogins(
+      store, approvals,
+      (account, op, input) => this.execAccount(account, op, input, 15_000),
+      (account, app) => {
+        const grants = store.grants(app);
+        const grant = router.grantFor(app, account, 'browser', grants);
+        // Account managers have separate, direct control of the live view.
+        return !!grant && !grant.dryRun && covers(grant.level, 'write') && !router.manages(app, account.kind, grants);
+      },
+    );
   }
 
   private now() {
@@ -142,6 +152,8 @@ export class BrowserBroker {
   /** Handles brokered browser ops; returns undefined for regular ops that go straight to the extractor. */
   handle(c: Call): Promise<unknown> | undefined {
     switch (c.op) {
+      case 'browser.fillLogin':
+        return this.fillLogin(c);
       case 'browser.fillCard':
         return this.fillCard(c);
       case 'browser.fillEmailCode':
@@ -153,6 +165,17 @@ export class BrowserBroker {
       default:
         return undefined;
     }
+  }
+
+  private async fillLogin(c: Call) {
+    const { tabId } = c.input;
+    if (typeof tabId !== 'number' || !Number.isSafeInteger(tabId) || tabId < 1 || Object.keys(c.input).length !== 1) {
+      fail('invalid', 'provide only an active tabId', 400);
+    }
+    if (c.account.kind !== 'site' || !await this.logins.request(c.account.id, c.app.id, tabId)) {
+      fail('denied', 'Login not confirmed. Check the laptop helper and the Website live view.', 403);
+    }
+    return { filled: true };
   }
 
   private async fillCard(c: Call): Promise<BrowserFillCardResult> {

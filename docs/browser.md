@@ -30,8 +30,12 @@ its `onCommand`, and `'browser'` in its manifest's and hello's `interfaces`.
 | `browser.waitClear` | read | if a visible captcha/checkpoint is present, pushes an alert with a live-view link to paired approver devices and waits until the owner clears it |
 | `browser.press` | manage | a click that may buy, pay, send or delete without per-click confirmation. |
 
-Every answer to a write says where the tab is now (`url`, `title`) and carries `challenge` when the page asks for
-something only a person may give.
+After navigation, a full-page security check may redirect on its own. A progress message paired with
+a matching title, challenge markup or an explanation about bots can identify one even without a visible widget.
+On open, go or navigation after input, the browser watches for a change in the same document or the next
+top-level page in that tab for up to eight seconds. It never clicks or reloads the page. A check still showing
+then returns `challenge: "a security check in progress"`. Visible captchas and requests for input take
+precedence and are reported immediately. Reads and `browser.waitClear` probes always report the current state.
 
 ## How it stays a person's browser
 

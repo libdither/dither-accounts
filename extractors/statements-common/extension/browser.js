@@ -327,8 +327,9 @@ const BROWSER_PAGE = {
     return { chosen: o.text.trim() };
   },
 
-  /** What the page asks only a person to do, when it looks like a visible captcha, a checkpoint or a code. */
-  challenge: function () {
+  /** Report an interactive checkpoint immediately. Only a passive interstitial can settle on its own. */
+  challenge: function (waitMs = 0) {
+    const pending = 'a security check in progress';
     const visible = (el, minSize) => {
       const r = el.getBoundingClientRect();
       if (r.width < minSize || r.height < minSize) return false;
@@ -340,23 +341,52 @@ const BROWSER_PAGE = {
       }
       return true;
     };
-    const frames = document.querySelectorAll(
-      'iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="arkoselabs"],iframe[src*="funcaptcha"],iframe[src*="challenges.cloudflare.com"]',
-    );
-    for (const el of frames) {
-      if (el.closest && el.closest('.grecaptcha-badge')) continue;
-      const src = el.getAttribute('src') || '';
-      if (/[?&]size=invisible\b/i.test(src)) continue;
-      if (visible(el, 20)) return 'a captcha';
-    }
-    for (const el of document.querySelectorAll('#captchacharacters,form[action*="validateCaptcha"]')) {
-      if (visible(el, 1)) return 'a captcha';
-    }
-    const p = location.pathname;
-    if (/validatecaptcha|\/ap\/cvf|\/checkpoint|\/challenge/i.test(p)) return 'a checkpoint';
-    const t = document.body ? document.body.innerText.slice(0, 4000) : '';
-    const m = t.match(/\bI am human\b|verify (that )?you('re| are) (a )?human|enter the characters you see|unusual (browser )?activity|enter (the )?(verification|security|one-time) code|we('ve| have) sent (you )?(a|an) (code|OTP)/i);
-    return m ? m[0] : null;
+    const detect = () => {
+      const frames = document.querySelectorAll(
+        'iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="arkoselabs"],iframe[src*="funcaptcha"],iframe[src*="challenges.cloudflare.com"]',
+      );
+      for (const el of frames) {
+        if (el.closest && el.closest('.grecaptcha-badge')) continue;
+        const src = el.getAttribute('src') || '';
+        if (/[?&]size=invisible\b/i.test(src)) continue;
+        if (visible(el, 20)) return 'a captcha';
+      }
+      for (const el of document.querySelectorAll('#captchacharacters,form[action*="validateCaptcha"]')) {
+        if (visible(el, 1)) return 'a captcha';
+      }
+      const p = location.pathname;
+      if (/validatecaptcha|\/ap\/cvf|\/checkpoint|\/challenge/i.test(p)) return 'a checkpoint';
+      const t = document.body ? document.body.innerText.slice(0, 4000) : '';
+      const m = t.match(/\bI am human\b|verify (that )?you('re| are) (a )?human|enter the characters you see|unusual (browser )?activity|enter (the )?(verification|security|one-time) code|we('ve| have) sent (you )?(a|an) (code|OTP)/i);
+      if (m) return m[0];
+
+      // A full-page check can have no iframe. Require independent evidence: a progress message
+      // plus either a matching title, challenge markup or an explanation of the bot check.
+      const text = t.replace(/\s+/g, ' ').trim();
+      const status = /\b(?:performing (?:a )?security verification|checking (?:your browser|(?:that )?you are not a (?:ro)?bot)|verifying (?:your (?:browser|connection)|(?:that )?you are human))\b/i;
+      const title = /^(?:just a moment|security check|checking your browser|please wait)[.!…\s]*$/i.test(document.title);
+      const markup = document.querySelector('script[src*="/cdn-cgi/challenge-platform/"],form#challenge-form');
+      const reason = /\b(?:malicious bots|verif(?:y|ies) (?:that )?you are not a (?:ro)?bot|review the security of your connection)\b/i;
+      if ((title && markup) || (status.test(text) && (title || markup || reason.test(text)))) return pending;
+      return null;
+    };
+    const state = detect();
+    if (!waitMs || state !== pending) return state;
+
+    // A check can turn into a form or a visible widget without loading a new document.
+    return new Promise((resolve) => {
+      const finish = (value) => {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const observer = new MutationObserver(() => {
+        const next = detect();
+        if (next !== pending) finish(next);
+      });
+      const timer = setTimeout(() => finish(pending), waitMs);
+      observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['src', 'style', 'class', 'hidden'] });
+    });
   },
 
   /**
@@ -570,4 +600,30 @@ EXTRA['page.call'] = async (cmd) => {
   // executeScript sends the function's source alone: each page function above stands on its own.
   const res = await chrome.scripting.executeScript({ target: { tabId: cmd.tabId, frameIds: [0] }, world: 'ISOLATED', func: fn, args: cmd.args || [] });
   return res && res[0] ? res[0].result : undefined;
+};
+
+// The original document (and its observer) can disappear on redirect. Listen before inspecting
+// it and only accept the next top-level load in this tab. No clicks, reloads or script injection
+// into the site's own JavaScript world.
+EXTRA['tab.waitForCheck'] = async ({ tabId, timeout }) => {
+  let timer, loaded;
+  try {
+    await new Promise((resolve) => {
+      loaded = (d) => {
+        if (d.tabId === tabId && d.frameId === 0) resolve();
+      };
+      chrome.webNavigation.onDOMContentLoaded.addListener(loaded);
+      timer = setTimeout(resolve, timeout);
+      EXTRA['page.call']({ tabId, fn: 'challenge', args: [timeout] })
+        .then((state) => {
+          if (state !== undefined) resolve();
+        })
+        .catch(() => {
+          // Navigation can remove the frame mid-call. Its replacement or the deadline ends the wait.
+        });
+    });
+  } finally {
+    clearTimeout(timer);
+    chrome.webNavigation.onDOMContentLoaded.removeListener(loaded);
+  }
 };

@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { BrowserOps } from '../src/browser-ops.ts';
+import type { BrowserHost } from '../src/tabs.ts';
 
 const BROWSER_JS = readFileSync(join(import.meta.dir, '../extension/browser.js'), 'utf8');
 
@@ -147,6 +150,8 @@ function loadBrowserPage(body: FakeEl, opts: { activeElement?: FakeEl | null } =
     body,
     title: 'Verify — ACME',
     activeElement: opts.activeElement ?? body,
+    querySelectorAll: (sel: string) => body.querySelectorAll(sel),
+    querySelector: (sel: string) => body.querySelector(sel),
     getElementById: () => null,
     elementFromPoint: () => null,
   };
@@ -160,7 +165,14 @@ function loadBrowserPage(body: FakeEl, opts: { activeElement?: FakeEl | null } =
     clipPath: el.style.clipPath ?? 'none',
     clip: el.style.clip ?? 'auto',
   });
+  let changed: (() => void) | undefined;
+  class Observer {
+    constructor(private callback: () => void) {}
+    observe() { changed = this.callback; }
+    disconnect() { changed = undefined; }
+  }
   const fn = new Function(
+    'MutationObserver',
     'EXTRA',
     'document',
     'getComputedStyle',
@@ -175,9 +187,106 @@ function loadBrowserPage(body: FakeEl, opts: { activeElement?: FakeEl | null } =
   );
   return {
     document,
-    page: fn({}, document, getComputedStyle, { href: 'https://accounts.acme.example/verify', pathname: '/verify' }, 1280, 800, 1280, 880, 0, 0),
+    changed: () => changed,
+    page: fn(Observer, {}, document, getComputedStyle, { href: 'https://accounts.acme.example/verify', pathname: '/verify' }, 1280, 800, 1280, 880, 0, 0),
   };
 }
+
+describe('browser checkpoints', () => {
+  test('recognizes full-page checks using independent signals, not generic loading pages or help text', () => {
+    const body = new FakeEl('body', { text: 'Performing security verification' });
+    const { document, page } = loadBrowserPage(body);
+    expect(page.challenge()).toBeNull();
+    document.title = 'Just a moment…';
+    expect(page.challenge()).toBe('a security check in progress');
+    body.innerText = 'Loading your account';
+    expect(page.challenge()).toBeNull();
+    document.title = 'Account';
+    body.innerText = 'Checking that you are not a robot';
+    expect(page.challenge()).toBeNull();
+    body.innerText = 'Performing security verification\nThis service protects against malicious bots.';
+    expect(page.challenge()).toBe('a security check in progress');
+    body.innerText = 'Learn about malicious bots in our help center.';
+    expect(page.challenge()).toBeNull();
+    document.title = 'Security Check';
+    body.innerText = 'Checking that you are not a robot';
+    expect(page.challenge()).toBe('a security check in progress');
+  });
+
+  test('returns interactive prompts immediately and observes a passive page only until its state changes', async () => {
+    const body = new FakeEl('body', { text: 'Checking your browser' });
+    const { document, page, changed } = loadBrowserPage(body);
+    document.title = 'Please wait...';
+    const form = page.challenge(5000);
+    expect(changed()).toBeDefined();
+    body.innerText = 'Sign in';
+    changed()!();
+    expect(await form).toBeNull();
+    expect(changed()).toBeUndefined();
+
+    body.innerText = 'Checking your browser';
+    const prompt = page.challenge(5000);
+    body.innerText += '\nEnter the verification code';
+    changed()!();
+    expect(await prompt).toBe('Enter the verification code');
+    expect(changed()).toBeUndefined();
+    expect(page.challenge(5000)).toBe('Enter the verification code');
+    expect(changed()).toBeUndefined();
+  });
+
+  test('open reports the destination after a redirect and an unreadable probe cannot clear a checkpoint', async () => {
+    const extensionDir = mkdtempSync(join(tmpdir(), 'browser-check-'));
+    writeFileSync(join(extensionDir, 'manifest.json'), JSON.stringify({ host_permissions: ['https://example.com/*'] }));
+    const tab = { tabId: 7, url: 'https://example.com/start', title: 'Please wait' };
+    let state: string | null | undefined = 'a security check in progress';
+    const host = {
+      attached: true,
+      sandbox: { extensionDir },
+      open: async () => tab,
+      bridge: {
+        async request(cmd: { kind: string; tabId: number; fn?: string }) {
+          expect(cmd.tabId).toBe(tab.tabId);
+          if (cmd.kind === 'tab.front' || cmd.kind === 'tab.info') return { ...tab };
+          if (cmd.kind === 'page.call' && cmd.fn === 'challenge') return state;
+          if (cmd.kind !== 'tab.waitForCheck') throw new Error(cmd.kind);
+          tab.title = 'Sign in';
+          tab.url = 'https://example.com/signin';
+          state = null;
+        },
+      },
+    };
+    const ops = new BrowserOps({ host: host as unknown as BrowserHost, log: () => {} });
+    try {
+      expect(await ops.handle({ t: 'browser.open', url: tab.url })).toEqual({
+        tabId: 7, title: 'Sign in', url: 'https://example.com/signin', challenge: null,
+      });
+      state = undefined;
+      await expect(ops.handle({ t: 'browser._challenge', tabId: 7 })!).rejects.toThrow(/changed during inspection/);
+    } finally {
+      ops.stop();
+      rmSync(extensionDir, { recursive: true, force: true });
+    }
+  });
+
+  test('only a top-frame load in the waiting tab settles a redirect, and removes the listener', async () => {
+    type Load = { tabId: number; frameId: number };
+    let loaded: ((event: Load) => void) | undefined;
+    const onDOMContentLoaded = {
+      addListener(fn: typeof loaded) { loaded = fn; },
+      removeListener(fn: typeof loaded) { expect(fn).toBe(loaded); loaded = undefined; },
+    };
+    const extra = new Function('EXTRA', 'chrome', `${BROWSER_JS}\nreturn EXTRA;`)({}, { webNavigation: { onDOMContentLoaded } });
+    extra['page.call'] = () => new Promise(() => {});
+    const wait = extra['tab.waitForCheck']({ tabId: 7, timeout: 5000 });
+    loaded!({ tabId: 8, frameId: 0 });
+    loaded!({ tabId: 7, frameId: 3 });
+    await Promise.resolve();
+    expect(loaded).toBeDefined();
+    loaded!({ tabId: 7, frameId: 0 });
+    await wait;
+    expect(loaded).toBeUndefined();
+  });
+});
 
 const GUARD_SRC = '\\b(buy|pay|delete|remove|submit\\s+order)\\b';
 

@@ -25,6 +25,7 @@ export const GUARD =
 const IDLE_MS = 15 * 60_000;
 const SETTLE_MS = 1500;
 const LOAD_MS = 30_000;
+const CHECK_WAIT_MS = 8000;
 /**
  * How long a call waits for the browser to come up (it was asleep and this call woke it, or it just started) before
  * answering 503: within the 30 s an op without a time of its own has.
@@ -139,13 +140,13 @@ export class BrowserOps {
         this.own.set(t.tabId, Date.now());
         await this.front(t.tabId);
         this.o.log('info', `browser.open: ${host_(url)}`);
-        return this.after(t.tabId);
+        return this.after(t.tabId, 'navigation');
       }
       case 'browser.go': {
         const id = await this.tab(i.tabId);
         this.notBusy();
         await host.go(id, this.allowed(i.url), LOAD_MS);
-        return this.after(id);
+        return this.after(id, 'navigation');
       }
       case 'browser.click':
       case 'browser.press': {
@@ -200,7 +201,7 @@ export class BrowserOps {
       // Internal manager-only broker ops (not listed on the public `browser` interface; apps cannot invoke directly).
       case 'browser._challenge': {
         const id = await this.tab(i.tabId);
-        return this.after(id);
+        return this.after(id, 'probe');
       }
       case 'browser._inspectRef': {
         const id = await this.tab(i.tabId);
@@ -499,12 +500,24 @@ export class BrowserOps {
       await sleep(250);
     }
     await sleep(300);
-    return this.after(tabId);
+    return this.after(tabId, 'navigation');
   }
 
-  private async after(tabId: number): Promise<After> {
+  private async after(tabId: number, mode: 'navigation' | 'probe' | 'input' = 'input'): Promise<After> {
+    const inspect = async () => {
+      const result = await this.call<string | null | undefined>(tabId, 'challenge');
+      if (result === undefined) throw new StatusError('the page changed during inspection', 409);
+      return result;
+    };
+    // A completed write can land outside the extension's permissions. Keep returning its tab metadata,
+    // but never let a failed inspection tell waitClear that a checkpoint has cleared.
+    let challenge = mode === 'probe' ? await inspect() : await inspect().catch(() => null);
+    if (mode === 'navigation' && challenge === 'a security check in progress') {
+      await this.o.host.bridge.request({ kind: 'tab.waitForCheck', tabId, timeout: CHECK_WAIT_MS }, CHECK_WAIT_MS + 2000);
+      // Re-read both the challenge and tab metadata after a possible document replacement.
+      challenge = await inspect().catch(() => 'a security check in progress');
+    }
     const t = await this.info(tabId);
-    const challenge = await this.call<string | null>(tabId, 'challenge').catch(() => null);
     if (challenge) this.o.log('warn', `browser: the page asks for ${challenge}; that is the owner's to clear in the live view`);
     return { tabId, url: t.url, title: t.title, challenge };
   }

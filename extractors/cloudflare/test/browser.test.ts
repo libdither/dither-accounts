@@ -325,6 +325,12 @@ function startFakeCloudflare(): FakeCloudflare {
         domChecks.push((await req.json()) as { cc: string; cvv: string; overlays: number });
         return Response.json({ ok: true });
       }
+      if (u.pathname === '/acct123/checking') {
+        return new Response(
+          '<!doctype html><title>Just a moment…</title><h1>Performing security verification</h1><p>Checking your browser.</p>',
+          { headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
       if (u.pathname === '/acct123/billing/visible-captcha') {
         return new Response(
           `<!doctype html><html><head><title>Captcha — Cloudflare</title></head><body>
@@ -591,6 +597,12 @@ it(
     const pressed = await call('browser._pressVerified', { tabId, ref: payRef, expectedUrl: insp.url, expectedName: 'Pay now' });
     expect(pressed.url).toBe(`${fake.origin}/acct123/networks/tunnels/created`);
     expect(fake.created.at(-1)).toEqual({ name: 'paid:9999', trusted: true });
+
+    // A full-page check that never redirects must remain visible to the caller and the owner handoff.
+    const waiting = await call('browser.go', { tabId, url: `${fake.origin}/acct123/checking` });
+    expect(waiting.challenge).toBe('a security check in progress');
+    expect((await call('browser.read', { tabId })).challenge).toBe(waiting.challenge);
+    expect((await call('browser._challenge', { tabId })).challenge).toBe(waiting.challenge);
 
     // Visible Turnstile captcha iframe DOES trigger challenge.
     const capNav = await call('browser.go', { tabId, url: `${fake.origin}/acct123/billing/visible-captcha` });

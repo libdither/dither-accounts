@@ -30,8 +30,12 @@ its `onCommand`, and `'browser'` in its manifest's and hello's `interfaces`.
 | `browser.waitClear` | read | if a visible captcha/checkpoint is present, pushes an alert with a live-view link to paired approver devices and waits until the owner clears it |
 | `browser.press` | manage | a click that may buy, pay, send or delete without per-click confirmation. |
 
-Every answer to a write says where the tab is now (`url`, `title`) and carries `challenge` when the page asks for
-something only a person may give.
+After navigation, a full-page security check may redirect on its own. A progress message paired with
+a matching title, challenge markup or an explanation about bots can identify one even without a visible widget.
+On open, go or navigation after input, the browser watches for a change in the same document or the next
+top-level page in that tab for up to eight seconds. It never clicks or reloads the page. A check still showing
+then returns `challenge: "a security check in progress"`. Visible captchas and requests for input take
+precedence and are reported immediately. Reads and `browser.waitClear` probes always report the current state.
 
 ## How it stays a person's browser
 
@@ -48,7 +52,9 @@ something only a person may give.
   labeled CVVs in page text are scrubbed. `browser.type` verifies focus actually landed on the target ref (dismissing
   overlays with `Escape` and retrying once before refusing to type into the wrong field). `browser.shot` places temporary opaque overlays over visible sensitive fields, payment processor iframes
   (Stripe, Braintree, Adyen, PayPal, etc.), and card PAN / CVV text before grabbing the display PNG and removes them
-  immediately afterward without mutating page DOM or form values; `redactedCount` reports how many regions were masked.
+  immediately afterward without changing form values. For a masked capture, the browser waits for Chromium to
+  report a paint of the new overlay. If it cannot confirm that paint within five seconds it refuses the capture.
+  `redactedCount` reports how many regions were masked.
   The refs live in the extension's isolated world, which the page can't see, and they hold until the next read or a page
   load. After that a ref answers 404 "read the page again".
 - **Its own tabs only.** The kind's own tabs (a pull, a sign-in) are never read or touched. A tab id this interface

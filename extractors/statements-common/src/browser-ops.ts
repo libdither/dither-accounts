@@ -72,6 +72,10 @@ export class BrowserOps {
     clearInterval(this.timer);
   }
 
+  owns(tabId: number): boolean {
+    return this.own.has(tabId);
+  }
+
   /** Tabs an app opened here and has not closed (closed after 15 idle minutes): a sleep would close them (link.sleep). */
   inUse(): string | null {
     return this.own.size ? `${this.own.size} browser tab(s) an app opened` : null;

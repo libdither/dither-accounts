@@ -129,6 +129,8 @@ async function loginCommand(cmd: Command) {
   if (preparing && privateTab() != null) return false;
   const tab = host.activeTab;
   if (!tab?.active) return false;
+  // An app request can only target the active tab of this interface. Owner-initiated fills may use the live view.
+  if (preparing && cmd.tabId !== undefined && (cmd.tabId !== tab.id || !browserOps.owns(tab.id))) return false;
   const { id, origin, expires } = preparing ? cmd : login ?? {};
   if (typeof id !== 'string' || typeof origin !== 'string' || typeof expires !== 'number' || Date.now() >= expires) return false;
   const info = await host.get(tab.id);

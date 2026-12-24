@@ -156,6 +156,13 @@ export const browser = iface({
       s.typed<BrowserConfirmPressResult>(),
       3_780_000, // One hour for approval plus preview, revalidation and click.
     ),
+    'browser.fillLogin': op(
+      'write',
+      'Request a one-time Bitwarden fill in an active Website tab with laptop fingerprint approval. The owner submits in the live view.',
+      s.object({ tabId: s.integer }),
+      s.typed<{ filled: true }>(),
+      90_000,
+    ),
     'browser.fillCard': op(
       'write',
       'Ask paired approver devices to approve filling a virtual card from a Privacy account directly into this tab with real keystrokes; PAN, expiry and CVV never reach the caller',

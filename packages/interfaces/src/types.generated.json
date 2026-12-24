@@ -1786,6 +1786,13 @@
      "ref": ""
     }
    },
+   "browser.fillLogin": {
+    "input": "{ tabId: number }",
+    "output": "{ filled: true }",
+    "example": {
+     "tabId": 0
+    }
+   },
    "browser.fillCard": {
     "input": "{\n  cardId: string;\n  cardAccount: string;\n  tabId?: number;\n  reason?: string;\n  waitSec?: number;\n  panRef?: string;\n  expRef?: string;\n  cvvRef?: string;\n  focusRef?: string;\n  focusFrame?: boolean;\n  expFormat?: \"MMYY\" | \"MM/YY\" | \"MM/YYYY\";\n}",
     "output": "{\n  tabId: number;\n  url: string;\n  title: string;\n  cardId: string;\n  lastFour: null | string;\n  memo: string;\n  filled: (\"pan\" | \"exp\" | \"cvv\")[];\n  approvedBy: string;\n  challenge: null | string;\n}",

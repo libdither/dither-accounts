@@ -101,7 +101,8 @@ test('signing in: a wrong password asks for the right one; then online, the sess
   expect(st.attention).toMatchObject({ kind: 'login', message: `${H()} refused the username or password.` });
   await expect(call('action', { action: 'relogin', args: { password: 'still-wrong' } })).rejects.toThrow('refused the username or password');
   expect(await call('action', { action: 'relogin', args: { password: 'pw-quinn' } })).toEqual({ signedIn: true, needsCode: false });
-  const online = await until(() => lastStatus(id)?.status === 'online' && lastStatus(id), 10_000, 'online');
+  // Sign-in reports online before the first notification poll writes state.json.
+  const online = await until(() => evs(id, 'status').find((e) => e.status === 'online' && e.details?.polls > 0), 10_000, 'online after the first notification poll');
   // Your own picture comes with you (the site's my_user person's avatar).
   expect(online.self).toMatchObject({ nativeId: `quinn@${H()}`, handle: `@quinn@${H()}`, displayName: 'Quinn', avatarUrl: expect.stringMatching(/^https:\/\/files\.example\/u\/\d+\.png$/), isSelf: true });
   expect(evs(id, 'hello')[0]).toMatchObject({ network: 'lemmy', capabilities: ['history', 'profile', 'posts', 'postActions', 'publish', 'home', 'unpublish'] });

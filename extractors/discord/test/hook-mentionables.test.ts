@@ -160,12 +160,21 @@ describe("hook.js's @ list", () => {
     expect(mentionCapabilities(report.results)).toEqual(['mentionables']);
   });
 
-  test("a DM's and a group's recipients, never you, and no @everyone", async () => {
+  test('a one-to-one DM offers only the recipient even with Mention Everyone on a server', async () => {
     const c = client({ everyone: true });
     const p = page(c);
     expect((await p.cmd('d', ask(DM))).result).toEqual({ people: [{ user: expect.objectContaining({ id: ALICE, global_name: 'Alice' }), nick: null }], roles: [], everyone: false });
-    expect(ids(await p.cmd('g', ask(GDM)))).toEqual([ALICE, BOB]);
+    expect(c.requested).toEqual([]);
+  });
+
+  test('a group DM offers its recipients and @everyone without server permissions or a member search', async () => {
+    const c = client();
+    const p = page(c);
+    const group = await p.cmd('g', ask(GDM));
+    expect(ids(group)).toEqual([ALICE, BOB]);
+    expect(group.result).toMatchObject({ roles: [], everyone: true });
     expect(ids(await p.cmd('g2', ask(GDM, 'bo')))).toEqual([BOB]);
+    expect((await p.cmd('g3', ask(GDM, 'ev'))).result).toEqual({ people: [], roles: [], everyone: true });
     expect(c.requested).toEqual([]);
   });
 

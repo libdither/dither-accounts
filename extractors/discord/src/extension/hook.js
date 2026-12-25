@@ -4170,7 +4170,7 @@
     const answer = (roles, everyone) => ({ people: [...found.values()].map((x) => ({ ...x, lastSpoke: spoke.get(x.user.id) || undefined })), roles, everyone });
     if (!g) {
       for (const r of Array.isArray(channel.recipients) ? channel.recipients : []) add(typeof r === 'string' ? mod.UserStore.getUser(r) : r, null);
-      return answer([], false);
+      return answer([], channel.type === GROUP_DM);
     }
     for (const id of spoke.keys()) add(mod.UserStore.getUser(id), nickOf(g.id, id));
     if (query) {

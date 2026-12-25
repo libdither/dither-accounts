@@ -153,6 +153,9 @@ pages a channel. The hook's `browse` (hook.js, "reading like a person"), read in
 Members: the hub no longer walks a Discord server by name ("a", "b", "c" in the member search), only the recent
 members' list, the one behind the Members page. `walkMembers` by name stays for the @mention picker.
 
+In Discord DMs, `mentionables` lists the recipients without a server search. Group DMs also offer `@everyone` and
+`@here`. In server channels the picker checks the account's Mention Everyone permission.
+
 ## Adding: joining, friends and requests
 
 dither-chat's **New** box (its `docs/add.md`) asks an account to look up what was pasted (`resolve`), act on it (`add`)

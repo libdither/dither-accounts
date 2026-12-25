@@ -29,3 +29,10 @@ test('mentions go out as @user plus mentionedJID', () => {
   expect(r.text).toBe('hey @15550000002 and @15550000002, ask @Discord Dan');
   expect(r.mentions).toEqual(['15550000002@s.whatsapp.net']);
 });
+
+test('only a group token outside code sets the native @all flag', () => {
+  expect(toWhatsApp('@all `<@all>`').everyone).toBe(false);
+  expect(toWhatsApp('<@all> <@one@lid>')).toEqual({ text: '@all @one', mentions: ['one@lid'], everyone: true });
+  expect(fromWhatsApp('@all')).toBe('@all');
+  expect(fromWhatsApp('@all, `@all` @alloy', { everyone: true })).toBe('<@all>, `@all` @alloy');
+});

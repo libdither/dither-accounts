@@ -33,6 +33,7 @@ function splitCode(text: string): { code: boolean; v: string }[] {
 export interface FromWhatsAppOptions {
   /** mentionedJID: each @<user> in the text that matches one becomes <@native id>. */
   mentions?: string[];
+  everyone?: boolean;
   /** Native id for a mentioned JID (the adapter's alias table). */
   resolve?: (jid: string) => string;
 }
@@ -46,6 +47,7 @@ export function fromWhatsApp(text: string | null | undefined, opts: FromWhatsApp
     .map(({ code, v }) => {
       if (code) return v;
       let s = v.replace(WA_BOLD, '$1**$2**').replace(WA_STRIKE, '$1~~$2~~');
+      if (opts.everyone) s = s.replace(/(^|[\s(\[*_~])@all\b/g, '$1<@all>');
       if (byUser.size) {
         s = s.replace(/@(\d{5,20})\b/g, (all, user: string) => {
           const jid = byUser.get(user);
@@ -61,6 +63,7 @@ export interface WhatsAppText {
   text: string;
   /** JIDs for contextInfo.mentionedJID. */
   mentions: string[];
+  everyone: boolean;
 }
 
 /**
@@ -69,12 +72,18 @@ export interface WhatsAppText {
  */
 export function toWhatsApp(md: string, jidOf: (nativeId: string) => string | null = (id) => (id.includes('@') ? id : null), nameOf?: (nativeId: string) => string | undefined): WhatsAppText {
   const mentions: string[] = [];
+  let everyone = false;
   const text = splitCode(md)
     .map(({ code, v }) => {
       if (code) return v;
       return (
         v
-          .replace(/<@!?([^>\s]+)>/g, (_, id: string) => {
+          .replace(/<@!?([^>\s]+)>/g, (token, id: string) => {
+            // Only a picked group mention, never plain @all or code.
+            if (token === '<@all>') {
+              everyone = true;
+              return '@all';
+            }
             const jid = jidOf(id);
             if (!jid) return `@${nameOf?.(id) ?? id}`;
             if (!mentions.includes(jid)) mentions.push(jid);
@@ -93,5 +102,5 @@ export function toWhatsApp(md: string, jidOf: (nativeId: string) => string | nul
       );
     })
     .join('');
-  return { text, mentions };
+  return { text, mentions, everyone };
 }

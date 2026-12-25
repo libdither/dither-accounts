@@ -23,6 +23,7 @@ import type { WaContextInfo, WaGroup, WaHistoryConversation, WaInfo, WaMedia, Wa
 export const USER = '@s.whatsapp.net';
 export const LID = '@lid';
 export const GROUP = '@g.us';
+export const PARTICIPANT_LIMIT = 256;
 
 /** Drop the device and agent parts: "123.0:7@s.whatsapp.net" -> "123@s.whatsapp.net". */
 export function bare(jid: string | undefined | null): string {
@@ -180,7 +181,7 @@ export interface Content {
 export function contentOf(m: WaMessage | null | undefined, nativeId: string, resolve: (jid: string) => string, viewOnce = false): Content | undefined {
   if (!m) return undefined;
   const ctx = contextOf(m);
-  const text = (s: string | undefined) => fromWhatsApp(s, { mentions: ctx?.mentionedJID, resolve });
+  const text = (s: string | undefined) => fromWhatsApp(s, { mentions: ctx?.mentionedJID, everyone: ctx?.nonJIDMentions === 1, resolve });
   const media = mediaOf(m);
   if (media) {
     const { key, media: x } = media;
@@ -419,23 +420,27 @@ export class Mapper {
     }
     const quotesMe = !!ctx.stanzaID && !!ctx.participant && this.isSelf(ctx.participant);
     if (quotesMe || (ctx.mentionedJID ?? []).some((j) => this.isSelf(j))) fact.mentionsSelf = true;
+    else if (isGroup(conv) && ctx.nonJIDMentions === 1 && fact.author !== this.self().id) fact.mentionsSelf = fact.mentionsAll = true;
   }
 
   private edit(o: MapOut, conv: string, chat: string, target: string, edited: WaMessage, info: WaInfo, author: string, live: boolean): MapOut {
     const orig = this.st.msg(target);
+    // Keep the original reply and forwarding info. Mentions belong to the new text, even when it removes them all.
+    const next = contextOf(edited);
+    const contextInfo = { ...contextOf(orig?.content), ...next, mentionedJID: next?.mentionedJID, nonJIDMentions: next?.nonJIDMentions };
     let content = edited;
     // A caption edit carries only the caption: keep the media.
     const om = mediaOf(orig?.content);
     const em = mediaOf(edited);
     if (om && !em) {
       const caption = edited.conversation ?? edited.extendedTextMessage?.text ?? '';
-      content = { ...orig!.content, [om.key]: { ...om.media, caption } };
+      content = { ...orig!.content, [om.key]: { ...om.media, caption, contextInfo } };
     }
     const c = contentOf(content, target, (jid) => this.who(jid));
     if (!c) return o;
     const fact: P.MessageFact = { nativeId: target, conversation: conv, author: orig?.author ?? author, ts: orig?.ts ?? info.ts, editedTs: info.ts, kind: c.kind, body: c.body };
     if (c.attachments.length) fact.attachments = c.attachments;
-    this.decorate(fact, contextOf(orig?.content) ?? c.ctx, conv);
+    this.decorate(fact, contextInfo, conv);
     o.events.push({ t: 'message', message: fact, live });
     if (orig) o.remember.push({ ...orig, content });
     else o.remember.push({ id: target, conversation: conv, chat, wid: parseMsgId(target).wid, sender: info.fromMe ? '' : bare(info.sender), author, fromMe: info.fromMe, ts: info.ts, content });
@@ -539,7 +544,7 @@ export class Mapper {
     };
     if (g.linkedParent) c.spaces = [{ nativeId: g.linkedParent, position: g.isDefaultSub ? '0' : '1' }];
     // Big groups: members are not worth a list (the protocol keeps participants for small ones).
-    if (participants.length <= 256) c.participants = participants;
+    if (participants.length <= PARTICIPANT_LIMIT) c.participants = participants;
     return { conversation: c };
   }
 

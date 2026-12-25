@@ -292,3 +292,24 @@ test('an invitation message: its line, and the invite kept on the message (nothi
   const plain = (m.message({ ...ev, info: { ...ev.info, id: 'A19' } }).events.find((e) => e.t === 'message') as Extract<P.AdapterEvent, { t: 'message' }>).message;
   expect(plain.extra).toBeUndefined();
 });
+
+test('a native group mention notifies you, but a direct mention still takes precedence', () => {
+  const ev = fx('reply_mention');
+  const ctx = { nonJIDMentions: 1 };
+  ev.message = { extendedTextMessage: { text: '@all', contextInfo: ctx } };
+  expect(facts(run(ev))[0]).toMatchObject({ body: '<@all>', mentionsSelf: true, mentionsAll: true });
+  const edit = fx('edit');
+  edit.info.chat = GROUP;
+  edit.message.protocolMessage.key.ID = ev.info.id;
+  edit.message.protocolMessage.editedMessage = { conversation: 'plain @all' };
+  const [plain] = facts(run(edit));
+  expect(plain.body).toBe('plain @all');
+  expect(plain.mentionsSelf).toBeUndefined();
+  expect(plain.mentionsAll).toBeUndefined();
+
+  ev.info.id = 'also-direct';
+  ev.message.extendedTextMessage.contextInfo = { ...ctx, mentionedJID: [ME] };
+  const [direct] = facts(run(ev));
+  expect(direct.mentionsSelf).toBe(true);
+  expect(direct.mentionsAll).toBeUndefined();
+});

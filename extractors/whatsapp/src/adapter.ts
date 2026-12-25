@@ -28,7 +28,7 @@ import { ABOUT_LABEL, ABOUT_RULES, createGroupNotBuilt, durationLabel } from '@d
 import { RefusalError } from '@dither-chat/protocol/client';
 import { Bridge, type Logger } from './bridge.ts';
 import { toWhatsApp } from './format.ts';
-import { Aliases, avatarUrl, bare, checkAbout, contextOf, ignoredChat, isGroup, isPhoneJid, isUser, Mapper, type MapOut, mediaOf, msgId, phoneOf } from './mapping.ts';
+import { Aliases, avatarUrl, bare, checkAbout, contextOf, ignoredChat, isGroup, isPhoneJid, isUser, Mapper, type MapOut, mediaOf, msgId, PARTICIPANT_LIMIT, phoneOf } from './mapping.ts';
 import { State, type StoredMsg } from './state.ts';
 import { SchemaWatch } from '@dither-accounts/manager/schema-drift';
 import { watchMessage } from './drift.ts';
@@ -39,7 +39,7 @@ export const WHATSAPP_TYPING_TTL = 25_000;
 
 export const ADAPTER_VERSION = '0.1.0';
 /** No 'connect': WhatsApp has no friend requests or follows, only a chat (openDirect). */
-export const CAPABILITIES: P.Capability[] = ['send', 'history', 'react', 'edit', 'redact', 'markRead', 'typing', 'media', 'sendMedia', 'e2ee', 'openDirect', 'forward', 'about', 'configure', 'profile', 'editProfile', 'resolve', 'join', 'requests', 'sendGifs'];
+export const CAPABILITIES: P.Capability[] = ['send', 'history', 'react', 'edit', 'redact', 'markRead', 'typing', 'media', 'sendMedia', 'e2ee', 'openDirect', 'forward', 'about', 'configure', 'profile', 'editProfile', 'resolve', 'join', 'requests', 'sendGifs', 'mentionables'];
 export const LINK_MESSAGE = 'Scan this QR code in WhatsApp → Settings → Linked devices → Link a device';
 /** WhatsApp lets you edit for 15 minutes. */
 export const EDIT_WINDOW_MS = 15 * 60_000;
@@ -907,6 +907,8 @@ export class WhatsAppAdapter {
 
   async command(cmd: P.AdapterCommand): Promise<unknown> {
     switch (cmd.t) {
+      case 'mentionables':
+        return this.mentionables(cmd.conversation, cmd.query, cmd.limit);
       case 'send':
         return this.send(cmd.conversation, cmd.body, cmd.replyTo, cmd.attachments);
       case 'forward':
@@ -983,6 +985,40 @@ export class WhatsAppAdapter {
     return bare(this.self.jid ?? '');
   }
 
+  private canMentionAll(g: WaGroup): boolean {
+    const { member, admin, announcements } = this.standing(g);
+    const size = Math.max(g.count ?? 0, g.participants.length);
+    return member && !g.isParent && !g.suspended && (admin || (!announcements && !g.isAnnounce && size <= 32));
+  }
+
+  /** Use the group snapshot. Typing a name never asks WhatsApp for the roster. */
+  private mentionables(chat: string, query: string, limit: number): P.Mentionables {
+    if (!isGroup(chat)) return { people: [] };
+    const g = this.groups.get(chat)?.g;
+    if (!g) throw new Error('WhatsApp has not listed this group yet');
+    const people: P.MentionablePerson[] = [];
+    // Small groups already publish every participant to the hub (Mapper.group).
+    if (g.participants.length > PARTICIPANT_LIMIT) {
+      const q = query.toLocaleLowerCase();
+      for (const p of g.participants) {
+        if (people.length >= limit) break;
+        if (this.mapper.isSelf(p.jid)) continue;
+        const nativeId = this.mapper.who(p.jid);
+        const name = this.nameOf(nativeId);
+        if (name.toLocaleLowerCase().includes(q)) people.push({ nativeId, name });
+      }
+    }
+    return { people, everyone: this.canMentionAll(g) };
+  }
+
+  private async compose(chat: string, body: string) {
+    const wa = toWhatsApp(body, (id) => this.mentionJid(chat, id), (id) => this.nameOf(id));
+    // A saved draft or an open picker can outlive your permission.
+    if (wa.everyone && (!isGroup(chat) || !this.canMentionAll(await this.loadGroup(chat, true)))) throw new Error('You cannot mention @all in this chat');
+    const context = { ...(wa.mentions.length ? { mentionedJID: wa.mentions } : {}), ...(wa.everyone ? { nonJIDMentions: 1 } : {}) };
+    return { text: wa.text, context };
+  }
+
   /** The JID to mention someone by, in the addressing mode this chat uses. */
   private mentionJid(chat: string, id: string): string | null {
     const jids = this.aliases.jids(id).filter(isUser);
@@ -1008,9 +1044,9 @@ export class WhatsAppAdapter {
   private async send(conversation: string, body: string, replyTo: string | undefined, attachments: P.OutgoingAttachment[] | undefined): Promise<{ nativeId: string }> {
     this.requireLinked();
     const chat = this.chatJid(conversation);
-    const wa = toWhatsApp(body, (id) => this.mentionJid(chat, id), (id) => this.nameOf(id));
+    const wa = await this.compose(chat, body);
     const base = this.replyContext(chat, replyTo);
-    const ctx = { ...base, ...(wa.mentions.length ? { mentionedJID: wa.mentions } : {}) };
+    const ctx = { ...base, ...wa.context };
     const hasCtx = Object.keys(ctx).length > 0;
     let first: string | undefined;
     const textMessage = (): WaMessage => (hasCtx ? { extendedTextMessage: { text: wa.text, contextInfo: ctx } } : { conversation: wa.text });
@@ -1210,8 +1246,8 @@ export class WhatsAppAdapter {
     const m = this.state.msg(message);
     if (!m?.fromMe) throw new Error('You can only edit your own messages');
     if (Date.now() - m.ts > EDIT_WINDOW_MS) throw new Error('WhatsApp only allows edits in the first 15 minutes');
-    const wa = toWhatsApp(body, (id) => this.mentionJid(m.chat, id), (id) => this.nameOf(id));
-    const edited: WaMessage = wa.mentions.length ? { extendedTextMessage: { text: wa.text, contextInfo: { mentionedJID: wa.mentions } } } : { conversation: wa.text };
+    const wa = await this.compose(m.chat, body);
+    const edited: WaMessage = Object.keys(wa.context).length ? { extendedTextMessage: { text: wa.text, contextInfo: wa.context } } : { conversation: wa.text };
     const pm = { key: { remoteJID: m.chat, fromMe: true, ID: m.wid }, type: 'MESSAGE_EDIT', editedMessage: edited, timestampMS: String(Date.now()) };
     const r = await this.rpc.call<{ id: string; ts: number }>('send', { chat: m.chat, message: { editedMessage: { message: { protocolMessage: pm } } } });
     this.apply(this.mapper.message({ info: { id: r.id, chat: m.chat, sender: this.ownJid(), fromMe: true, isGroup: isGroup(m.chat), ts: r.ts || Date.now() }, message: { protocolMessage: pm }, flags: ['edit'] }));
@@ -1284,7 +1320,7 @@ export class WhatsAppAdapter {
     const me = g.participants.find((p) => [p.jid, p.pn, p.lid].some((j) => this.mapper.isSelf(j)));
     const announcements = !!(g.linkedParent && g.isDefaultSub);
     const admin = !!(me?.admin || me?.superAdmin);
-    return { admin, owner: !!me?.superAdmin, announcements, info: admin || (!g.isLocked && !g.isParent && !announcements) };
+    return { member: !!me, admin, owner: !!me?.superAdmin, announcements, info: admin || (!g.isLocked && !g.isParent && !announcements) };
   }
 
   private async about(target: P.AboutTarget): Promise<P.About> {

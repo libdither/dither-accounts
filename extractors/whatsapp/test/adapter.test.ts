@@ -8,8 +8,9 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
-import { type AdapterOptions, WhatsAppAdapter } from '../src/adapter.ts';
+import { type AdapterOptions, forwardable, WhatsAppAdapter } from '../src/adapter.ts';
 import { msgId } from '../src/mapping.ts';
+import type { WaGroup } from '../src/types.ts';
 
 const FAKE = join(import.meta.dir, 'fake-bridge.ts');
 const FIX = new Map<string, any>(
@@ -197,16 +198,14 @@ test('a message in an unknown group asks for the group', async () => {
 
 test('history sync on link: chats with mute and archive, then read state with the unread counts', async () => {
   const h = await harness();
-  await h.emit(fx('history'));
-  await h.emit(fx('history_text'));
-  await h.emit(fx('history_stub'));
-  const evs = await h.emit({ t: 'history_done', syncType: 'INITIAL_BOOTSTRAP', count: 2 });
+  for (const name of ['history', 'history_text', 'history_stub']) await h.ctl({ emit: fx(name) });
+  await h.ctl({ emit: { t: 'history_done', syncType: 'INITIAL_BOOTSTRAP', count: 2 } });
+  const read = (id: string) => h.waitFor(() => ofType(h.events, 'read').find((e) => e.conversation === id));
+  expect(await read(GROUP)).toMatchObject({ unread: 3 });
+  expect(await read(ALICE)).toMatchObject({ unread: 0 });
   const convs = ofType(h.events, 'conversation').map((e) => e.conversation);
   expect(convs.find((c) => c.nativeId === GROUP)).toMatchObject({ name: 'Climbing crew', mute: { level: 'none' } });
   expect(convs.find((c) => c.nativeId === ALICE)).toMatchObject({ shape: 'direct', archived: true });
-  const reads = ofType(evs, 'read');
-  expect(reads.find((r) => r.conversation === GROUP)).toMatchObject({ unread: 3 });
-  expect(reads.find((r) => r.conversation === ALICE)).toMatchObject({ unread: 0 });
   expect(ofType(h.events, 'message').every((m) => m.live === false)).toBe(true);
 });
 
@@ -715,6 +714,56 @@ const ALICE_LID = '200000000000002@lid';
 const about = (h: H, nativeId: string, kind: P.AboutTarget['kind'] = 'conversation') => h.adapter.command({ t: 'about', id: 'a', target: { kind, nativeId } }) as Promise<P.About>;
 const configure = (h: H, nativeId: string, change: P.AboutChange, kind: P.AboutTarget['kind'] = 'conversation') => h.adapter.command({ t: 'configure', id: 'c', target: { kind, nativeId }, change }) as Promise<P.About>;
 const count = (h: H, op: string) => h.cmds.filter((c) => c.op === op).length;
+
+test('the picker uses the group snapshot, and a picked @all checks membership and permissions again on send', async () => {
+  const h = await harness();
+  expect(ofType(h.events, 'hello')[0].capabilities).toContain('mentionables');
+  const list = (conversation: string) => h.adapter.command({ t: 'mentionables', id: 'm', conversation, query: 'all', limit: 20 });
+  const send = (conversation: string, body: string) => h.adapter.command({ t: 'send', id: 's', conversation, body });
+  const group = fx('group').group;
+  const update = async (name: string, g: WaGroup, onServer = g) => {
+    await h.ctl({ result: { op: 'group', value: onServer } });
+    await h.ctl({ emit: { t: 'group', group: { ...g, name } } });
+    await h.waitFor(() => ofType(h.events, 'conversation').some((e) => e.conversation.nativeId === g.jid && e.conversation.name === name));
+  };
+  expect(await list(ALICE)).toEqual({ people: [] });
+  await expect(send(ALICE, '<@all>')).rejects.toThrow('cannot mention');
+  await expect(list(GROUP)).rejects.toThrow('not listed');
+  await update('Small group', { ...group, count: 32 });
+  expect(await list(GROUP)).toEqual({ people: [], everyone: true });
+  await send(GROUP, 'just @all');
+  const plain = await h.waitFor(() => h.cmds.find((c) => c.op === 'send' && c.chat === GROUP && c.message.conversation === 'just @all'));
+  expect(count(h, 'group')).toBe(0);
+  expect(plain.message).toEqual({ conversation: 'just @all' });
+  await send(GROUP, '<@all> hello');
+  const ping = await h.waitFor(() => h.cmds.find((c) => c.op === 'send' && c.chat === GROUP && c.message.extendedTextMessage?.text === '@all hello'));
+  expect(count(h, 'group')).toBe(1);
+  expect(ping.message).toEqual({ extendedTextMessage: { text: '@all hello', contextInfo: { nonJIDMentions: 1 } } });
+  const sent = ofType(h.events, 'message').find((e) => e.message.nativeId === msgId(GROUP, 'SENT2'))!.message;
+  expect(sent.body).toBe('<@all> hello');
+  expect(sent.mentionsSelf).toBeUndefined();
+  expect(forwardable(ping.message)?.extendedTextMessage?.contextInfo).toEqual({ isForwarded: true, forwardingScore: 1 });
+
+  // WhatsApp now reports a larger group while the picker still has its previous answer.
+  const larger = { ...group, count: 33 };
+  await update('Still small locally', group, larger);
+  await expect(send(GROUP, '<@all>')).rejects.toThrow('cannot mention');
+  expect(count(h, 'send')).toBe(2);
+  expect(await list(GROUP)).toMatchObject({ everyone: false });
+  await update('Announcements', { ...group, isAnnounce: true });
+  expect(await list(GROUP)).toMatchObject({ everyone: false });
+  await update('No longer a member', { ...group, participants: [] });
+  expect(await list(GROUP)).toMatchObject({ everyone: false });
+  await update('Large group', { ...fx('group_admin').group, count: 100 });
+  expect(await list(BOOKS)).toMatchObject({ everyone: true });
+
+  const extra = Array.from({ length: 256 }, (_, i) => ({ jid: `${i + 10}@lid` }));
+  await update('Roster only', { ...group, participants: [...group.participants, ...extra] });
+  const matches = (await h.adapter.command({ t: 'mentionables', id: 'members', conversation: GROUP, query: '', limit: 3 })) as P.Mentionables;
+  expect(matches.everyone).toBe(false);
+  expect(matches.people).toHaveLength(3);
+  expect(matches.people.map((p) => p.nativeId)).not.toContain(ME);
+});
 
 test('hello offers about and configure', async () => {
   const h = await harness();

@@ -7,6 +7,16 @@
 
 The adapter only does what a person in WhatsApp Web would cause. dither-chat's `docs/whatsapp.md` says why.
 
+## Group mentions
+
+`mentionables` uses the account's group snapshot. A member may mention the whole group in a writable group of
+[up to 32 people](https://faq.whatsapp.com/521835819370205/). Larger groups and announcement groups require an
+admin. For groups over 256, the command also searches the members missing from the conversation fact.
+
+Selecting `@all` inserts `<@all>`. Sending or editing checks the current group again, writes `@all` and sets
+`contextInfo.nonJIDMentions` to 1. Plain text and code leave that flag unset. Incoming group pings set
+`mentionsAll` and `mentionsSelf`. A direct mention or a reply to you takes priority.
+
 ## Adding (dither-chat's docs/add.md)
 
 `hello` advertises `resolve`, `join` and `requests`. It does not advertise `connect`: WhatsApp has no friend requests or follows. Adding someone there means messaging them, which goes through `openDirect`.

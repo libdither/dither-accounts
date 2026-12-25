@@ -37,6 +37,7 @@ export interface WaContextInfo {
   remoteJID?: string;
   quotedMessage?: WaMessage;
   mentionedJID?: string[];
+  nonJIDMentions?: number;
   isForwarded?: boolean;
   forwardingScore?: number;
   expiration?: number;

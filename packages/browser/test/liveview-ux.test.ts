@@ -116,12 +116,9 @@ const PROBE_HTML = `<!doctype html>
       }, 250);
     });
     document.getElementById('rclickZone').addEventListener('contextmenu', () => say({ ev: 'ctx:open' }));
-    // As in the other sandbox click tests, measure after Chromium has shown and sized its window.
-    new PerformanceObserver((list, obs) => {
-      if (!list.getEntries().some((e) => e.name === 'first-contentful-paint')) return;
-      obs.disconnect();
-      requestAnimationFrame(() => requestAnimationFrame(() => say({ ev: 'page', w: innerWidth, h: innerHeight })));
-    }).observe({ type: 'paint', buffered: true });
+    // Report the loaded document even if Chromium never publishes a paint timing entry.
+    // The viewer checks the actual pixels before the first click.
+    addEventListener('load', () => say({ ev: 'page', backend: new URLSearchParams(location.search).get('backend'), h: innerHeight }));
   </script>
 </body></html>`;
 
@@ -227,15 +224,15 @@ for (const backend of BACKENDS) {
         height: 800,
         extensionSrc: extSrc,
         config: {},
-        startUrl: `http://127.0.0.1:${probeServer!.port}/`,
+        startUrl: `http://127.0.0.1:${probeServer!.port}/?backend=${backend}`,
         log: () => {},
       });
 
       try {
         await sb.start();
-        await until('sandbox page loaded', () => reports.some((x) => x.ev === 'page'), 30_000);
-        const pg = reports.find((x) => x.ev === 'page');
-        const top = 800 - pg.h;
+        const loaded = () => reports.find((x) => x.ev === 'page' && x.backend === backend);
+        await until('sandbox page loaded', () => !!loaded(), 30_000);
+        const top = 800 - loaded().h;
         // Advertise the sandbox's VNC socket through the manager router so the real web UI opens LiveView on it.
         m!.router.event(ID, {
           t: 'status',

@@ -555,6 +555,13 @@ describe('contacts and groups', () => {
     const withSam = { ...group, members: [...group.members!, { number: '+15550161', uuid: SAM }] };
     expect(describeGroupChange(group, withSam, ALICE, SELF, names)).toBe('Alice added Sam.');
     expect(describeGroupChange(withSam, group, SAM, SELF, names)).toBe('Sam left the group.');
+    const joined: import('@dither-chat/protocol').SystemItem[] = [];
+    const left: import('@dither-chat/protocol').SystemItem[] = [];
+    const newer = { ...withSam, name: 'New group name', description: 'New description' };
+    expect(describeGroupChange(group, newer, SAM, SELF, names, joined)).toBe('Sam joined the group.');
+    expect(joined).toEqual([{ kind: 'membership', event: 'joined', subjects: [SAM] }]);
+    expect(describeGroupChange(newer, group, SAM, SELF, names, left)).toBe('Sam left the group.');
+    expect(left).toEqual([{ kind: 'membership', event: 'left', subjects: [SAM] }]);
     expect(describeGroupChange(group, { ...group, name: 'Crew' }, SELF, SELF, names)).toBe('You renamed the group to “Crew”.');
     expect(describeGroupChange(group, { ...group, messageExpirationTime: 86400 }, ALICE, SELF, names)).toBe('Alice set disappearing messages to 1 day.');
     expect(describeGroupChange(undefined, group, ALICE, SELF, names)).toBe('Alice updated the group.');

@@ -339,8 +339,6 @@ export function describeGroupChange(before: SigGroup | undefined, after: SigGrou
     items.push(item);
     parts.push(text);
   };
-  if ((before.name ?? '') !== (after.name ?? '')) add({ kind: 'setting', field: 'name' }, after.name ? `renamed the group to “${after.name}”` : 'removed the group name');
-  if ((before.description ?? '') !== (after.description ?? '')) add({ kind: 'setting', field: 'topic' }, 'changed the group description');
   const was = memberIds(before);
   const now = memberIds(after);
   const added = [...now].filter((x) => !was.has(x));
@@ -354,6 +352,9 @@ export function describeGroupChange(before: SigGroup | undefined, after: SigGrou
     items.push({ kind: 'membership', event: 'joined', subjects: [actor] });
     return `${who} joined the group.`;
   }
+  // A join or departure can reveal older changes. Only describe the membership event in that case.
+  if ((before.name ?? '') !== (after.name ?? '')) add({ kind: 'setting', field: 'name' }, after.name ? `renamed the group to “${after.name}”` : 'removed the group name');
+  if ((before.description ?? '') !== (after.description ?? '')) add({ kind: 'setting', field: 'topic' }, 'changed the group description');
   // The sentence can be shared by several accounts. Only the inviter's observation may name invitees.
   const pendingWas = pendingIds(before);
   const invited = [...pendingIds(after)].filter((x) => !pendingWas.has(x) && !now.has(x) && x !== self);

@@ -294,6 +294,9 @@ export function noticeFact(n: RawNotice, selfId: string | null, peer?: string | 
       break;
   }
   if (!body) return null;
+  // Both the page and the validator cap affected users at 50. At that limit we cannot
+  // distinguish an exact list from a prefix. Keep mentions but offer no exact total.
+  if (item?.kind === 'membership' && n.users.length >= 50) item = { kind: 'group', section: 'members' };
   return { nativeId: n.id, conversation: n.conv, author, ts: n.ts, kind, body, ...(item ? { system: systemFact([item]) } : {}), extra: { ...(n.seq ? { seq: n.seq } : {}), notice: n.kind } };
 }
 

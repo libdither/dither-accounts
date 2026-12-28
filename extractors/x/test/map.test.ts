@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { callWords, conversationFact, expandLinks, identityFact, mediaRef, messageFact, noticeFact, parseMediaRef, peerOf, readOnlyWords, sharedPostFact, spanWords, toPlain } from '../src/map.ts';
+import { Drops, notice as validateNotice } from '../src/validate.ts';
 import { ALICE, BOB, conv, file, msg, notice, SELF, T0 } from './fixtures.ts';
 
 test('people: handle, name, picture; the account itself marked', () => {
@@ -181,4 +182,17 @@ test('a timer in words, and why a conversation cannot be written in', () => {
   expect(readOnlyWords('InboxClosed')).toBe('They do not take messages from this account: their inbox is closed to it.');
   expect(readOnlyWords('SomethingNew')).toBe('X does not let this account write here.');
   expect(readOnlyWords(null)).toBe('X does not let this account write here.');
+});
+
+test('a capped membership notice never presents the limit as an exact count', () => {
+  for (const size of [49, 50, 51]) {
+    const users = Array.from({ length: size }, (_, i) => String(4000 + i));
+    const raw = notice({ users });
+    const checked = validateNotice(raw, raw.conv, new Drops())!;
+    const fact = noticeFact(checked, SELF)!;
+    expect(fact.body).toContain('<@4000>');
+    expect(fact.system?.items).toEqual(size < 50
+      ? [{ kind: 'membership', event: 'added', subjects: users }]
+      : [{ kind: 'group', section: 'members' }]);
+  }
 });

@@ -330,10 +330,47 @@ export function describeTimer(seconds: number): string {
   return `${seconds} seconds`;
 }
 
+// A readback is the whole group, including other admins' work. For a local update,
+// describe only the fields sent in this operation and confirmed by the readback.
+function confirmedUpdate(before: SigGroup, after: SigGroup, sent: Record<string, unknown>): SigGroup {
+  const g = { ...before };
+  if (typeof sent.name === 'string' && sent.name === after.name) g.name = after.name;
+  if (typeof sent.description === 'string' && sent.description === (after.description ?? '')) g.description = after.description;
+  if (typeof sent.expiration === 'number' && sent.expiration === (after.messageExpirationTime ?? 0)) g.messageExpirationTime = sent.expiration;
+  const matches = (v: unknown, actual?: string) =>
+    (v === 'only-admins' && actual === 'ONLY_ADMINS') || (v === 'every-member' && actual === 'EVERY_MEMBER');
+  if (matches(sent.setPermissionSendMessages, after.permissionSendMessage)) g.permissionSendMessage = after.permissionSendMessage;
+  if (matches(sent.setPermissionEditDetails, after.permissionEditDetails)) g.permissionEditDetails = after.permissionEditDetails;
+  if (matches(sent.setPermissionAddMember, after.permissionAddMember)) g.permissionAddMember = after.permissionAddMember;
+  if ((sent.resetLink || (sent.link === 'enabled' && !before.groupInviteLink)) && after.groupInviteLink) g.groupInviteLink = after.groupInviteLink;
+  if (sent.link === 'disabled' && !after.groupInviteLink) g.groupInviteLink = null;
+  const includes = (ids: unknown, id: string) => Array.isArray(ids) && ids.includes(id);
+  if (Array.isArray(sent.member)) {
+    const members = memberIds(after);
+    const pending = pendingIds(after);
+    g.members = [...(before.members ?? []), ...sent.member.filter(id => members.has(id)).map(uuid => ({ uuid }))];
+    g.pendingMembers = [...(before.pendingMembers ?? []), ...sent.member.filter(id => pending.has(id)).map(uuid => ({ uuid }))];
+  }
+  if (sent.removeMember || sent.ban || sent.admin || sent.removeAdmin) {
+    const members = memberIds(after);
+    const was = adminIds(before);
+    const now = adminIds(after);
+    g.members = (before.members ?? []).flatMap(member => {
+      const id = lc(member.uuid);
+      if (!id) return [member];
+      if (!members.has(id) && includes(sent.removeMember ?? sent.ban, id)) return [];
+      const confirmed = members.has(id) && includes(now.has(id) ? sent.admin : sent.removeAdmin, id);
+      return [{ ...member, isAdmin: confirmed ? now.has(id) : was.has(id) }];
+    });
+  }
+  return g;
+}
+
 /** Human summary of a group change, from the group as it was and as it is now. */
-export function describeGroupChange(before: SigGroup | undefined, after: SigGroup, actor: string, self: string, nameOf: (aci: string) => string, items: SystemItem[] = []): string {
+export function describeGroupChange(before: SigGroup | undefined, after: SigGroup, actor: string, self: string, nameOf: (aci: string) => string, items: SystemItem[] = [], submitted?: Record<string, unknown>): string {
   const who = actor === self ? 'You' : nameOf(actor);
   if (!before) return `${who} updated the group.`;
+  if (submitted) after = confirmedUpdate(before, after, submitted);
   const parts: string[] = [];
   const add = (item: SystemItem, text: string) => {
     items.push(item);
@@ -344,11 +381,11 @@ export function describeGroupChange(before: SigGroup | undefined, after: SigGrou
   const added = [...now].filter((x) => !was.has(x));
   const removed = [...was].filter((x) => !now.has(x));
   const list = (xs: string[]) => xs.map((x) => (x === self ? 'you' : nameOf(x))).join(', ');
-  if (removed.length === 1 && removed[0] === actor && !added.length) {
+  if (removed.includes(actor)) {
     items.push({ kind: 'membership', event: 'left', subjects: [actor] });
     return `${who} left the group.`;
   }
-  if (added.length === 1 && added[0] === actor && !removed.length) {
+  if (added.includes(actor)) {
     items.push({ kind: 'membership', event: 'joined', subjects: [actor] });
     return `${who} joined the group.`;
   }
@@ -359,7 +396,7 @@ export function describeGroupChange(before: SigGroup | undefined, after: SigGrou
   const pendingWas = pendingIds(before);
   const invited = [...pendingIds(after)].filter((x) => !pendingWas.has(x) && !now.has(x) && x !== self);
   if (added.length) add({ kind: 'membership', event: 'added', subjects: added.length > 64 ? added.length : added }, `added ${list(added)}`);
-  if (invited.length) add({ kind: 'membership', event: 'invited', subjects: actor !== self || invited.length > 64 ? invited.length : invited }, `invited ${invited.length} ${invited.length === 1 ? 'person' : 'people'}`);
+  if (invited.length) add({ kind: 'membership', event: 'invited', subjects: actor !== self || !submitted?.member || invited.length > 64 ? invited.length : invited }, `invited ${invited.length} ${invited.length === 1 ? 'person' : 'people'}`);
   if (removed.length) add({ kind: 'membership', event: 'removed', subjects: removed.length > 64 ? removed.length : removed }, `removed ${list(removed)}`);
   const { given, taken } = adminChanges(before, after);
   if (given.length) add({ kind: 'membership', event: 'promoted', subjects: given.length > 64 ? given.length : given }, `made ${list(given)} ${given.length === 1 ? 'an admin' : 'admins'}`);

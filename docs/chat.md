@@ -830,8 +830,10 @@ A consumer can ignore the whole extension. Keep the declarations in both reposit
 the manager's interface types with `bun scripts/gen-types.ts`.
 
 Signal carries the peer on a safety change and separates same-time synthetic lines by peer and event. Its group
-invitations keep a count in the shared sentence and disclose identities only to the inviting account. Concurrent
-updates that cannot be distinguished by a group refresh retain their generic sentences. Signal, WhatsApp,
+invitations keep a count in the shared sentence. Named invitees must have been submitted by this account
+and confirmed in the readback. Local group changes describe only the requested operation. An actor joining
+or leaving may reveal earlier changes, so that line reports only the join or departure. Concurrent updates
+that cannot be distinguished by a group refresh retain their generic sentences. Signal, WhatsApp,
 Discord, Telegram and X use the same item types for known members, group changes and references. Google Messages
 uses the phone's status codes. A Matrix server notice identifies the receiving account through delivery.
 Existing feed items, calls, room state, event references and plain admin text keep their current paths. Never

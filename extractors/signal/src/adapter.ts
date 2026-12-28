@@ -822,6 +822,8 @@ export class SignalAdapter {
     this.releaseHeld(g.id, true);
     if (!before) return;
     const target: P.AboutTarget = { kind: 'conversation', nativeId: groupConvId(g.id) };
+    // A join or departure can expose older role changes made by other people.
+    if (cause && memberIds(before).has(cause.by) !== memberIds(g).has(cause.by)) cause = undefined;
     const { given, taken } = adminChanges(before, g);
     for (const member of given) this.host.emit({ t: 'role', target, member, role: 'Admin', given: true, ...cause });
     for (const member of taken) this.host.emit({ t: 'role', target, member, role: 'Admin', given: false, ...cause });
@@ -2292,10 +2294,10 @@ export class SignalAdapter {
   }
 
   /** A change went out: a fresh read, the line saying what changed, and the About as it now stands. */
-  private async afterChange(g: SigGroup, res: Partial<SigSendResult> | undefined, fallback?: string): Promise<P.About> {
+  private async afterChange(g: SigGroup, res: Partial<SigSendResult> | undefined, params: Record<string, unknown>, fallback?: string): Promise<P.About> {
     const after = (await this.readGroup(g.id)) ?? g;
     const items: P.SystemItem[] = [];
-    const line = describeGroupChange(g, after, this.self, this.self, this.nameOf, items);
+    const line = describeGroupChange(g, after, this.self, this.self, this.nameOf, items, params);
     this.systemMessage(groupConvId(g.id), res?.timestamp ?? Date.now(), line === 'You updated the group.' && fallback ? fallback : line, items);
     this.emitMembers(after);
     this.publishRequests();
@@ -2334,7 +2336,7 @@ export class SignalAdapter {
       throw signalError(e, 'change groups');
     }
     const who = action.op === 'end' ? '' : this.nameOf(action.who.toLowerCase());
-    return this.afterChange(g, res, action.op === 'end' ? 'You ended the group.' : action.op === 'ban' ? `You banned ${who}.` : action.op === 'unban' ? `You unbanned ${who}.` : undefined);
+    return this.afterChange(g, res, plan.params, action.op === 'end' ? 'You ended the group.' : action.op === 'ban' ? `You banned ${who}.` : action.op === 'unban' ? `You unbanned ${who}.` : undefined);
   }
 
   /** The banned, as listGroups lists them (no request of its own: the About has them too). */
@@ -2389,7 +2391,7 @@ export class SignalAdapter {
       throw signalError(e, 'change groups');
     }
     this.joinSeen.delete(request);
-    await this.afterChange(g, res, answer === 'accept' ? `You approved ${this.nameOf(r.aci)}'s request to join.` : `You turned down ${this.nameOf(r.aci)}'s request to join.`);
+    await this.afterChange(g, res, params, answer === 'accept' ? `You approved ${this.nameOf(r.aci)}'s request to join.` : `You turned down ${this.nameOf(r.aci)}'s request to join.`);
     return answer === 'accept' ? { conversation: groupConvId(g.id) } : {};
   }
 
@@ -2461,7 +2463,7 @@ export class SignalAdapter {
       const res = await this.call<Partial<SigSendResult>>('updateGroup', updateGroupParams(t.groupId, params));
       const after = (await this.readGroup(t.groupId)) ?? g;
       const items: P.SystemItem[] = [];
-      this.systemMessage(target.nativeId, res?.timestamp ?? Date.now(), describeGroupChange(g, after, self, self, this.nameOf, items), items);
+      this.systemMessage(target.nativeId, res?.timestamp ?? Date.now(), describeGroupChange(g, after, self, self, this.nameOf, items, params), items);
       this.emitMembers(after);
       return this.groupAbout(after);
     }
@@ -2493,6 +2495,7 @@ export class SignalAdapter {
     const send = ids.filter((id) => ACI.test(id) && !was.has(id) && !pending.has(id));
     let after = g;
     let sentAt: number | undefined;
+    let confirmed = false;
     if (send.length) {
       let res: Partial<SigSendResult> | undefined;
       try {
@@ -2507,7 +2510,7 @@ export class SignalAdapter {
         this.host.log('debug', `group read after adding failed: ${e?.message ?? e}`);
         return undefined;
       });
-      if (read) after = read;
+      if (read) { after = read; confirmed = true; }
       else {
         // signal-cli took the change but cannot list the group yet: the group as it was, with them in it.
         after = { ...g, members: [...(g.members ?? []), ...send.map((uuid) => ({ uuid, isAdmin: false }))] };
@@ -2518,10 +2521,11 @@ export class SignalAdapter {
     } else this.emitMembers(g);
     const inNow = memberIds(after);
     const pendingNow = pendingIds(after);
-    if (sentAt !== undefined) {
+    if (sentAt !== undefined && !confirmed) this.systemMessage(target.nativeId, sentAt, 'You updated the group.');
+    else if (sentAt !== undefined) {
       for (const id of send) if (pendingNow.has(id) && !inNow.has(id)) this.emitIdentityOf(id);
       const items: P.SystemItem[] = [];
-      if (send.some((id) => inNow.has(id) || pendingNow.has(id))) this.systemMessage(target.nativeId, sentAt, describeGroupChange(g, after, self, self, this.nameOf, items), items);
+      if (send.some((id) => inNow.has(id) || pendingNow.has(id))) this.systemMessage(target.nativeId, sentAt, describeGroupChange(g, after, self, self, this.nameOf, items, { member: send }), items);
     }
     const added: string[] = [];
     const invited: string[] = [];

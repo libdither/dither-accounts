@@ -11,7 +11,7 @@
 
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AdapterEvent, AttachmentFact, AttachmentKind, AttachmentNote, ConversationFact, IdentityFact, MessageExtra, MessageFact, MessageKind, MissingAttachmentFact, PersonAbout, PollFact, ReceiptState, SharedContactFact, StoryFact, StoryTextFact } from '@dither-chat/protocol';
+import type { SystemItem, AdapterEvent, AttachmentFact, AttachmentKind, AttachmentNote, ConversationFact, IdentityFact, MessageExtra, MessageFact, MessageKind, MissingAttachmentFact, PersonAbout, PollFact, ReceiptState, SharedContactFact, StoryFact, StoryTextFact } from '@dither-chat/protocol';
 import { fromSignal, plainText } from './markdown.ts';
 import { callEvents, type CallBook } from './calls.ts';
 import { nicknameOf } from './people.ts';
@@ -43,7 +43,7 @@ const SYSTEM_SUFFIXES = ['undecrypted', 'endsession'];
  */
 export function parseLineId(id: string): { author: string; ts: number; own: boolean } | null {
   const i = id.lastIndexOf(':');
-  const own = i > 0 && SYSTEM_SUFFIXES.includes(id.slice(i + 1));
+  const own = i > 0 && (SYSTEM_SUFFIXES.includes(id.slice(i + 1)) || id.slice(i + 1).startsWith('safety-'));
   const m = parseMsgId(own ? id.slice(0, i) : id);
   return m && { ...m, own };
 }
@@ -331,39 +331,49 @@ export function describeTimer(seconds: number): string {
 }
 
 /** Human summary of a group change, from the group as it was and as it is now. */
-export function describeGroupChange(before: SigGroup | undefined, after: SigGroup, actor: string, self: string, nameOf: (aci: string) => string): string {
+export function describeGroupChange(before: SigGroup | undefined, after: SigGroup, actor: string, self: string, nameOf: (aci: string) => string, items: SystemItem[] = []): string {
   const who = actor === self ? 'You' : nameOf(actor);
   if (!before) return `${who} updated the group.`;
   const parts: string[] = [];
-  if ((before.name ?? '') !== (after.name ?? '')) parts.push(after.name ? `renamed the group to “${after.name}”` : 'removed the group name');
-  if ((before.description ?? '') !== (after.description ?? '')) parts.push('changed the group description');
+  const add = (item: SystemItem, text: string) => {
+    items.push(item);
+    parts.push(text);
+  };
+  if ((before.name ?? '') !== (after.name ?? '')) add({ kind: 'setting', field: 'name' }, after.name ? `renamed the group to “${after.name}”` : 'removed the group name');
+  if ((before.description ?? '') !== (after.description ?? '')) add({ kind: 'setting', field: 'topic' }, 'changed the group description');
   const was = memberIds(before);
   const now = memberIds(after);
   const added = [...now].filter((x) => !was.has(x));
   const removed = [...was].filter((x) => !now.has(x));
   const list = (xs: string[]) => xs.map((x) => (x === self ? 'you' : nameOf(x))).join(', ');
-  if (removed.length === 1 && removed[0] === actor && !added.length) return `${who} left the group.`;
-  if (added.length === 1 && added[0] === actor && !removed.length) return `${who} joined the group.`;
-  // Invited (pending): Signal names them only to whoever invited them, and counts them for everyone else.
+  if (removed.length === 1 && removed[0] === actor && !added.length) {
+    items.push({ kind: 'membership', event: 'left', subjects: [actor] });
+    return `${who} left the group.`;
+  }
+  if (added.length === 1 && added[0] === actor && !removed.length) {
+    items.push({ kind: 'membership', event: 'joined', subjects: [actor] });
+    return `${who} joined the group.`;
+  }
+  // The sentence can be shared by several accounts. Only the inviter's observation may name invitees.
   const pendingWas = pendingIds(before);
   const invited = [...pendingIds(after)].filter((x) => !pendingWas.has(x) && !now.has(x) && x !== self);
-  if (added.length) parts.push(`added ${list(added)}`);
-  if (invited.length) parts.push(actor === self ? `invited ${list(invited)}` : `invited ${invited.length} ${invited.length === 1 ? 'person' : 'people'}`);
-  if (removed.length) parts.push(`removed ${list(removed)}`);
+  if (added.length) add({ kind: 'membership', event: 'added', subjects: added.length > 64 ? added.length : added }, `added ${list(added)}`);
+  if (invited.length) add({ kind: 'membership', event: 'invited', subjects: actor !== self || invited.length > 64 ? invited.length : invited }, `invited ${invited.length} ${invited.length === 1 ? 'person' : 'people'}`);
+  if (removed.length) add({ kind: 'membership', event: 'removed', subjects: removed.length > 64 ? removed.length : removed }, `removed ${list(removed)}`);
   const { given, taken } = adminChanges(before, after);
-  if (given.length) parts.push(`made ${list(given)} ${given.length === 1 ? 'an admin' : 'admins'}`);
-  if (taken.length) parts.push(taken.length === 1 && taken[0] === self ? 'revoked your admin privileges' : `revoked admin privileges from ${list(taken)}`);
+  if (given.length) add({ kind: 'membership', event: 'promoted', subjects: given.length > 64 ? given.length : given }, `made ${list(given)} ${given.length === 1 ? 'an admin' : 'admins'}`);
+  if (taken.length) add({ kind: 'membership', event: 'demoted', subjects: taken.length > 64 ? taken.length : taken }, taken.length === 1 && taken[0] === self ? 'revoked your admin privileges' : `revoked admin privileges from ${list(taken)}`);
   if ((before.messageExpirationTime ?? 0) !== (after.messageExpirationTime ?? 0)) {
-    parts.push(after.messageExpirationTime ? `set disappearing messages to ${describeTimer(after.messageExpirationTime)}` : 'turned off disappearing messages');
+    add({ kind: 'setting', field: 'disappearing', seconds: after.messageExpirationTime ?? 0 }, after.messageExpirationTime ? `set disappearing messages to ${describeTimer(after.messageExpirationTime)}` : 'turned off disappearing messages');
   }
   if (before.permissionSendMessage !== after.permissionSendMessage && after.permissionSendMessage) {
-    parts.push(after.permissionSendMessage === 'ONLY_ADMINS' ? 'allowed only admins to send messages' : 'allowed all members to send messages');
+    add({ kind: 'setting', field: 'announceOnly' }, after.permissionSendMessage === 'ONLY_ADMINS' ? 'allowed only admins to send messages' : 'allowed all members to send messages');
   }
   const whom = (p: string) => (p === 'ONLY_ADMINS' ? '“Only admins”' : '“All members”');
-  if (before.permissionEditDetails !== after.permissionEditDetails && after.permissionEditDetails) parts.push(`changed who can edit group info to ${whom(after.permissionEditDetails)}`);
-  if (before.permissionAddMember !== after.permissionAddMember && after.permissionAddMember) parts.push(`changed who can add members to ${whom(after.permissionAddMember)}`);
+  if (before.permissionEditDetails !== after.permissionEditDetails && after.permissionEditDetails) add({ kind: 'setting', field: 'editInfo' }, `changed who can edit group info to ${whom(after.permissionEditDetails)}`);
+  if (before.permissionAddMember !== after.permissionAddMember && after.permissionAddMember) add({ kind: 'setting', field: 'addMembers' }, `changed who can add members to ${whom(after.permissionAddMember)}`);
   const link = (g: SigGroup) => g.groupInviteLink || null;
-  if (link(before) !== link(after)) parts.push(!link(after) ? 'turned off the group link' : link(before) ? 'reset the group link' : 'turned on the group link');
+  if (link(before) !== link(after)) add({ kind: 'group', section: 'invite' }, !link(after) ? 'turned off the group link' : link(before) ? 'reset the group link' : 'turned on the group link');
   if (!parts.length) return `${who} updated the group.`;
   return `${who} ${parts.join(', ')}.`;
 }
@@ -500,7 +510,7 @@ function undecrypted(b: Build, env: SigEnvelope, source: string) {
   const conversation = ensureDirect(b, source);
   const who = b.ctx.nameOf?.(source) || env.sourceName || env.sourceNumber || 'someone';
   const ts = env.timestamp;
-  const fact: MessageFact = { nativeId: `${msgId(source, ts)}:undecrypted`, conversation, author: source, ts, kind: 'system', body: `A message from ${who} could not be decrypted.` };
+  const fact: MessageFact = { nativeId: `${msgId(source, ts)}:undecrypted`, conversation, author: source, ts, kind: 'system', system: { v: 1, items: [{ kind: 'session', event: 'unreadable' }] }, body: `A message from ${who} could not be decrypted.` };
   if (env.sourceDevice) fact.extra = { sourceDevice: env.sourceDevice } satisfies MessageExtra;
   b.out.events.push({ t: 'message', message: fact, live: true });
   b.out.messages.push({ nativeId: fact.nativeId, conversation, author: source, ts, kind: 'system', text: fact.body });
@@ -595,7 +605,7 @@ function dataCommon(b: Build, dm: Partial<SigDataMessage>, author: string, conve
     const p = (dm.pinMessage ?? dm.unpinMessage)!;
     const target = lc(p.targetAuthorUuid) ?? (p.targetAuthorNumber ? (ctx.aciOfNumber?.(p.targetAuthorNumber) ?? null) : null);
     const message = target ? resolveId(ctx, msgId(target, p.targetSentTimestamp)) : undefined;
-    systemMessage(b, author, conversation, ts, `${who} ${dm.pinMessage ? 'pinned' : 'unpinned'} a message.`, message ? { replyTo: message } : {});
+    systemMessage(b, author, conversation, ts, `${who} ${dm.pinMessage ? 'pinned' : 'unpinned'} a message.`, { replyTo: message, system: { v: 1, items: [{ kind: 'pin', event: dm.pinMessage ? 'pinned' : 'unpinned', message }] } });
     if (message) {
       out.events.push({ t: 'pin', conversation, message, pinned: !!dm.pinMessage, by: author, ...(ts ? { ts } : {}) });
       // Seconds; -1 is for good.
@@ -607,7 +617,7 @@ function dataCommon(b: Build, dm: Partial<SigDataMessage>, author: string, conve
   if (dm.pollTerminate) {
     // Only its author ends a poll, so the poll is theirs.
     const poll = resolveId(ctx, msgId(author, dm.pollTerminate.targetSentTimestamp));
-    systemMessage(b, author, conversation, ts, `${who} ended the poll.`, { replyTo: poll });
+    systemMessage(b, author, conversation, ts, `${who} ended the poll.`, { replyTo: poll, system: { v: 1, items: [{ kind: 'pollEnded', message: poll }] } });
     out.events.push({ t: 'pollUpdate', conversation, message: poll, ended: true, ...(ts ? { ts } : {}) });
     return;
   }
@@ -631,7 +641,7 @@ function dataCommon(b: Build, dm: Partial<SigDataMessage>, author: string, conve
   }
   if (dm.isExpirationUpdate && !hasContent) {
     const secs = dm.expiresInSeconds ?? 0;
-    systemMessage(b, author, conversation, ts, secs ? `${who} set disappearing messages to ${describeTimer(secs)}.` : `${who} turned off disappearing messages.`, {}, { timer: secs });
+    systemMessage(b, author, conversation, ts, secs ? `${who} set disappearing messages to ${describeTimer(secs)}.` : `${who} turned off disappearing messages.`, { system: { v: 1, items: [{ kind: 'setting', field: 'disappearing', seconds: secs }] } }, { timer: secs });
     return;
   }
   if (!hasContent) {

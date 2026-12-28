@@ -2,6 +2,7 @@
  * Telegram objects (TL, as mtcute and the fake give them) -> dither-chat facts. Pure: everything it needs to know
  * about the account comes in a MapCtx, so tests feed it synthetic TL objects.
  */
+import { systemFact } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey } from '@dither-chat/protocol';
 import type { SchemaWatch } from '@dither-accounts/manager/schema-drift';
@@ -347,6 +348,8 @@ export function messageFact(ctx: MapCtx, m: tl.TypeMessage): P.MessageFact | nul
   if (m._ === 'messageService') {
     f.kind = m.action._ === 'messageActionPhoneCall' ? 'call' : 'system';
     f.body = serviceText(ctx, m.action, f.author);
+    const item = serviceItem(ctx, m.action, f);
+    if (item) f.system = systemFact([item]);
     return f;
   }
   let mentioned = false;
@@ -386,6 +389,33 @@ function duration(s: number): string {
   if (s < 86400) return plural(Math.round(s / 3600), 'hour');
   if (s < 7 * 86400) return plural(Math.round(s / 86400), 'day');
   return plural(Math.round(s / (7 * 86400)), 'week');
+}
+
+function serviceItem(ctx: MapCtx, a: tl.TypeMessageAction, f: P.MessageFact): P.SystemItem | undefined {
+  switch (a._) {
+    case 'messageActionChatCreate':
+    case 'messageActionChannelCreate': return { kind: 'group', section: 'info' };
+    case 'messageActionChatEditTitle': return { kind: 'setting', field: 'name' };
+    case 'messageActionChatEditPhoto':
+    case 'messageActionChatDeletePhoto': return { kind: 'setting', field: 'avatar' };
+    case 'messageActionChatAddUser':
+      return { kind: 'membership', event: 'added', subjects: a.users.map(id => userId(Number(id))) };
+    case 'messageActionChatDeleteUser': {
+      const id = userId(Number(a.userId));
+      return { kind: 'membership', event: id === f.author ? 'left' : 'removed', subjects: [id] };
+    }
+    case 'messageActionChatJoinedByLink':
+    case 'messageActionChatJoinedByRequest': return { kind: 'membership', event: 'joined', subjects: [f.author] };
+    case 'messageActionChatMigrateTo':
+      return { kind: 'migration', direction: 'to', conversation: convId(ctx.self, { kind: 'channel', id: Number(a.channelId) }) };
+    case 'messageActionChannelMigrateFrom':
+      return { kind: 'migration', direction: 'from', conversation: convId(ctx.self, { kind: 'chat', id: Number(a.chatId) }) };
+    case 'messageActionPinMessage': return { kind: 'pin', event: 'pinned', message: f.replyTo };
+    case 'messageActionSetMessagesTTL': return { kind: 'setting', field: 'disappearing', seconds: a.period };
+    case 'messageActionContactSignUp': return { kind: 'contact', person: f.author };
+    case 'messageActionTopicCreate':
+    case 'messageActionTopicEdit': return { kind: 'thread', thread: f.conversation };
+  }
 }
 
 /** A service message in words (the author's name is shown beside it). */

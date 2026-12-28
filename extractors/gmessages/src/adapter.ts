@@ -966,6 +966,17 @@ export class GMessagesAdapter {
       kind: m.state === 'system' ? 'system' : attachments.length && !body ? 'media' : 'text',
       body,
     };
+    if (m.state === 'system') {
+      // The phone's status is structured. The localized text and sender do not identify a removed participant.
+      const status = m.status.replace(/^MESSAGE_STATUS_/, '');
+      let item: P.SystemItem | undefined;
+      if (/^TOMBSTONE_(ENCRYPTED_GROUP_)?(PARTICIPANT_JOINED(_INFO)?|PARTICIPANT_LEFT|SELF_LEFT|RCS_GROUP_JOINED_BY_LINK)$/.test(status)
+        || /^TOMBSTONE_(PARTICIPANT|SELF)_REMOVED_FROM_(ENCRYPTED_)?GROUP$/.test(status)) item = { kind: 'group', section: 'members' };
+      if (/^TOMBSTONE_GROUP_(RENAMED_LOCAL|RENAMED_GLOBAL|NAME_CLEARED_GLOBAL)$/.test(status)) item = { kind: 'setting', field: 'name' };
+      if (/^TOMBSTONE_GROUP_ICON_(CHANGED|CLEARED)_GLOBAL$/.test(status)) item = { kind: 'setting', field: 'avatar' };
+      if (status.startsWith('TOMBSTONE_INVITE_LINK_')) item = { kind: 'group', section: 'invite' };
+      if (item) f.system = { v: 1, items: [item] };
+    }
     if (attachments.length) f.attachments = attachments;
     if (m.replyTo) f.replyTo = this.msgId(m.replyTo);
     const extra: Record<string, unknown> = { status: m.state };

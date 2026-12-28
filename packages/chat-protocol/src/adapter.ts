@@ -355,6 +355,8 @@ export interface ConversationFact {
  * Adapters convert from Matrix HTML / Signal body ranges into this.
  */
 export interface MessageFact {
+  /** Optional facts for a system line. The body remains readable independently. */
+  system?: import('./system.ts').SystemFact<string>;
   /** Discord snowflake | Matrix event id | Signal "<authorAci>:<sentTimestamp>" */
   nativeId: string;
   conversation: string;

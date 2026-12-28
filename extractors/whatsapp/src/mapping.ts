@@ -12,6 +12,7 @@
  *   avatars        "wa-avatar:<jid>[?<picture id>]", resolved by fetchMedia
  */
 
+import { systemFact } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { attachmentKind } from '@dither-chat/protocol';
 import { fromWhatsApp } from './format.ts';
@@ -318,6 +319,8 @@ export class Mapper {
       const body = this.stub(web, author);
       if (body) {
         const fact: P.MessageFact = { nativeId: msgId(conv, info.id), conversation: conv, author, ts: info.ts, kind: 'system', body };
+        const item = this.stubItem(web, author);
+        if (item) fact.system = systemFact([item]);
         o.events.push({ t: 'message', message: fact, live: false });
       }
       const given = ROLE_STUBS[web.messageStubType ?? ''];
@@ -361,7 +364,7 @@ export class Mapper {
         if (live) this.st.set(`timer:${conv}`, s ? String(s) : null);
         const who = info.fromMe ? 'You' : this.nameOf(author);
         const body = s ? `${who} turned on disappearing messages: ${describeTimer(s)}.` : `${who} turned off disappearing messages.`;
-        o.events.push({ t: 'message', message: { nativeId: msgId(conv, info.id), conversation: conv, author, ts: info.ts, kind: 'system', body }, live });
+        o.events.push({ t: 'message', message: { nativeId: msgId(conv, info.id), conversation: conv, author, ts: info.ts, kind: 'system', body, system: { v: 1, items: [{ kind: 'setting', field: 'disappearing', seconds: s }] } }, live });
       }
       return o;
     }
@@ -473,6 +476,24 @@ export class Mapper {
       }
       return this.who(jid);
     });
+  }
+
+  private stubItem(web: WaWebInfo, author: string): P.SystemItem | undefined {
+    const subjects = this.stubPeople(web);
+    switch (web.messageStubType) {
+      case 'GROUP_CREATE': return { kind: 'group', section: 'info' };
+      case 'GROUP_CHANGE_SUBJECT': return { kind: 'setting', field: 'name' };
+      case 'GROUP_CHANGE_DESCRIPTION': return { kind: 'setting', field: 'topic' };
+      case 'GROUP_CHANGE_ICON': return { kind: 'setting', field: 'avatar' };
+      case 'GROUP_PARTICIPANT_ADD': return { kind: 'membership', event: 'added', subjects };
+      case 'GROUP_PARTICIPANT_REMOVE': return { kind: 'membership', event: 'removed', subjects };
+      case 'GROUP_PARTICIPANT_LEAVE': return { kind: 'membership', event: 'left', subjects: subjects.length ? subjects : [author] };
+      case 'GROUP_PARTICIPANT_INVITE':
+      case 'GROUP_PARTICIPANT_LINKED_GROUP_JOIN':
+      case 'GROUP_PARTICIPANT_ACCEPT': return { kind: 'membership', event: 'joined', subjects: subjects.length ? subjects : [author] };
+      case 'GROUP_PARTICIPANT_PROMOTE': return { kind: 'membership', event: 'promoted', subjects };
+      case 'GROUP_PARTICIPANT_DEMOTE': return { kind: 'membership', event: 'demoted', subjects };
+    }
   }
 
   /** History-sync system messages ("stubs"). undefined: not worth a line. */

@@ -818,3 +818,21 @@ diff -r <your dither-chat checkout>/packages/protocol/src packages/chat-protocol
 ```
 
 `chat.version` changes when the wire breaks.
+
+## System messages
+
+Keep the platform's readable sentence and add an optional `system` field to the same message when the
+native event identifies a useful change. Use the [item types](../packages/chat-protocol/src/system.ts)
+with `v: 1`, in native ID space. Keep the original reply and thread references for older consumers. One
+operation can report several items. No navigation commands, copies of target messages, safety digits or
+invitation URLs belong in this field. The chat hub validates and records observations separately per account.
+A consumer can ignore the whole extension. Keep the declarations in both repositories in step and regenerate
+the manager's interface types with `bun scripts/gen-types.ts`.
+
+Signal carries the peer on a safety change and separates same-time synthetic lines by peer and event. Its group
+invitations keep a count in the shared sentence and disclose identities only to the inviting account. Concurrent
+updates that cannot be distinguished by a group refresh retain their generic sentences. Signal, WhatsApp,
+Discord, Telegram and X use the same item types for known members, group changes and references. Google Messages
+uses the phone's status codes. A Matrix server notice identifies the receiving account through delivery.
+Existing feed items, calls, room state, event references and plain admin text keep their current paths. Never
+extract an action by matching words in a localized sentence.

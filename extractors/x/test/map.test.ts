@@ -140,7 +140,7 @@ test('a GIF is a looping video and a voice message a voice note with its length'
 
 test('what a conversation says between messages is a system line with its people as mentions', () => {
   const body = (over: Parameters<typeof notice>[0]) => noticeFact(notice(over), SELF)?.body;
-  expect(noticeFact(notice({ users: [BOB.id] }), SELF)).toEqual({ nativeId: 'n1', conversation: '1001-2002', author: ALICE.id, ts: T0, kind: 'system', body: '<@2002> added <@3003>.', extra: { seq: '5', notice: 'AddedGroupMembers' } });
+  expect(noticeFact(notice({ users: [BOB.id] }), SELF)).toEqual({ nativeId: 'n1', conversation: '1001-2002', author: ALICE.id, ts: T0, kind: 'system', body: '<@2002> added <@3003>.', system: { v: 1, items: [{ kind: 'membership', event: 'added', subjects: [BOB.id] }] }, extra: { seq: '5', notice: 'AddedGroupMembers' } });
   expect(body({ users: [SELF, BOB.id], mine: false })).toBe('<@2002> added you, <@3003>.');
   expect(body({ sender: SELF, mine: true, users: [BOB.id] })).toBe('You added <@3003>.');
   expect(body({ kind: 'RemovedGroupMembers', users: [ALICE.id] })).toBe('<@2002> left.');
@@ -155,6 +155,9 @@ test('what a conversation says between messages is a system line with its people
   expect(body({ kind: 'GroupInviteEnabled' })).toBe("<@2002> turned the group's invite link on.");
   expect(body({ kind: 'GroupInviteDisabled', sender: null })).toBe("Someone turned the group's invite link off.");
   expect(body({ kind: 'DefaultTtlChanged', ttlMs: 86_400_000 })).toBe('<@2002> set messages to disappear after 1 day.');
+  expect(noticeFact(notice({ users: [] }), SELF)?.system?.items).toEqual([{ kind: 'group', section: 'members' }]);
+  expect(noticeFact(notice({ kind: 'DefaultTtlChanged', ttlMs: 1750 }), SELF)?.system?.items).toEqual([{ kind: 'setting', field: 'disappearing', seconds: 2 }]);
+  expect(noticeFact(notice({ kind: 'DefaultTtlChanged', ttlMs: null }), SELF)?.system?.items).toEqual([{ kind: 'setting', field: 'disappearing', seconds: 0 }]);
   expect(body({ kind: 'DefaultTtlChanged', ttlMs: null })).toBe('<@2002> turned disappearing messages off.');
   expect(body({ kind: 'MessagePinned', text: 'Water on Tuesday' })).toBe('<@2002> pinned a message: Water on Tuesday');
   expect(body({ kind: 'MessagePinned', pinned: 'Photo' })).toBe('<@2002> pinned a photo.');

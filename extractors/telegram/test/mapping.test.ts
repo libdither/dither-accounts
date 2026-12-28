@@ -85,6 +85,10 @@ test('service messages in words', () => {
   expect(s({ _: 'messageActionChatEditTitle', title: 'New' }).body).toBe('changed the name to “New”');
   expect(s({ _: 'messageActionPhoneCall', callId: Long.ZERO, duration: 125 })).toMatchObject({ kind: 'call', body: '📞 Call (2 minutes)' });
   expect(s({ _: 'messageActionPhoneCall', callId: Long.ZERO, video: true, reason: { _: 'phoneCallDiscardReasonMissed' } }).body).toBe('📞 Missed video call');
+  expect(s({ _: 'messageActionSetMessagesTTL', period: 0 }).system?.items).toEqual([{ kind: 'setting', field: 'disappearing', seconds: 0 }]);
+  expect(s({ _: 'messageActionChatMigrateTo', channelId: 33 }).system?.items).toEqual([
+    { kind: 'migration', direction: 'to', conversation: convId(SELF, { kind: 'channel', id: 33 }) },
+  ]);
   expect(s({ _: 'messageActionSetMessagesTTL', period: 86400 }).body).toBe('set messages to disappear after 1 day');
 });
 

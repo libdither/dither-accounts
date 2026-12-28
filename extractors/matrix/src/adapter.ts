@@ -1063,6 +1063,7 @@ export class MatrixAdapter {
     if (reply) f.replyTo = reply;
     if (rendered.attachments?.length) f.attachments = rendered.attachments;
     if (rendered.extra) f.extra = rendered.extra;
+    if (rendered.extra?.msgtype === 'm.server_notice') f.system = { v: 1, items: [{ kind: 'serverNotice' }] };
     const forwarded = forwardOf(ev.content);
     if (forwarded) f.forward = forwarded;
     // A server can write plaintext events in anyone's name, so in an encrypted room they do not pass as normal.

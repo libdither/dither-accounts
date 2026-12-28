@@ -545,6 +545,7 @@ export function mapMessage(m: RawMessage, selfId: string, ctx: MapContext = {}):
   const forward = forwardFact(m);
   // A crosspost's reference is the message it was published from, in another server: not a reply.
   const replyTo = m.type !== 21 && !forward && !isCrosspost(m) ? m.message_reference?.message_id : undefined;
+  const item = system !== null ? systemItem(m, selfId, replyTo) : undefined;
   return {
     nativeId: m.id,
     conversation: m.channel_id,
@@ -554,6 +555,7 @@ export function mapMessage(m: RawMessage, selfId: string, ctx: MapContext = {}):
     kind: messageKind(flat.body && !m.content ? { ...m, content: flat.body } : m, system),
     body,
     replyTo,
+    ...(item ? { system: { v: 1 as const, items: [item] } } : {}),
     // A message carrying a `thread` object is the root of that thread conversation.
     threadRoot: m.thread?.id,
     mentionsSelf: mentionsSelf || undefined,
@@ -568,6 +570,33 @@ export function mapMessage(m: RawMessage, selfId: string, ctx: MapContext = {}):
 }
 
 // ------------------------------------------------------------------ read state
+
+function systemItem(m: RawMessage, selfId: string, replyTo?: string): import('@dither-chat/protocol').SystemItem | undefined {
+  const person = m.mentions?.[0]?.id;
+  switch (m.type) {
+    case 1:
+    case 2:
+      if (person && (m.type === 2 || person !== m.author?.id))
+        return { kind: 'membership', event: m.type === 1 ? 'added' : person === m.author?.id ? 'left' : 'removed', subjects: [person] };
+      return { kind: 'group', section: 'members' };
+    case 4: return { kind: 'setting', field: 'name' };
+    case 5: return { kind: 'setting', field: 'avatar' };
+    case 6: return { kind: 'pin', event: 'pinned', message: replyTo };
+    case 7: return { kind: 'membership', event: 'joined', subjects: [m.author.id] };
+    case 18: {
+      const thread = m.thread?.id ?? m.message_reference?.channel_id;
+      if (thread && thread !== m.channel_id) return { kind: 'thread', thread };
+      break;
+    }
+    case 46: return { kind: 'pollEnded', message: replyTo };
+    case 59:
+    case 60:
+    case 61:
+      if (person) return { kind: 'contact', person };
+      break;
+    case 67: return m.author.id === selfId ? undefined : { kind: 'contact', person: m.author.id };
+  }
+}
 
 /** A Discord read state -> the `read` event payload. upToTs comes from the last read snowflake. */
 export function mapReadState(rs: RawReadState): { upToTs: number; mentions: number } {

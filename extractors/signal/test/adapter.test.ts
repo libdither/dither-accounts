@@ -1127,7 +1127,7 @@ describe('signal adapter against a fake signal-cli', () => {
     const robin = events.findIndex((e) => e.t === 'identity' && e.identity.nativeId === ROBIN);
     expect(robin).toBeGreaterThanOrEqual(0);
     expect(robin).toBeLessThan(conv);
-    expect(of('message', mark).map((m) => m.message)).toEqual([expect.objectContaining({ conversation: GROUP, author: SELF, kind: 'system', body: 'You added Robin, invited Casey.' })]);
+    expect(of('message', mark).map((m) => m.message)).toEqual([expect.objectContaining({ conversation: GROUP, author: SELF, kind: 'system', body: 'You added Robin, invited 1 person.' })]);
   });
 
   test('addMembers: in or invited already, not sent again; someone Signal leaves out and an id that is no ACI are failed', async () => {

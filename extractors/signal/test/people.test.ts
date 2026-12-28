@@ -161,14 +161,20 @@ describe('signal people and this device against a fake signal-cli', () => {
 
   test('a safety number on the profile; a changed key is a line in the 1:1 and a mark on the profile', async () => {
     await cmd({ t: 'send', conversation: DM_ALICE, body: 'hi' });
+    await cmd({ t: 'send', conversation: `dm:${SELF}:${SAM}`, body: 'hi' });
     const p = await profile(ALICE);
     expect(p.safety).toEqual({ digits: '1'.repeat(60), scannable: Buffer.from('scan-1').toString('base64'), trust: 'unverified' });
     // First read: nothing changed.
     expect(of('message').some((e) => /safety number/.test(e.message.body))).toBe(false);
     const fresh = { number: '+15550137', uuid: ALICE, fingerprint: '05' + '9'.repeat(64), safetyNumber: '9'.repeat(60), scannableSafetyNumber: 'OQ==', trustLevel: 'TRUSTED_UNVERIFIED', addedTimestamp: 1793330000000 };
-    writeFileSync(join(signalDir, 'fake-identities.json'), JSON.stringify([fresh]));
+    const other = { ...fresh, number: undefined, uuid: SAM, fingerprint: '05' + '8'.repeat(64) };
+    writeFileSync(join(signalDir, 'fake-identities.json'), JSON.stringify([fresh, other]));
     await resync();
     const line = await until('the line', () => of('message').find((e) => e.message.body === 'Your safety number with Alice Chen has changed.'));
+    const second = await until('second contact in the same scan', () => of('message').find(e => e.message.system?.items.some(i => i.kind === 'safety' && i.peer === SAM)));
+    expect(second.message.ts).toBe(line.message.ts);
+    expect(second.message.nativeId).not.toBe(line.message.nativeId);
+    expect(line.message.system?.items).toEqual([{ kind: 'safety', peer: ALICE, event: 'changed' }]);
     expect(line.message).toMatchObject({ conversation: DM_ALICE, kind: 'system', author: SELF, ts: 1793330000000 });
     expect((await profile(ALICE)).safety).toMatchObject({ digits: '9'.repeat(60), changedAt: 1793330000000 });
     // Read again, nothing new.

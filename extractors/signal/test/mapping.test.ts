@@ -260,7 +260,7 @@ describe('incoming data messages', () => {
     expect(r.logs.some((l) => l.level === 'warn' && l.msg.includes('ProtocolInvalidMessageException'))).toBe(true);
     expect(of(r.events, 'conversation').map((e) => e.conversation.nativeId)).toEqual([`dm:${SELF}:${SAM}`]);
     // An id of its own: the message coming again decrypted (a retry keeps its timestamp) does not land on it.
-    expect(message(r.events)).toEqual({ nativeId: `${SAM}:${T + 21000}:undecrypted`, conversation: `dm:${SELF}:${SAM}`, author: SAM, ts: T + 21000, kind: 'system', body: 'A message from Sam Rivera could not be decrypted.', extra: { sourceDevice: 3 } });
+    expect(message(r.events)).toEqual({ nativeId: `${SAM}:${T + 21000}:undecrypted`, conversation: `dm:${SELF}:${SAM}`, author: SAM, ts: T + 21000, kind: 'system', system: { v: 1, items: [{ kind: 'session', event: 'unreadable' }] }, body: 'A message from Sam Rivera could not be decrypted.', extra: { sourceDevice: 3 } });
     expect(of(map('decrypt-error', { once }).events, 'message')).toHaveLength(0);
     // A duplicate was shown already; your own sends coming back are not lost.
     for (const type of ['ProtocolDuplicateMessageException', 'SelfSendException']) {
@@ -571,9 +571,13 @@ describe('contacts and groups', () => {
     const ROBIN = '0b5e7ae0-4444-4bbb-8ccc-000000000004';
     const withSam = { ...group, members: [...group.members!, { number: '+15550161', uuid: SAM }] };
     const invited = (g: typeof group, ...who: string[]) => ({ ...g, pendingMembers: [...(g.pendingMembers ?? []), ...who.map((uuid) => ({ number: null, uuid }))] });
-    expect(describeGroupChange(group, invited(withSam, ROBIN), SELF, SELF, names)).toBe(`You added Sam, invited ${ROBIN}.`);
-    expect(describeGroupChange(group, invited(group, SAM), SELF, SELF, names)).toBe('You invited Sam.');
-    expect(describeGroupChange(group, invited(group, SAM, ROBIN), ALICE, SELF, names)).toBe('Alice invited 2 people.');
+    const own: import('@dither-chat/protocol').SystemItem[] = [];
+    const others: import('@dither-chat/protocol').SystemItem[] = [];
+    expect(describeGroupChange(group, invited(withSam, ROBIN), SELF, SELF, names, own)).toBe('You added Sam, invited 1 person.');
+    expect(own).toEqual([{ kind: 'membership', event: 'added', subjects: [SAM] }, { kind: 'membership', event: 'invited', subjects: [ROBIN] }]);
+    expect(describeGroupChange(group, invited(group, SAM), SELF, SELF, names)).toBe('You invited 1 person.');
+    expect(describeGroupChange(group, invited(group, SAM, ROBIN), ALICE, SELF, names, others)).toBe('Alice invited 2 people.');
+    expect(others).toEqual([{ kind: 'membership', event: 'invited', subjects: 2 }]);
     expect(describeGroupChange(invited(group, SAM), invited(group, SAM, ROBIN), ALICE, SELF, names)).toBe('Alice invited 1 person.');
     // Invited, then in: joining, not a new invitation.
     expect(describeGroupChange(invited(group, SAM), withSam, SAM, SELF, names)).toBe('Sam joined the group.');

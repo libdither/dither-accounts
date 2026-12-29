@@ -1114,7 +1114,7 @@ describe('adding people to groups: About says where, addMembers adds', () => {
       expect(chat(h, FAKE_IDS.group).members).toContain(FAKE_IDS.erin);
       expect(chat(h, FAKE_IDS.group).members).not.toContain(FAKE_IDS.dave);
       // Telegram's own service message went out (before the answer: the command had not returned yet).
-      expect(systemIn(h, n, GROUP)).toEqual(['added Erin']);
+      expect(systemIn(h, n, GROUP)).toEqual(['Test User added Erin.']);
       // The About as it now stands.
       expect(r.about!.members!.list.map((m) => m.id)).toContain(ERIN);
       expect(r.about!.adding).toEqual({ can: true, who: 'known', mode: 'add', room: 196 });
@@ -1136,7 +1136,7 @@ describe('adding people to groups: About says where, addMembers adds', () => {
       expect(invites.length).toBe(1);
       expect(Number(invites[0].channel.channelId)).toBe(FAKE_IDS.devs);
       expect(invites[0].users.map((u) => Number(u.userId))).toEqual([FAKE_IDS.dave, FAKE_IDS.erin, FAKE_IDS.frank]);
-      expect(systemIn(h, n, DEVS)).toEqual(['added Dave Doe, Erin']);
+      expect(systemIn(h, n, DEVS)).toEqual(['Test User added Dave Doe, Erin.']);
       expect(r.about!.members!.list.map((m) => m.id)).toEqual(expect.arrayContaining([DAVE, ERIN]));
       // A channel this account admins: subscribers come in without a message; a bot is refused, the other still goes.
       chat(h, FAKE_IDS.news).admins.push(S);

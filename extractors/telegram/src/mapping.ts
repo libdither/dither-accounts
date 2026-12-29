@@ -391,6 +391,11 @@ function duration(s: number): string {
   return plural(Math.round(s / (7 * 86400)), 'week');
 }
 
+// Telegram uses the same action for a direct join and an invitation.
+function selfJoin(users: number[], author: string) {
+  return users.length === 1 && userId(users[0]!) === author;
+}
+
 function serviceItem(ctx: MapCtx, a: tl.TypeMessageAction, f: P.MessageFact): P.SystemItem | undefined {
   switch (a._) {
     case 'messageActionChatCreate':
@@ -399,7 +404,7 @@ function serviceItem(ctx: MapCtx, a: tl.TypeMessageAction, f: P.MessageFact): P.
     case 'messageActionChatEditPhoto':
     case 'messageActionChatDeletePhoto': return { kind: 'setting', field: 'avatar' };
     case 'messageActionChatAddUser':
-      return { kind: 'membership', event: 'added', subjects: a.users.map(id => userId(Number(id))) };
+      return { kind: 'membership', event: selfJoin(a.users, f.author) ? 'joined' : 'added', subjects: a.users.map(id => userId(Number(id))) };
     case 'messageActionChatDeleteUser': {
       const id = userId(Number(a.userId));
       return { kind: 'membership', event: id === f.author ? 'left' : 'removed', subjects: [id] };
@@ -434,7 +439,7 @@ export function serviceText(ctx: MapCtx, a: tl.TypeMessageAction, author: string
     case 'messageActionChatDeletePhoto':
       return 'removed the group photo';
     case 'messageActionChatAddUser':
-      return `${actor()} added ${who(a.users)}.`;
+      return selfJoin(a.users, author) ? `${actor()} joined the group.` : `${actor()} added ${who(a.users)}.`;
     case 'messageActionChatDeleteUser':
       return userId(Number(a.userId)) === author ? `${actor()} left the group.` : `${actor()} removed ${who([a.userId])}.`;
     case 'messageActionChatJoinedByLink':

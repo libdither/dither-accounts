@@ -1082,6 +1082,30 @@ describe('signal adapter against a fake signal-cli', () => {
     expect((await about(GROUP)).members!.list).toContainEqual({ id: SAM, role: 'Admin', rank: 100 });
     await about(GROUP);
     expect(of('role', mark)).toEqual([{ t: 'role', target, member: SAM, role: 'Admin', given: true }]);
+
+    // A missed promotion must not be attributed to the next sender. Drive
+    // each refresh to completion through the fake daemon, without its debounce.
+    const refresh = async (author: string, ts: number) => {
+      adapter['pendingGroupUpdates'].set(GID, { author, ts, nativeId: `${author}:${ts}`, conversation: GROUP, kind: 'system', text: 'Group updated' });
+      await adapter['refreshGroup'](GID);
+    };
+    const saved = readFileSync(file);
+    writeFileSync(file, '[]');
+    try {
+      await refresh(SELF, T + 8600);
+    } finally {
+      writeFileSync(file, saved);
+    }
+    setAdmin(ALICE, true);
+    mark = events.length;
+    await refresh(SAM, T + 8700);
+    expect(of('role', mark)).toEqual([{ t: 'role', target, member: ALICE, role: 'Admin', given: true }]);
+    expect(of('message', mark)).toEqual([]);
+    setAdmin(ALICE, false);
+    mark = events.length;
+    await refresh(SAM, T + 8800);
+    expect(of('role', mark)).toEqual([{ t: 'role', target, member: ALICE, role: 'Admin', given: false, by: SAM, ts: T + 8800 }]);
+    expect(of('message', mark)[0]?.message.system?.items[0]?.kind).toBe('membership');
   });
 
   test('refuses what Signal cannot do, and never calls updateGroup without a group id', async () => {

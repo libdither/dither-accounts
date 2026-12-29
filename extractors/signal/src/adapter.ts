@@ -213,6 +213,9 @@ export class SignalAdapter {
   private knownGroups = new Set<string>();
   private timers = new Map<string, number>(); // conversation -> disappearing timer (s)
   private groupRefreshing = new Set<string>();
+  // A saved or missed snapshot can span several senders' changes. Only a fresh
+  // group read can establish the baseline for attributing the next update.
+  private groupBaselines = new WeakSet<SigGroup>();
   private pendingGroupUpdates = new Map<string, SeenMessage | null>();
   private seenKeys = new Set<string>();
   /** 1:1 calls heard, for how each went (calls.ts). */
@@ -818,6 +821,7 @@ export class SignalAdapter {
     this.emitRoster(g);
     this.knownGroups.add(g.id);
     this.state.groups.set(g.id, g);
+    this.groupBaselines.add(g);
     this.timers.set(`group:${g.id}`, g.messageExpirationTime ?? 0);
     this.releaseHeld(g.id, true);
     if (!before) return;
@@ -874,19 +878,26 @@ export class SignalAdapter {
     this.groupRefreshing.add(groupId);
     try {
       const before = this.state.groups.get(groupId);
-      const update = this.pendingGroupUpdates.get(groupId) ?? undefined;
-      const g = await this.readGroup(groupId, () =>
-        update && this.pendingGroupUpdates.get(groupId) === update ? { by: update.author, ts: update.ts } : undefined,
-      );
+      const pending = this.pendingGroupUpdates.get(groupId);
+      // Consume the baseline before the RPC. An error or missing group leaves
+      // the old snapshot useful for display, but no longer for attribution.
+      const current = !before || this.groupBaselines.delete(before);
+      let update: SeenMessage | undefined;
+      const g = await this.readGroup(groupId, () => {
+        if (!current || !pending || pending !== this.pendingGroupUpdates.get(groupId) || before !== this.state.groups.get(groupId)) return;
+        update = pending;
+        return { by: pending.author, ts: pending.ts };
+      });
       if (!g) {
         this.releaseHeld(groupId, true); // signal-cli cannot say: show it as before
         return;
       }
       const pend = this.pendingGroupUpdates.get(groupId);
-      if (pend) {
-        // If a second update arrived during the read, the snapshot cannot identify either operation.
+      // An update arriving during the read may be absent from this snapshot.
+      if (pend === null || pend !== pending) this.groupBaselines.delete(g);
+      if (pend && update === pend) {
         const items: P.SystemItem[] = [];
-        const body = update === pend ? describeGroupChange(before, g, pend.author, this.self, this.nameOf, items) : pend.text;
+        const body = describeGroupChange(before, g, pend.author, this.self, this.nameOf, items);
         // Not for an invitation: that group is not shown.
         if (body !== pend.text && this.knownGroups.has(groupId)) {
           this.host.emit({ t: 'message', live: true, message: { nativeId: pend.nativeId, conversation: pend.conversation, author: pend.author, ts: pend.ts, kind: 'system', body, system: systemFact(items) } });

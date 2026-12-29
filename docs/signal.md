@@ -60,7 +60,9 @@ and `requestGone` for each that went, answered here or elsewhere, or withdrawn.
   update that invites you is held until a read of the group says what it is, then dropped. `from` is the sender of
   that update, when one came while the adapter was running; `listGroups` does not say who invited you. An invitation
   goes when a read shows you a member (accepted on another device: the group then shows, with its update) or no longer
-  invited (withdrawn, or declined elsewhere). Reads happen on every group update and every snapshot.
+  invited (withdrawn, or declined elsewhere). Overlapping updates share a refresh. A newer confirmed read
+  supersedes an earlier one. When an update or local write intervenes without a newer answer, the adapter
+  reads the group again. Until a read confirms membership, the conversation and its notices stay held.
 - **Message requests:** a 1:1 where the other person wrote first (`heard` in `state.sqlite`) and you have not written
   (`ours`: here, or a transcript from your phone), and signal-cli's record for them (`listContacts`) has
   `profileSharing: false`, no contact name (`name`, `givenName`, `familyName`: your address book), and is neither

@@ -81,10 +81,26 @@ test('forum messages land in their topic; a reply inside a topic still replies',
 
 test('service messages in words', () => {
   const s = (action: tl.TypeMessageAction) => messageFact(ctx, { _: 'messageService', id: 1, peerId: { _: 'peerChat', chatId: 55 }, fromId: pu(200), date: 1, action })!;
-  expect(s({ _: 'messageActionChatAddUser', users: [300] }).body).toBe('added Bob');
+  const add = (users: number[]) => s({ _: 'messageActionChatAddUser', users });
+  expect(add([200])).toMatchObject({
+    body: 'Alice joined the group.', system: { items: [{ kind: 'membership', event: 'joined', subjects: ['200'] }] },
+  });
+  expect(add([300])).toMatchObject({
+    body: 'Alice added Bob.', system: { items: [{ kind: 'membership', event: 'added', subjects: ['300'] }] },
+  });
+  for (const [userId, event, body] of [[200, 'left', 'Alice left the group.'], [300, 'removed', 'Alice removed Bob.']] as const) {
+    const change = s({ _: 'messageActionChatDeleteUser', userId });
+    expect(change.body).toBe(body);
+    expect(change.system?.items).toEqual([{ kind: 'membership', event, subjects: [String(userId)] }]);
+  }
+  expect(s({ _: 'messageActionChatJoinedByRequest' }).body).toBe('Alice joined by request.');
   expect(s({ _: 'messageActionChatEditTitle', title: 'New' }).body).toBe('changed the name to “New”');
   expect(s({ _: 'messageActionPhoneCall', callId: Long.ZERO, duration: 125 })).toMatchObject({ kind: 'call', body: '📞 Call (2 minutes)' });
   expect(s({ _: 'messageActionPhoneCall', callId: Long.ZERO, video: true, reason: { _: 'phoneCallDiscardReasonMissed' } }).body).toBe('📞 Missed video call');
+  expect(s({ _: 'messageActionSetMessagesTTL', period: 0 }).system?.items).toEqual([{ kind: 'setting', field: 'disappearing', seconds: 0 }]);
+  expect(s({ _: 'messageActionChatMigrateTo', channelId: 33 }).system?.items).toEqual([
+    { kind: 'migration', direction: 'to', conversation: convId(SELF, { kind: 'channel', id: 33 }) },
+  ]);
   expect(s({ _: 'messageActionSetMessagesTTL', period: 86400 }).body).toBe('set messages to disappear after 1 day');
 });
 

@@ -4,6 +4,7 @@
  * items carry them. Media is fetched through the page, so attachment URLs are `x-media://<conversation>/<message>/<n>`
  * and the hub asks for them with fetchMedia.
  */
+import { systemFact } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { attachmentKind, canonicalReactionKey } from '@dither-chat/protocol';
 import type { RawAttachment, RawCall, RawConversation, RawMessage, RawNotice, RawReaction, RawSharedPost, RawUser } from './raw.ts';
@@ -221,40 +222,52 @@ export function noticeFact(n: RawNotice, selfId: string | null, peer?: string | 
   const one = n.users.length <= 1;
   let body: string | null = null;
   let kind: P.MessageKind = 'system';
+  let item: P.SystemItem | undefined;
   switch (n.kind) {
     case 'AddedGroupMembers':
+      item = { kind: 'membership', event: 'added', subjects: n.users };
       body = `${S} added ${list}.`;
       break;
     case 'RemovedGroupMembers':
+      item = { kind: 'membership', event: one && n.users[0] === n.sender ? 'left' : 'removed', subjects: n.users };
       if (n.accountDeleted) body = `${list} ${one ? 'is' : 'are'} no longer here: the account was deleted.`;
       else if (one && n.users[0] === n.sender) body = `${S} left.`;
       else body = `${S} removed ${list}.`;
       break;
     case 'AddedGroupAdmins':
+      item = { kind: 'membership', event: 'promoted', subjects: n.users };
       body = `${S} made ${list} ${one ? 'an admin' : 'admins'}.`;
       break;
     case 'RemovedGroupAdmins':
+      item = { kind: 'membership', event: 'demoted', subjects: n.users };
       body = `${S} removed ${list} as ${one ? 'admin' : 'admins'}.`;
       break;
     case 'ChangedGroupTitle':
+      item = { kind: 'setting', field: 'name' };
       body = n.text ? `${S} named the group “${n.text}”.` : `${S} changed the group's name.`;
       break;
     case 'ChangedGroupDescription':
+      item = { kind: 'setting', field: 'topic' };
       body = n.removed || !n.text ? (n.removed ? `${S} removed the group's description.` : `${S} changed the group's description.`) : `${S} changed the group's description: ${n.text}`;
       break;
     case 'ChangedGroupAvatar':
+      item = { kind: 'setting', field: 'avatar' };
       body = `${S} changed the group's picture.`;
       break;
     case 'GroupInviteEnabled':
+      item = { kind: 'group', section: 'invite' };
       body = `${S} turned the group's invite link on.`;
       break;
     case 'GroupInviteDisabled':
+      item = { kind: 'group', section: 'invite' };
       body = `${S} turned the group's invite link off.`;
       break;
     case 'DefaultTtlChanged':
+      item = { kind: 'setting', field: 'disappearing', seconds: Math.max(0, Math.round((n.ttlMs ?? 0) / 1000)) };
       body = n.ttlMs ? `${S} set messages to disappear after ${spanWords(n.ttlMs)}.` : `${S} turned disappearing messages off.`;
       break;
     case 'MessagePinned':
+      item = { kind: 'pin', event: 'pinned' };
       body = n.text ? `${S} pinned a message: ${n.text}` : `${S} pinned ${(n.pinned && PINNED_WORDS[n.pinned]) || 'a message'}.`;
       break;
     case 'MessageRequestAccepted':
@@ -266,9 +279,11 @@ export function noticeFact(n: RawNotice, selfId: string | null, peer?: string | 
       body = "This conversation's encryption keys changed.";
       break;
     case 'ConversationUpgraded':
+      item = { kind: 'setting', field: 'encrypted' };
       body = 'This conversation is now encrypted.';
       break;
     case 'UndecryptableMessage':
+      item = { kind: 'session', event: 'unreadable' };
       body = 'A message here could not be decrypted.';
       break;
     case 'AVCallStarted':
@@ -279,7 +294,10 @@ export function noticeFact(n: RawNotice, selfId: string | null, peer?: string | 
       break;
   }
   if (!body) return null;
-  return { nativeId: n.id, conversation: n.conv, author, ts: n.ts, kind, body, extra: { ...(n.seq ? { seq: n.seq } : {}), notice: n.kind } };
+  // Both the page and the validator cap affected users at 50. At that limit we cannot
+  // distinguish an exact list from a prefix. Keep mentions but offer no exact total.
+  if (item?.kind === 'membership' && n.users.length >= 50) item = { kind: 'group', section: 'members' };
+  return { nativeId: n.id, conversation: n.conv, author, ts: n.ts, kind, body, ...(item ? { system: systemFact([item]) } : {}), extra: { ...(n.seq ? { seq: n.seq } : {}), notice: n.kind } };
 }
 
 /** Why nothing can be written in a conversation, in words, by X's own name for it (hook.js readOnlyOf). */

@@ -278,8 +278,14 @@ export function aboutOf(room: Room, ctx: AboutCtx, members?: Map<string, Member>
     rules,
     you: { role: roleName(mine, L.usersDefault), rank: mine },
     invite: { link: inviteLink(room, ids), canCreate: false, derived: true, reason: DERIVED_LINK },
-    // Pins are kept in order of pinning (Element appends), so the newest is last.
-    ...(conv ? { pinned: { messages: pinnedOf(room).reverse(), canEdit: can(pinLevel), ...(can(pinLevel) ? {} : { reason: need(pinLevel) }) } } : {}),
+    // The room's pin state can lag behind a settings edit until the next sync.
+    // Element appends pins, so the newest is last.
+    ...(conv ? { pinned: {
+      messages: pinnedOf(room).reverse(),
+      observedAt: room.get('m.room.pinned_events')?.origin_server_ts,
+      canEdit: can(pinLevel),
+      ...(can(pinLevel) ? {} : { reason: need(pinLevel) }),
+    } } : {}),
     facts,
   };
 }

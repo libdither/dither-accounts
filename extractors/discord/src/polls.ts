@@ -195,17 +195,18 @@ export class PollOps {
   async pinned(channelId: string, canEdit: boolean, reason?: string): Promise<P.AboutPinned | null> {
     if (!this.d.caps().includes('pin')) return null;
     let kept = this.pins.get(channelId);
-    if (!kept || Date.now() - kept.at > PINS_FRESH_MS) {
+    const started = Date.now();
+    if (!kept || started - kept.at > PINS_FRESH_MS) {
       const r = await this.d.lookPace.run('pins', () => this.d.bridge.request<{ pins: { pinned_at: string | null; message: RawMessage }[]; more: boolean }>({ kind: 'pinnedList', channelId }, 60_000));
       const list = (r?.pins ?? []).filter((p) => p?.message?.id);
       this.d.messages(list.map((p) => p.message));
       for (const p of list) {
         const at = p.pinned_at ? Date.parse(p.pinned_at) : NaN;
-        this.d.emit({ t: 'pin', conversation: channelId, message: p.message.id, pinned: true, ...(Number.isFinite(at) ? { ts: at } : {}) });
+        this.d.emit({ t: 'pin', conversation: channelId, message: p.message.id, pinned: true, ts: Number.isFinite(at) ? at : started });
       }
-      kept = { at: Date.now(), ids: list.map((p) => p.message.id), complete: !r?.more };
+      kept = { at: started, ids: list.map((p) => p.message.id), complete: !r?.more };
       this.pins.set(channelId, kept);
     }
-    return { messages: kept.ids, canEdit, ...(reason && !canEdit ? { reason } : {}), ...(kept.complete ? { complete: true } : {}) };
+    return { messages: kept.ids, observedAt: kept.at, canEdit, ...(reason && !canEdit ? { reason } : {}), ...(kept.complete ? { complete: true } : {}) };
   }
 }

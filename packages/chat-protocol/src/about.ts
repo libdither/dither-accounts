@@ -134,6 +134,8 @@ export interface AboutInvite {
 }
 
 export interface AboutPinned {
+  /** Start of the original list read (Unix ms) when serving earlier observations, e.g. a cached Discord list. */
+  observedAt?: number;
   /** Native message ids, newest pin first. */
   messages: string[];
   canEdit: boolean;

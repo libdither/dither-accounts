@@ -94,6 +94,16 @@ async function harness(o: { secret?: Secret; config?: Record<string, unknown>; d
     await waitFor(() => conns.length > 0);
     conns[conns.length - 1].write(JSON.stringify(m) + '\n');
   };
+  // The bridge echoes this tag with exactly the requested event. Its handler enqueues
+  // message and conversation work synchronously, so wait for the queue after that receipt.
+  let sequence = 0;
+  const seen = new Set<number>();
+  const onBridge = adapter['onBridge'].bind(adapter);
+  adapter['onBridge'] = (ev) => {
+    const result = onBridge(ev);
+    if ('testReceipt' in ev && typeof ev.testReceipt === 'number') seen.add(ev.testReceipt);
+    return result;
+  };
   const h = {
     adapter,
     events,
@@ -106,16 +116,10 @@ async function harness(o: { secret?: Secret; config?: Record<string, unknown>; d
     /** Have the bridge print an event, and wait until the adapter has handled it. */
     emit: async (ev: any) => {
       const n = events.length;
-      await ctl({ emit: ev });
-      const start = Date.now();
-      let seen = n;
-      let quiet = Date.now();
-      while (Date.now() - start < 2000) {
-        await Bun.sleep(10);
-        if (events.length !== seen) (seen = events.length), (quiet = Date.now());
-        else if (seen > n && Date.now() - quiet >= 60) break;
-        else if (seen === n && Date.now() - start >= 400) break;
-      }
+      const receipt = ++sequence;
+      await ctl({ emit: { ...ev, testReceipt: receipt } });
+      await waitFor(() => seen.delete(receipt));
+      await adapter['queue'];
       return events.slice(n);
     },
     cmd: (op: string, nth = 0) => cmds.filter((c) => c.op === op)[nth],
@@ -359,6 +363,7 @@ test('MMS the phone is still downloading waits; tombstones: noise is dropped, th
 
   expect(await h.emit({ t: 'message', message: msg({ id: '201', conversation: '20', ts: T0 + 2, status: 'TOMBSTONE_RCS_GROUP_CREATED', state: 'system', ignore: true, text: undefined }) })).toEqual([]);
   const left = await h.emit({ t: 'message', message: msg({ id: '202', conversation: '20', participant: '3', ts: T0 + 3, status: 'TOMBSTONE_PARTICIPANT_LEFT', state: 'system', text: 'Bob left' }) });
+  expect(ofType(left, 'message')[0].message.system?.items).toEqual([{ kind: 'group', section: 'members' }]);
   expect(ofType(left, 'message')[0].message).toMatchObject({ kind: 'system', body: 'Bob left', author: BOB });
 
   const enc = await h.emit({ t: 'message', message: msg({ id: '120', ts: T0 + 4, status: 'MESSAGE_STATUS_TOMBSTONE_PROTOCOL_SWITCH_RCS_TO_E2EE', state: 'system', ignore: true, e2ee: true }) });

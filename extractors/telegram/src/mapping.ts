@@ -2,6 +2,7 @@
  * Telegram objects (TL, as mtcute and the fake give them) -> dither-chat facts. Pure: everything it needs to know
  * about the account comes in a MapCtx, so tests feed it synthetic TL objects.
  */
+import { systemFact } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey } from '@dither-chat/protocol';
 import type { SchemaWatch } from '@dither-accounts/manager/schema-drift';
@@ -347,6 +348,8 @@ export function messageFact(ctx: MapCtx, m: tl.TypeMessage): P.MessageFact | nul
   if (m._ === 'messageService') {
     f.kind = m.action._ === 'messageActionPhoneCall' ? 'call' : 'system';
     f.body = serviceText(ctx, m.action, f.author);
+    const item = serviceItem(ctx, m.action, f);
+    if (item) f.system = systemFact([item]);
     return f;
   }
   let mentioned = false;
@@ -388,9 +391,42 @@ function duration(s: number): string {
   return plural(Math.round(s / (7 * 86400)), 'week');
 }
 
-/** A service message in words (the author's name is shown beside it). */
-export function serviceText(ctx: MapCtx, a: tl.TypeMessageAction, _author: string): string {
+// Telegram uses the same action for a direct join and an invitation.
+function selfJoin(users: number[], author: string) {
+  return users.length === 1 && userId(users[0]!) === author;
+}
+
+function serviceItem(ctx: MapCtx, a: tl.TypeMessageAction, f: P.MessageFact): P.SystemItem | undefined {
+  switch (a._) {
+    case 'messageActionChatCreate':
+    case 'messageActionChannelCreate': return { kind: 'group', section: 'info' };
+    case 'messageActionChatEditTitle': return { kind: 'setting', field: 'name' };
+    case 'messageActionChatEditPhoto':
+    case 'messageActionChatDeletePhoto': return { kind: 'setting', field: 'avatar' };
+    case 'messageActionChatAddUser':
+      return { kind: 'membership', event: selfJoin(a.users, f.author) ? 'joined' : 'added', subjects: a.users.map(id => userId(Number(id))) };
+    case 'messageActionChatDeleteUser': {
+      const id = userId(Number(a.userId));
+      return { kind: 'membership', event: id === f.author ? 'left' : 'removed', subjects: [id] };
+    }
+    case 'messageActionChatJoinedByLink':
+    case 'messageActionChatJoinedByRequest': return { kind: 'membership', event: 'joined', subjects: [f.author] };
+    case 'messageActionChatMigrateTo':
+      return { kind: 'migration', direction: 'to', conversation: convId(ctx.self, { kind: 'channel', id: Number(a.channelId) }) };
+    case 'messageActionChannelMigrateFrom':
+      return { kind: 'migration', direction: 'from', conversation: convId(ctx.self, { kind: 'chat', id: Number(a.chatId) }) };
+    case 'messageActionPinMessage': return { kind: 'pin', event: 'pinned', message: f.replyTo };
+    case 'messageActionSetMessagesTTL': return { kind: 'setting', field: 'disappearing', seconds: a.period };
+    case 'messageActionContactSignUp': return { kind: 'contact', person: f.author };
+    case 'messageActionTopicCreate':
+    case 'messageActionTopicEdit': return { kind: 'thread', thread: f.conversation };
+  }
+}
+
+/** System rows show the body without a separate author label. */
+export function serviceText(ctx: MapCtx, a: tl.TypeMessageAction, author: string): string {
   const who = (ids: (number | { toString(): string })[]) => ids.map((id) => ctx.nameOf({ kind: 'user', id: Number(id) }) ?? `user ${id}`).join(', ');
+  const actor = () => Number(author) ? who([author]) : 'Someone';
   switch (a._) {
     case 'messageActionChatCreate':
       return `created the group “${a.title}”`;
@@ -403,13 +439,13 @@ export function serviceText(ctx: MapCtx, a: tl.TypeMessageAction, _author: strin
     case 'messageActionChatDeletePhoto':
       return 'removed the group photo';
     case 'messageActionChatAddUser':
-      return `added ${who(a.users)}`;
+      return selfJoin(a.users, author) ? `${actor()} joined the group.` : `${actor()} added ${who(a.users)}.`;
     case 'messageActionChatDeleteUser':
-      return `removed ${who([a.userId])}`;
+      return userId(Number(a.userId)) === author ? `${actor()} left the group.` : `${actor()} removed ${who([a.userId])}.`;
     case 'messageActionChatJoinedByLink':
-      return 'joined by invite link';
+      return `${actor()} joined by invite link.`;
     case 'messageActionChatJoinedByRequest':
-      return 'was let in';
+      return `${actor()} joined by request.`;
     case 'messageActionChatMigrateTo':
       return 'upgraded this group to a supergroup';
     case 'messageActionChannelMigrateFrom':

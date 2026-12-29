@@ -4,7 +4,7 @@
  * twice; never a reaction), a poll's result message closing it, and the commands with a fake bridge: voting, ending,
  * making one, pinning, and a channel's pinned list kept a minute.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { newState, translateDispatch } from '../src/ingest.ts';
 import { mapMessage } from '../src/map.ts';
@@ -142,11 +142,17 @@ describe('the commands', () => {
 
   test('the pinned list: the messages told, a pin each at its time, whole, and not asked again within a minute', async () => {
     const t = ops();
-    const p = await t.o.pinned(CHAN, true);
-    expect(p).toEqual({ messages: ['7'], canEdit: true, complete: true });
+    const clock = spyOn(Date, 'now').mockReturnValue(100);
+    try {
+      const p = await t.o.pinned(CHAN, true);
+      expect(p).toEqual({ messages: ['7'], canEdit: true, complete: true, observedAt: 100 });
+      clock.mockReturnValue(200);
+      expect((await t.o.pinned(CHAN, false))?.observedAt).toBe(100);
+    } finally {
+      clock.mockRestore();
+    }
     expect(t.told).toEqual(['7']);
     expect(t.emitted).toEqual([{ t: 'pin', conversation: CHAN, message: '7', pinned: true, ts: Date.parse('2026-11-11T09:00:00.000Z') }]);
-    await t.o.pinned(CHAN, true);
     expect(t.pins()).toBe(1);
     expect(await ops(['polls']).o.pinned(CHAN, true)).toBeNull();
   });

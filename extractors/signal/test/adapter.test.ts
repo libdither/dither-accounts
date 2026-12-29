@@ -1082,6 +1082,217 @@ describe('signal adapter against a fake signal-cli', () => {
     expect((await about(GROUP)).members!.list).toContainEqual({ id: SAM, role: 'Admin', rank: 100 });
     await about(GROUP);
     expect(of('role', mark)).toEqual([{ t: 'role', target, member: SAM, role: 'Admin', given: true }]);
+
+    // A missed promotion must not be attributed to the next sender. Drive
+    // each refresh to completion through the fake daemon, without its debounce.
+    const refresh = async (author: string, ts: number) => {
+      adapter['pendingGroupUpdates'].set(GID, { author, ts, nativeId: `${author}:${ts}`, conversation: GROUP, kind: 'system', text: 'Group updated' });
+      await adapter['refreshGroup'](GID);
+    };
+    const saved = readFileSync(file);
+    writeFileSync(file, '[]');
+    try {
+      await refresh(SELF, T + 8600);
+    } finally {
+      writeFileSync(file, saved);
+    }
+    setAdmin(ALICE, true);
+    mark = events.length;
+    await refresh(SAM, T + 8700);
+    expect(of('role', mark)).toEqual([{ t: 'role', target, member: ALICE, role: 'Admin', given: true }]);
+    expect(of('message', mark)).toEqual([]);
+    setAdmin(ALICE, false);
+    mark = events.length;
+    await refresh(SAM, T + 8800);
+    expect(of('role', mark)).toEqual([{ t: 'role', target, member: ALICE, role: 'Admin', given: false, by: SAM, ts: T + 8800 }]);
+    expect(of('message', mark)[0]?.message.system?.items[0]?.kind).toBe('membership');
+  });
+
+  function delayGroupRead(id?: string, ordinal = 1) {
+    const rpc = adapter['rpc'];
+    const call = rpc.call;
+    const captured = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    rpc.call = async function <R>(method: string, params?: Record<string, unknown>, timeout?: number) {
+      const matches = id ? Array.isArray(params?.groupId) && params.groupId.includes(id) : !params?.groupId;
+      const selected = method === 'listGroups' && matches && --ordinal === 0;
+      const value = await call.call(rpc, method, params, timeout);
+      if (selected) {
+        captured.resolve();
+        await release.promise;
+      }
+      return value as R;
+    };
+    return { captured: captured.promise, release: () => { rpc.call = call; release.resolve(); } };
+  }
+
+  test('a slow full snapshot cannot roll back a newer group read or repeat its changes under another sender', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const slow = delayGroupRead();
+    const snapshot = adapter.snapshot();
+    try {
+      await slow.captured;
+      const groups = JSON.parse(saved.toString());
+      const g = groups.find((g: any) => g.id === GID);
+      g.name = 'Updated name';
+      writeFileSync(file, JSON.stringify(groups));
+      const refresh = async (author: string, ts: number) => {
+        adapter['pendingGroupUpdates'].set(GID, { author, ts, nativeId: `${author}:${ts}`, conversation: GROUP, kind: 'system', text: 'Group updated' });
+        await adapter['refreshGroup'](GID);
+      };
+      await refresh(ALICE, T + 8810);
+      slow.release();
+      await snapshot;
+      expect(adapter['state'].groups.get(GID)?.name).toBe('Updated name');
+      g.description = 'Updated topic';
+      writeFileSync(file, JSON.stringify(groups));
+      const mark = events.length;
+      await refresh(SAM, T + 8820);
+      expect(of('message', mark)[0]?.message.system?.items).toMatchObject([{ kind: 'setting', field: 'topic' }]);
+    } finally {
+      slow.release();
+      await snapshot;
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
+  test('a newer group read during a settings edit does not turn a known group into a missing one', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const slow = delayGroupRead(GID);
+    try {
+      const change = configure(GROUP, { key: 'name', value: 'New group name' });
+      await slow.captured;
+      await about(GROUP);
+      slow.release();
+      expect((await change).fields.name?.value).toBe('New group name');
+    } finally {
+      slow.release();
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
+  test('a second update during invitation discovery keeps the stub held until membership is known', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const id = 'waiting-for-membership';
+    const conversation = `group:${id}`;
+    const mark = events.length;
+    const slow = delayGroupRead(id);
+    const update = (ts: number) => adapter['apply']({
+      messages: [{ nativeId: `${SAM}:${ts}`, conversation, author: SAM, ts, kind: 'system', text: 'Group updated', groupUpdate: id }],
+      events: [], refreshGroups: [], pinTimers: [], logs: [], resync: false,
+    });
+    try {
+      adapter['heldEvents'].set(conversation, [{ t: 'conversation', conversation: { nativeId: conversation, shape: 'group' } }]);
+      update(T + 8830);
+      const first = adapter['refreshGroup'](id);
+      await slow.captured;
+      const groups = JSON.parse(saved.toString());
+      groups.push({ ...groups.find((g: any) => g.id === INVITED.slice(6)), id });
+      writeFileSync(file, JSON.stringify(groups));
+      update(T + 8840);
+      await adapter['refreshGroup'](id);
+      slow.release();
+      await first;
+      expect(of('conversation', mark).some(e => e.conversation.nativeId === conversation)).toBe(false);
+      expect(adapter['invited'].has(id)).toBe(true);
+      expect(adapter['heldEvents'].has(conversation)).toBe(false);
+    } finally {
+      slow.release();
+      writeFileSync(file, saved);
+      await adapter.snapshot();
+    }
+  });
+
+  test('a membership read that uses a newer refresh still announces non-admin identities', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const slow = delayGroupRead(GID);
+    try {
+      const read = adapter['readGroup'](GID, undefined, true);
+      await slow.captured;
+      editGroup(GID, g => { g.members.push({ uuid: STRAY, isAdmin: false }); });
+      const mark = events.length;
+      await adapter['refreshGroup'](GID);
+      slow.release();
+      expect((await read)?.members?.some(m => m.uuid === STRAY)).toBe(true);
+      expect(of('identity', mark).some(e => e.identity.nativeId === STRAY)).toBe(true);
+    } finally {
+      slow.release();
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
+  test('a confirmed invitation wins over a delayed addMembers readback', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const slow = delayGroupRead(GID, 2);
+    try {
+      const add = addMembers(GROUP, [CASEY]);
+      await slow.captured;
+      const current = await about(GROUP);
+      slow.release();
+      expect(await add).toMatchObject({ added: [], invited: [CASEY], about: { members: current.members } });
+      expect(adapter['state'].groups.get(GID)?.members?.some(m => m.uuid === CASEY)).toBe(false);
+    } finally {
+      slow.release();
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
+  test('a group write during a remote refresh is never attributed to the remote sender', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const slow = delayGroupRead(GID);
+    const mark = events.length;
+    try {
+      const ts = T + 8860;
+      adapter['pendingGroupUpdates'].set(GID, { author: SAM, ts, nativeId: `${SAM}:${ts}`, conversation: GROUP, kind: 'system', text: 'Group updated' });
+      const refresh = adapter['refreshGroup'](GID);
+      await slow.captured;
+      await adapter['call']('updateGroup', { groupId: GID, name: 'Local edit' });
+      slow.release();
+      await refresh;
+      expect(adapter['state'].groups.get(GID)?.name).toBe('Local edit');
+      expect(of('message', mark)).toEqual([]);
+    } finally {
+      slow.release();
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
+  test('a missing group read after a local write cannot implicate the next sender', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const miss = join(signalDir, 'fake-miss-after-write');
+    const checkNextSender = async (ts: number) => {
+      const all = JSON.parse(readFileSync(file, 'utf8'));
+      all.find((g: any) => g.id === GID).description = `New topic ${ts}`;
+      writeFileSync(file, JSON.stringify(all));
+      const mark = events.length;
+      adapter['pendingGroupUpdates'].set(GID, { author: SAM, ts, nativeId: `${SAM}:${ts}`, conversation: GROUP, kind: 'system', text: 'Group updated' });
+      await adapter['refreshGroup'](GID);
+      expect(of('conversation', mark).some(e => e.conversation.topic === `New topic ${ts}`)).toBe(true);
+      expect(of('message', mark)).toEqual([]);
+    };
+    writeFileSync(miss, '');
+    try {
+      await configure(GROUP, { key: 'name', value: 'New group name' });
+      await checkNextSender(T + 8900);
+      await addMembers(GROUP, [CASEY]); // this device assumes membership, the daemon reports an invitation
+      await checkNextSender(T + 8950);
+    } finally {
+      rmSync(miss);
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
   });
 
   test('refuses what Signal cannot do, and never calls updateGroup without a group id', async () => {
@@ -1127,7 +1338,7 @@ describe('signal adapter against a fake signal-cli', () => {
     const robin = events.findIndex((e) => e.t === 'identity' && e.identity.nativeId === ROBIN);
     expect(robin).toBeGreaterThanOrEqual(0);
     expect(robin).toBeLessThan(conv);
-    expect(of('message', mark).map((m) => m.message)).toEqual([expect.objectContaining({ conversation: GROUP, author: SELF, kind: 'system', body: 'You added Robin, invited Casey.' })]);
+    expect(of('message', mark).map((m) => m.message)).toEqual([expect.objectContaining({ conversation: GROUP, author: SELF, kind: 'system', body: 'You added Robin, invited 1 person.' })]);
   });
 
   test('addMembers: in or invited already, not sent again; someone Signal leaves out and an id that is no ACI are failed', async () => {
@@ -1197,7 +1408,7 @@ describe('signal adapter against a fake signal-cli', () => {
     expect(of('message', mark).map((m) => m.message.body)).toEqual(['You added Robin.']);
     // Every updateGroup that added anyone named its group.
     const adds = calls('updateGroup').filter((c) => c.params?.member);
-    expect(adds.length).toBe(4);
+    expect(adds).toHaveLength(6); // Includes delayed and missing confirmation reads.
     expect(adds.every((c) => c.params.groupId === GID || c.params.groupId === LOCKED_ID)).toBe(true);
   });
 

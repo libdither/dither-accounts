@@ -15,6 +15,7 @@
  * (no read receipt, no typing, no message, no profile key) until it is accepted.
  */
 
+import { systemFact } from '@dither-chat/protocol';
 import { Database } from 'bun:sqlite';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
@@ -212,7 +213,12 @@ export class SignalAdapter {
   private knownGroups = new Set<string>();
   private timers = new Map<string, number>(); // conversation -> disappearing timer (s)
   private groupRefreshing = new Set<string>();
-  private pendingGroupUpdates = new Map<string, SeenMessage>();
+  // A saved or missed snapshot can span several senders' changes. Only a fresh
+  // group read can establish the baseline for attributing the next update.
+  private groupBaselines = new WeakMap<SigGroup, number>();
+  private groupVersions = new Map<string, GroupVersion>();
+  private groupRevision = 0;
+  private pendingGroupUpdates = new Map<string, SeenMessage | null>();
   private seenKeys = new Set<string>();
   /** 1:1 calls heard, for how each went (calls.ts). */
   private callBook = new CallBook();
@@ -719,7 +725,8 @@ export class SignalAdapter {
       const rpc = this.rpc;
       const everyone = (await rpc.call<SigContact[]>('listContacts', { allRecipients: true }, 300_000)) ?? [];
       const contacts = (await rpc.call<SigContact[]>('listContacts', {}, 300_000)) ?? [];
-      const groups = (await rpc.call<SigGroup[]>('listGroups', {}, 120_000)) ?? [];
+      const snapshotAt = this.groupRevision;
+      const groups = await this.listGroups(rpc);
       const contactIds = new Set(contacts.map((c) => lc(c.uuid)).filter((x): x is string => !!x));
       const all = new Map<string, SigContact>();
       for (const c of [...everyone, ...contacts]) {
@@ -754,7 +761,8 @@ export class SignalAdapter {
       for (const g of groups) this.applyGroup(g);
       const listed = new Set(groups.map((g) => g.id));
       for (const id of [...this.invited.keys()]) {
-        if (listed.has(id)) continue;
+        const version = this.groupVersions.get(id);
+        if (listed.has(id) || this.pendingGroupUpdates.has(id) || version?.pending || (version && version.revision > snapshotAt)) continue;
         this.invited.delete(id);
         this.state.invites.delete(id);
       }
@@ -790,6 +798,26 @@ export class SignalAdapter {
     this.debouncedSnapshot = setTimeout(() => void this.snapshot(), delay);
   }
 
+  private groupVersion(id: string) {
+    let state = this.groupVersions.get(id);
+    if (!state) this.groupVersions.set(id, state = { revision: 0 });
+    return state;
+  }
+
+  // The daemon handles RPCs concurrently. A full snapshot can finish after a
+  // newer single-group read. Order reads by when they started, not by delivery.
+  private async listGroups(rpc: RpcClient) {
+    const started = ++this.groupRevision;
+    const groups = await rpc.call<SigGroup[]>('listGroups', {}, 120_000) ?? [];
+    return groups.filter(g => {
+      const state = this.groupVersions.get(g.id);
+      if (state && (state.pending || state.revision > started)) return false;
+      if (this.pendingGroupUpdates.has(g.id)) return false;
+      this.groupBaselines.set(g, started);
+      return true;
+    });
+  }
+
   /**
    * Emit a group's conversation fact. Groups you left or were removed from keep their history (no `leave`).
    * Admins made or unmade since the last read become role events, by whoever's group update `cause` was.
@@ -797,6 +825,11 @@ export class SignalAdapter {
    * it is the update that did.
    */
   private applyGroup(g: SigGroup, cause?: GroupCause) {
+    const state = this.groupVersion(g.id);
+    // Provisional rosters also retire older reads, without becoming a baseline.
+    const revision = this.groupBaselines.get(g) ?? ++this.groupRevision;
+    if (state.pending || revision < state.revision) return;
+    state.revision = revision;
     if (this.invitedHere(g)) {
       this.noteInvite(g, cause);
       this.releaseHeld(g.id, false);
@@ -821,6 +854,8 @@ export class SignalAdapter {
     this.releaseHeld(g.id, true);
     if (!before) return;
     const target: P.AboutTarget = { kind: 'conversation', nativeId: groupConvId(g.id) };
+    // A join or departure can expose older role changes made by other people.
+    if (cause && memberIds(before).has(cause.by) !== memberIds(g).has(cause.by)) cause = undefined;
     const { given, taken } = adminChanges(before, g);
     for (const member of given) this.host.emit({ t: 'role', target, member, role: 'Admin', given: true, ...cause });
     for (const member of taken) this.host.emit({ t: 'role', target, member, role: 'Admin', given: false, ...cause });
@@ -851,19 +886,50 @@ export class SignalAdapter {
    * Re-read one group from signal-cli, and tell the hub if its name, topic, members or admins changed. `members`:
    * identity facts for its members first, for a group that is new to the hub.
    */
-  private async readGroup(groupId: string, cause?: GroupCause, members = false): Promise<SigGroup | undefined> {
-    const [g] = (await this.rpc.call<SigGroup[]>('listGroups', { groupId: [groupId] }, 60_000)) ?? [];
-    if (!g) return undefined;
-    for (const m of g.members ?? []) {
-      const id = lc(m.uuid);
-      if (id && m.number && !this.byNumber.has(m.number)) this.byNumber.set(m.number, id);
+  private async readGroup(groupId: string, cause?: 'preview' | (() => GroupCause | undefined), members = false): Promise<SigGroup | undefined> {
+    const state = this.groupVersion(groupId);
+    const initial = state.revision;
+    // Unlike a bulk snapshot, a command or an invitation needs an answer.
+    // Use a newer confirmed read when available. An intervening write or
+    // update without one needs its own read, never a synthetic "not found".
+    for (;;) {
+      if (state.pending) {
+        await state.pending.done.promise;
+        continue;
+      }
+      const started = ++this.groupRevision;
+      let groups: SigGroup[] | undefined;
+      try {
+        groups = await this.rpc.call<SigGroup[]>('listGroups', { groupId: [groupId] }, cause === 'preview' ? 30_000 : 60_000);
+      } catch (e) {
+        if (!state.pending && state.revision <= started) throw e;
+      }
+      if (state.pending) continue;
+      if (state.revision > started) {
+        const current = this.invited.get(groupId) ?? this.state.groups.get(groupId);
+        if (current && this.groupBaselines.get(current) === state.revision) {
+          // A background refresh only publishes identities for admins.
+          if (members && current.isMember !== false) this.emitMembers(current);
+          return current;
+        }
+        continue;
+      }
+      const g = groups?.find(group => group.id === groupId);
+      if (!g) return undefined;
+      this.groupBaselines.set(g, started);
+      if (cause === 'preview') return g;
+      for (const m of g.members ?? []) {
+        const id = lc(m.uuid);
+        if (id && m.number && !this.byNumber.has(m.number)) this.byNumber.set(m.number, id);
+      }
+      if (members && g.isMember !== false) this.emitMembers(g);
+      // A newer change can span several senders, including a local edit.
+      this.applyGroup(g, state.revision === initial ? cause?.() : undefined);
+      this.state.save();
+      // Someone asking to join a group you admin is a request (groups.ts); a re-read is when that shows.
+      if (this.requestsKnown) this.publishRequests();
+      return g;
     }
-    if (members && g.isMember !== false) this.emitMembers(g);
-    this.applyGroup(g, cause);
-    this.state.save();
-    // Someone asking to join a group you admin is a request (groups.ts); a re-read is when that shows.
-    if (this.requestsKnown) this.publishRequests();
-    return g;
   }
 
   private async refreshGroup(groupId: string) {
@@ -871,27 +937,34 @@ export class SignalAdapter {
     this.groupRefreshing.add(groupId);
     try {
       const before = this.state.groups.get(groupId);
-      const update = this.pendingGroupUpdates.get(groupId);
-      const g = await this.readGroup(groupId, update && { by: update.author, ts: update.ts });
-      if (!g) {
-        this.releaseHeld(groupId, true); // signal-cli cannot say: show it as before
-        return;
-      }
+      const pending = this.pendingGroupUpdates.get(groupId);
+      // Consume the baseline before the RPC. An error or missing group leaves
+      // the old snapshot useful for display, but no longer for attribution.
+      const current = !before || this.groupBaselines.delete(before);
+      let update: SeenMessage | undefined;
+      const g = await this.readGroup(groupId, () => {
+        if (!current || !pending || pending !== this.pendingGroupUpdates.get(groupId) || before !== this.state.groups.get(groupId)) return;
+        update = pending;
+        return { by: pending.author, ts: pending.ts };
+      });
+      // Only applyGroup can release a held conversation. Until membership
+      // is known, keep it for the next group update or full snapshot.
+      if (!g) return;
       const pend = this.pendingGroupUpdates.get(groupId);
-      if (pend) {
-        this.pendingGroupUpdates.delete(groupId);
-        const body = describeGroupChange(before, g, pend.author, this.self, this.nameOf);
+      if (pend && update === pend) {
+        const items: P.SystemItem[] = [];
+        const body = describeGroupChange(before, g, pend.author, this.self, this.nameOf, items);
         // Not for an invitation: that group is not shown.
         if (body !== pend.text && this.knownGroups.has(groupId)) {
-          this.host.emit({ t: 'message', live: true, message: { nativeId: pend.nativeId, conversation: pend.conversation, author: pend.author, ts: pend.ts, kind: 'system', body } });
+          this.host.emit({ t: 'message', live: true, message: { nativeId: pend.nativeId, conversation: pend.conversation, author: pend.author, ts: pend.ts, kind: 'system', body, system: systemFact(items) } });
           this.state.remember(pend.nativeId, pend.conversation, body);
         }
       }
       this.state.save();
     } catch (e: any) {
       this.host.log('debug', `group refresh failed: ${e?.message ?? e}`);
-      this.releaseHeld(groupId, true);
     } finally {
+      this.pendingGroupUpdates.delete(groupId);
       this.groupRefreshing.delete(groupId);
     }
   }
@@ -1114,7 +1187,11 @@ export class SignalAdapter {
       }
       if (m.timer !== undefined) this.timers.set(m.conversation, m.timer);
       if (m.expiresInSeconds) this.trackExpiry(m, m.expiresInSeconds, m.author === self ? Date.now() : undefined);
-      if (m.groupUpdate) this.pendingGroupUpdates.set(m.groupUpdate, m);
+      if (m.groupUpdate) {
+        this.groupVersion(m.groupUpdate).revision = ++this.groupRevision;
+        const pending = this.pendingGroupUpdates;
+        pending.set(m.groupUpdate, pending.has(m.groupUpdate) ? null : m);
+      }
     }
     if (r.pinTimers.length) {
       this.state.pins.push(...r.pinTimers);
@@ -1382,7 +1459,7 @@ export class SignalAdapter {
     await this.refuseQuiet(conversation);
     const res = await this.call<Partial<SigSendResult>>('sendPollTerminate', { ...this.target(conversation), pollTimestamp: this.signalTs(message, m) });
     const ts = res?.timestamp ?? Date.now();
-    this.systemMessage(conversation, ts, 'You ended the poll.');
+    this.systemMessage(conversation, ts, 'You ended the poll.', [{ kind: 'pollEnded', message }]);
     this.host.emit({ t: 'pollUpdate', conversation, message, ended: true, ts });
     return {};
   }
@@ -1400,7 +1477,7 @@ export class SignalAdapter {
       const ts = res?.timestamp ?? Date.now();
       this.host.emit({ t: 'pin', conversation, message: change.message, pinned: false, by: self, ts });
       this.dropPinTimer(change.message);
-      this.systemMessage(conversation, ts, 'You unpinned a message.');
+      this.systemMessage(conversation, ts, 'You unpinned a message.', [{ kind: 'pin', event: 'unpinned', message: change.message }]);
       return;
     }
     const choices = PIN_DURATIONS.signal ?? [];
@@ -1414,7 +1491,7 @@ export class SignalAdapter {
       this.state.pins.push({ conversation, message: change.message, until: ts + seconds * 1000 });
       this.state.save();
     }
-    this.systemMessage(conversation, ts, 'You pinned a message.');
+    this.systemMessage(conversation, ts, 'You pinned a message.', [{ kind: 'pin', event: 'pinned', message: change.message }]);
   }
 
   /**
@@ -1443,6 +1520,15 @@ export class SignalAdapter {
   }
 
   private async call<T = SigSendResult>(method: string, params: Record<string, unknown>, timeoutMs = 90_000): Promise<T> {
+    const id = method === 'joinGroup' ? groupIdOfLink(String(params.uri))
+      : method === 'updateGroup' || method === 'quitGroup' || method === 'terminateGroup' ? params.groupId : undefined;
+    let write;
+    if (typeof id === 'string') {
+      const before = this.state.groups.get(id);
+      if (before) this.groupBaselines.delete(before);
+      write = this.groupVersion(id);
+      (write.pending ??= { count: 0, done: Promise.withResolvers<void>() }).count++;
+    }
     try {
       const r = await this.rpc.call<T>(method, params, timeoutMs);
       if (this.lastStatus?.attention?.kind === 'rate_limited') this.setStatus('online', null);
@@ -1454,6 +1540,15 @@ export class SignalAdapter {
         this.setStatus('attention', { kind: 'rate_limited', message: `Signal is rate limiting this device: ${e.message}` });
       }
       throw e;
+    } finally {
+      // Even a lost reply can follow a successful write.
+      if (write?.pending) {
+        write.revision = ++this.groupRevision;
+        if (!--write.pending.count) {
+          write.pending.done.resolve();
+          delete write.pending;
+        }
+      }
     }
   }
 
@@ -1671,7 +1766,7 @@ export class SignalAdapter {
     await this.refuseQuiet(conversation);
     const res = await this.call('send', { recipient: [t.peer], endSession: true });
     const ts = res?.timestamp ?? Date.now();
-    const fact: P.MessageFact = { nativeId: `${msgId(self, ts)}:endsession`, conversation, author: self, ts, kind: 'system', body: 'You reset the secure session.' };
+    const fact: P.MessageFact = { nativeId: `${msgId(self, ts)}:endsession`, conversation, author: self, ts, kind: 'system', system: { v: 1, items: [{ kind: 'session', event: 'reset' }] }, body: 'You reset the secure session.' };
     this.host.emit({ t: 'message', live: true, message: fact });
     return {};
   }
@@ -1957,7 +2052,7 @@ export class SignalAdapter {
       } else if (after.isMember === false) {
         return { pending: true, notes: ['Accepted; Signal does not show you in the group yet'] };
       }
-      this.systemMessage(conversation, res?.timestamp ?? Date.now(), 'You accepted the invitation to the group.');
+      this.systemMessage(conversation, res?.timestamp ?? Date.now(), 'You accepted the invitation to the group.', [{ kind: 'membership', event: 'joined', subjects: [this.self] }]);
       return { conversation };
     }
     try {
@@ -2035,8 +2130,7 @@ export class SignalAdapter {
   /** A group signal-cli has (you are in it, invited, asked, or were in it), read locally; undefined when it has none. */
   private async knownGroup(groupId: string): Promise<SigGroup | undefined> {
     try {
-      const [g] = (await this.rpc.call<SigGroup[]>('listGroups', { groupId: [groupId] }, 30_000)) ?? [];
-      return g?.id === groupId ? g : undefined;
+      return await this.readGroup(groupId, 'preview');
     } catch (e: any) {
       this.host.log('debug', `group read failed: ${e?.message ?? e}`);
       return undefined;
@@ -2155,7 +2249,7 @@ export class SignalAdapter {
     } else if (g.isMember === false) {
       return { pending: true, notes: ["Asked to join: the group's admins decide"] };
     }
-    this.systemMessage(conversation, res?.timestamp ?? Date.now(), 'You joined the group via the group link.');
+    this.systemMessage(conversation, res?.timestamp ?? Date.now(), 'You joined the group via the group link.', [{ kind: 'membership', event: 'joined', subjects: [this.self] }]);
     return { conversation };
   }
 
@@ -2284,10 +2378,11 @@ export class SignalAdapter {
   }
 
   /** A change went out: a fresh read, the line saying what changed, and the About as it now stands. */
-  private async afterChange(g: SigGroup, res: Partial<SigSendResult> | undefined, fallback?: string): Promise<P.About> {
+  private async afterChange(g: SigGroup, res: Partial<SigSendResult> | undefined, params: Record<string, unknown>, fallback?: string): Promise<P.About> {
     const after = (await this.readGroup(g.id)) ?? g;
-    const line = describeGroupChange(g, after, this.self, this.self, this.nameOf);
-    this.systemMessage(groupConvId(g.id), res?.timestamp ?? Date.now(), line === 'You updated the group.' && fallback ? fallback : line);
+    const items: P.SystemItem[] = [];
+    const line = describeGroupChange(g, after, this.self, this.self, this.nameOf, items, params);
+    this.systemMessage(groupConvId(g.id), res?.timestamp ?? Date.now(), line === 'You updated the group.' && fallback ? fallback : line, items);
     this.emitMembers(after);
     this.publishRequests();
     return this.groupAbout(after);
@@ -2325,7 +2420,7 @@ export class SignalAdapter {
       throw signalError(e, 'change groups');
     }
     const who = action.op === 'end' ? '' : this.nameOf(action.who.toLowerCase());
-    return this.afterChange(g, res, action.op === 'end' ? 'You ended the group.' : action.op === 'ban' ? `You banned ${who}.` : action.op === 'unban' ? `You unbanned ${who}.` : undefined);
+    return this.afterChange(g, res, plan.params, action.op === 'end' ? 'You ended the group.' : action.op === 'ban' ? `You banned ${who}.` : action.op === 'unban' ? `You unbanned ${who}.` : undefined);
   }
 
   /** The banned, as listGroups lists them (no request of its own: the About has them too). */
@@ -2380,7 +2475,7 @@ export class SignalAdapter {
       throw signalError(e, 'change groups');
     }
     this.joinSeen.delete(request);
-    await this.afterChange(g, res, answer === 'accept' ? `You approved ${this.nameOf(r.aci)}'s request to join.` : `You turned down ${this.nameOf(r.aci)}'s request to join.`);
+    await this.afterChange(g, res, params, answer === 'accept' ? `You approved ${this.nameOf(r.aci)}'s request to join.` : `You turned down ${this.nameOf(r.aci)}'s request to join.`);
     return answer === 'accept' ? { conversation: groupConvId(g.id) } : {};
   }
 
@@ -2439,7 +2534,7 @@ export class SignalAdapter {
       await this.call('updateContact', { recipient: peer, expiration: seconds });
       if (t.kind === 'dm') this.apply(emptyResult({ t: 'conversation', conversation: directConversation(self, peer) }));
       this.timers.set(dmId(self, peer), seconds);
-      this.systemMessage(target.nativeId, Date.now(), seconds ? `You set disappearing messages to ${describeTimer(seconds)}.` : 'You turned off disappearing messages.');
+      this.systemMessage(target.nativeId, Date.now(), seconds ? `You set disappearing messages to ${describeTimer(seconds)}.` : 'You turned off disappearing messages.', [{ kind: 'setting', field: 'disappearing', seconds }]);
       return this.directAbout(t.kind === 'dm' ? peer : null);
     }
     const g = await this.readGroup(t.groupId);
@@ -2451,7 +2546,8 @@ export class SignalAdapter {
     if (params) {
       const res = await this.call<Partial<SigSendResult>>('updateGroup', updateGroupParams(t.groupId, params));
       const after = (await this.readGroup(t.groupId)) ?? g;
-      this.systemMessage(target.nativeId, res?.timestamp ?? Date.now(), describeGroupChange(g, after, self, self, this.nameOf));
+      const items: P.SystemItem[] = [];
+      this.systemMessage(target.nativeId, res?.timestamp ?? Date.now(), describeGroupChange(g, after, self, self, this.nameOf, items, params), items);
       this.emitMembers(after);
       return this.groupAbout(after);
     }
@@ -2483,6 +2579,7 @@ export class SignalAdapter {
     const send = ids.filter((id) => ACI.test(id) && !was.has(id) && !pending.has(id));
     let after = g;
     let sentAt: number | undefined;
+    let confirmed = false;
     if (send.length) {
       let res: Partial<SigSendResult> | undefined;
       try {
@@ -2497,7 +2594,7 @@ export class SignalAdapter {
         this.host.log('debug', `group read after adding failed: ${e?.message ?? e}`);
         return undefined;
       });
-      if (read) after = read;
+      if (read) { after = read; confirmed = true; }
       else {
         // signal-cli took the change but cannot list the group yet: the group as it was, with them in it.
         after = { ...g, members: [...(g.members ?? []), ...send.map((uuid) => ({ uuid, isAdmin: false }))] };
@@ -2508,9 +2605,11 @@ export class SignalAdapter {
     } else this.emitMembers(g);
     const inNow = memberIds(after);
     const pendingNow = pendingIds(after);
-    if (sentAt !== undefined) {
+    if (sentAt !== undefined && !confirmed) this.systemMessage(target.nativeId, sentAt, 'You updated the group.');
+    else if (sentAt !== undefined) {
       for (const id of send) if (pendingNow.has(id) && !inNow.has(id)) this.emitIdentityOf(id);
-      if (send.some((id) => inNow.has(id) || pendingNow.has(id))) this.systemMessage(target.nativeId, sentAt, describeGroupChange(g, after, self, self, this.nameOf));
+      const items: P.SystemItem[] = [];
+      if (send.some((id) => inNow.has(id) || pendingNow.has(id))) this.systemMessage(target.nativeId, sentAt, describeGroupChange(g, after, self, self, this.nameOf, items, { member: send }), items);
     }
     const added: string[] = [];
     const invited: string[] = [];
@@ -2838,7 +2937,7 @@ export class SignalAdapter {
     this.state.save();
     for (const { aci, at } of changed) {
       this.host.log('info', 'a safety number changed', { aci });
-      if (this.state.dms.has(aci)) this.systemMessage(dmId(self, aci), at, `Your safety number with ${this.nameOf(aci)} has changed.`);
+      if (this.state.dms.has(aci)) this.systemMessage(dmId(self, aci), at, `Your safety number with ${this.nameOf(aci)} has changed.`, [{ kind: 'safety', event: 'changed', peer: aci }]);
     }
   }
 
@@ -2873,7 +2972,7 @@ export class SignalAdapter {
     }
     if (this.state.dms.has(aci)) {
       const name = this.nameOf(aci);
-      this.systemMessage(dmId(this.self, aci), Date.now(), clear ? `You cleared the verification of your safety number with ${name}.` : `You marked your safety number with ${name} verified.`);
+      this.systemMessage(dmId(this.self, aci), Date.now(), clear ? `You cleared the verification of your safety number with ${name}.` : `You marked your safety number with ${name} verified.`, [{ kind: 'safety', event: clear ? 'cleared' : 'verified', peer: aci }]);
     }
     return this.profile(aci);
   }
@@ -3024,9 +3123,12 @@ export class SignalAdapter {
   }
 
   /** What Signal's own clients show for a change you made. Nothing comes back to this device for it. */
-  private systemMessage(conversation: string, ts: number, body: string) {
-    const nativeId = msgId(this.self, ts);
-    this.host.emit({ t: 'message', live: true, message: { nativeId, conversation, author: this.self, ts, kind: 'system', body } });
+  private systemMessage(conversation: string, ts: number, body: string, items: P.SystemItem[] = []) {
+    const first = items[0];
+    const replyTo = first?.kind === 'pin' || first?.kind === 'pollEnded' ? first.message : undefined;
+    const suffix = first?.kind === 'safety' ? ':safety-' + first.event + '-' + encodeURIComponent(first.peer) : '';
+    const nativeId = msgId(this.self, ts) + suffix;
+    this.host.emit({ t: 'message', live: true, message: { nativeId, conversation, author: this.self, ts, kind: 'system', body, replyTo, system: systemFact(items.length ? items : [{ kind: 'group', section: 'info' }]) } });
     this.state.remember(nativeId, conversation, body);
   }
 
@@ -3125,6 +3227,7 @@ export class SignalAdapter {
     this.knownGroups.clear();
     this.timers.clear();
     this.pendingGroupUpdates.clear();
+    this.groupVersions.clear();
     this.recipients.clear();
     this.invited.clear();
     this.pendingPeers.clear();
@@ -3146,6 +3249,11 @@ export class SignalAdapter {
 }
 
 // ------------------------------------------------------------------ helpers
+
+interface GroupVersion {
+  revision: number;
+  pending?: { count: number; done: ReturnType<typeof Promise.withResolvers<void>> };
+}
 
 /** The group update that led to a re-read: who sent it, and when. */
 type GroupCause = { by: string; ts: number };

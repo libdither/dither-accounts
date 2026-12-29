@@ -876,6 +876,8 @@ test('a 1:1 chat: its disappearing timer, set with the chat JID and kept up to d
   expect(h.cmd('send').message).toMatchObject({ extendedTextMessage: { contextInfo: { expiration: 86_400 } } });
   // Alice turns it off from her phone.
   await h.emit({ t: 'message', info: { id: 'EPH1', chat: ALICE, sender: ALICE, fromMe: false, isGroup: false, ts: 1_770_000_100_000 }, message: { protocolMessage: { type: 'EPHEMERAL_SETTING', ephemeralExpiration: 0 } } });
+  const off = ofType(h.events, 'message').find(e => e.message.nativeId.includes('EPH1'));
+  expect(off?.message.system?.items).toEqual([{ kind: 'setting', field: 'disappearing', seconds: 0 }]);
   expect((await about(h, ALICE)).fields.disappearing!.value).toBe(0);
   await expect(configure(h, ALICE, { key: 'disappearing', value: 3600 })).rejects.toThrow('24 hours, 7 days or 90 days');
   await expect(configure(h, ALICE, { key: 'name', value: 'Alice' })).rejects.toThrow('not a setting of a 1:1 chat');

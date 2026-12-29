@@ -361,6 +361,10 @@ describe('messages', () => {
 
   test('system messages: kind system + readable text', () => {
     expect(mapMessage({ ...base, type: 7, content: '' }, SELF)).toMatchObject({ kind: 'system', body: 'Alice joined the server.' });
+    expect(mapMessage({ ...base, type: 67 }, base.author.id).system).toBeUndefined();
+    const pin = mapMessage({ ...base, type: 6, message_reference: { message_id: 'original' } }, SELF);
+    expect(pin.system?.items).toEqual([{ kind: 'pin', event: 'pinned', message: pin.replyTo }]);
+    expect(pin.replyTo).toBe('original');
     expect(mapMessage({ ...base, type: 6, content: '' }, SELF).body).toBe('Alice pinned a message to this channel.');
     const boost = mapMessage({ ...base, type: 8, content: '' }, SELF);
     expect(boost.kind).toBe('system');

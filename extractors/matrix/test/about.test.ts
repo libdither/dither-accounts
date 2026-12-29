@@ -124,7 +124,9 @@ test('topic is written in both forms; pins are added at the end and read newest 
   const room = makeRoom({ mine: 50 });
   expect(stateFor(room, ctx(), { key: 'topic', value: 'hi' })!.content).toEqual({ topic: 'hi', 'm.topic': { 'm.text': [{ body: 'hi' }] } });
   state(room, 'm.room.pinned_events', { pinned: ['$a', '$b'] });
-  expect(aboutOf(room, ctx()).pinned?.messages).toEqual(['$b', '$a']);
+  const observedAt = room.get('m.room.pinned_events')!.origin_server_ts;
+  state(room, 'm.room.name', { name: 'Garden' });
+  expect(aboutOf(room, ctx()).pinned).toMatchObject({ messages: ['$b', '$a'], observedAt });
   expect(stateFor(room, ctx(), { key: 'pin', message: '$c' })!.content).toEqual({ pinned: ['$a', '$b', '$c'] });
   expect(stateFor(room, ctx(), { key: 'pin', message: '$a', remove: true })!.content).toEqual({ pinned: ['$b'] });
   expect(stateFor(room, ctx(), { key: 'pin', message: '$a' })).toBeNull();

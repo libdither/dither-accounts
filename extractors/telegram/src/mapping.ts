@@ -418,9 +418,10 @@ function serviceItem(ctx: MapCtx, a: tl.TypeMessageAction, f: P.MessageFact): P.
   }
 }
 
-/** A service message in words (the author's name is shown beside it). */
-export function serviceText(ctx: MapCtx, a: tl.TypeMessageAction, _author: string): string {
+/** System rows show the body without a separate author label. */
+export function serviceText(ctx: MapCtx, a: tl.TypeMessageAction, author: string): string {
   const who = (ids: (number | { toString(): string })[]) => ids.map((id) => ctx.nameOf({ kind: 'user', id: Number(id) }) ?? `user ${id}`).join(', ');
+  const actor = () => Number(author) ? who([author]) : 'Someone';
   switch (a._) {
     case 'messageActionChatCreate':
       return `created the group “${a.title}”`;
@@ -433,13 +434,13 @@ export function serviceText(ctx: MapCtx, a: tl.TypeMessageAction, _author: strin
     case 'messageActionChatDeletePhoto':
       return 'removed the group photo';
     case 'messageActionChatAddUser':
-      return `added ${who(a.users)}`;
+      return `${actor()} added ${who(a.users)}.`;
     case 'messageActionChatDeleteUser':
-      return `removed ${who([a.userId])}`;
+      return userId(Number(a.userId)) === author ? `${actor()} left the group.` : `${actor()} removed ${who([a.userId])}.`;
     case 'messageActionChatJoinedByLink':
-      return 'joined by invite link';
+      return `${actor()} joined by invite link.`;
     case 'messageActionChatJoinedByRequest':
-      return 'was let in';
+      return `${actor()} joined by request.`;
     case 'messageActionChatMigrateTo':
       return 'upgraded this group to a supergroup';
     case 'messageActionChannelMigrateFrom':

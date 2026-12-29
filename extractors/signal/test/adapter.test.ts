@@ -1208,6 +1208,26 @@ describe('signal adapter against a fake signal-cli', () => {
     }
   });
 
+  test('a membership read that uses a newer refresh still announces non-admin identities', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const slow = delayGroupRead(GID);
+    try {
+      const read = adapter['readGroup'](GID, undefined, true);
+      await slow.captured;
+      editGroup(GID, g => { g.members.push({ uuid: STRAY, isAdmin: false }); });
+      const mark = events.length;
+      await adapter['refreshGroup'](GID);
+      slow.release();
+      expect((await read)?.members?.some(m => m.uuid === STRAY)).toBe(true);
+      expect(of('identity', mark).some(e => e.identity.nativeId === STRAY)).toBe(true);
+    } finally {
+      slow.release();
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
   test('a confirmed invitation wins over a delayed addMembers readback', async () => {
     const file = join(signalDir, 'fake-groups.json');
     const saved = readFileSync(file);

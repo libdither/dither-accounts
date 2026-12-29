@@ -907,7 +907,11 @@ export class SignalAdapter {
       if (state.pending) continue;
       if (state.revision > started) {
         const current = this.invited.get(groupId) ?? this.state.groups.get(groupId);
-        if (current && this.groupBaselines.get(current) === state.revision) return current;
+        if (current && this.groupBaselines.get(current) === state.revision) {
+          // A background refresh only publishes identities for admins.
+          if (members && current.isMember !== false) this.emitMembers(current);
+          return current;
+        }
         continue;
       }
       const g = groups?.find(group => group.id === groupId);

@@ -216,6 +216,8 @@ export class SignalAdapter {
   // A saved or missed snapshot can span several senders' changes. Only a fresh
   // group read can establish the baseline for attributing the next update.
   private groupBaselines = new WeakSet<SigGroup>();
+  private groupWrites = new Map<string, { pending: number; finished: number }>();
+  private groupRevision = 0;
   private pendingGroupUpdates = new Map<string, SeenMessage | null>();
   private seenKeys = new Set<string>();
   /** 1:1 calls heard, for how each went (calls.ts). */
@@ -723,7 +725,7 @@ export class SignalAdapter {
       const rpc = this.rpc;
       const everyone = (await rpc.call<SigContact[]>('listContacts', { allRecipients: true }, 300_000)) ?? [];
       const contacts = (await rpc.call<SigContact[]>('listContacts', {}, 300_000)) ?? [];
-      const groups = (await rpc.call<SigGroup[]>('listGroups', {}, 120_000)) ?? [];
+      const groups = await this.listGroups(rpc, 120_000);
       const contactIds = new Set(contacts.map((c) => lc(c.uuid)).filter((x): x is string => !!x));
       const all = new Map<string, SigContact>();
       for (const c of [...everyone, ...contacts]) {
@@ -794,6 +796,18 @@ export class SignalAdapter {
     this.debouncedSnapshot = setTimeout(() => void this.snapshot(), delay);
   }
 
+  /** Only an actual read begun after the last local write can identify
+   * the next sender's changes. applyGroup also accepts provisional rosters. */
+  private async listGroups(rpc: RpcClient, timeout: number, id?: string) {
+    const started = this.groupRevision;
+    const groups = await rpc.call<SigGroup[]>('listGroups', id ? { groupId: [id] } : {}, timeout) ?? [];
+    for (const g of groups) {
+      const write = this.groupWrites.get(g.id);
+      if (!write || (!write.pending && write.finished <= started)) this.groupBaselines.add(g);
+    }
+    return groups;
+  }
+
   /**
    * Emit a group's conversation fact. Groups you left or were removed from keep their history (no `leave`).
    * Admins made or unmade since the last read become role events, by whoever's group update `cause` was.
@@ -821,7 +835,6 @@ export class SignalAdapter {
     this.emitRoster(g);
     this.knownGroups.add(g.id);
     this.state.groups.set(g.id, g);
-    this.groupBaselines.add(g);
     this.timers.set(`group:${g.id}`, g.messageExpirationTime ?? 0);
     this.releaseHeld(g.id, true);
     if (!before) return;
@@ -859,14 +872,14 @@ export class SignalAdapter {
    * identity facts for its members first, for a group that is new to the hub.
    */
   private async readGroup(groupId: string, cause?: GroupCause | (() => GroupCause | undefined), members = false): Promise<SigGroup | undefined> {
-    const [g] = (await this.rpc.call<SigGroup[]>('listGroups', { groupId: [groupId] }, 60_000)) ?? [];
+    const [g] = await this.listGroups(this.rpc, 60_000, groupId);
     if (!g) return undefined;
     for (const m of g.members ?? []) {
       const id = lc(m.uuid);
       if (id && m.number && !this.byNumber.has(m.number)) this.byNumber.set(m.number, id);
     }
     if (members && g.isMember !== false) this.emitMembers(g);
-    this.applyGroup(g, typeof cause === 'function' ? cause() : cause);
+    this.applyGroup(g, typeof cause === 'function' ? (this.groupBaselines.has(g) ? cause() : undefined) : cause);
     this.state.save();
     // Someone asking to join a group you admin is a request (groups.ts); a re-read is when that shows.
     if (this.requestsKnown) this.publishRequests();
@@ -1464,6 +1477,16 @@ export class SignalAdapter {
   }
 
   private async call<T = SigSendResult>(method: string, params: Record<string, unknown>, timeoutMs = 90_000): Promise<T> {
+    const id = method === 'joinGroup' ? groupIdOfLink(String(params.uri))
+      : method === 'updateGroup' || method === 'quitGroup' || method === 'terminateGroup' ? params.groupId : undefined;
+    let write;
+    if (typeof id === 'string') {
+      const before = this.state.groups.get(id);
+      if (before) this.groupBaselines.delete(before);
+      write = this.groupWrites.get(id) ?? { pending: 0, finished: 0 };
+      write.pending++;
+      this.groupWrites.set(id, write);
+    }
     try {
       const r = await this.rpc.call<T>(method, params, timeoutMs);
       if (this.lastStatus?.attention?.kind === 'rate_limited') this.setStatus('online', null);
@@ -1475,6 +1498,12 @@ export class SignalAdapter {
         this.setStatus('attention', { kind: 'rate_limited', message: `Signal is rate limiting this device: ${e.message}` });
       }
       throw e;
+    } finally {
+      // Even a lost reply can follow a successful write.
+      if (write) {
+        write.pending--;
+        write.finished = ++this.groupRevision;
+      }
     }
   }
 
@@ -2056,7 +2085,7 @@ export class SignalAdapter {
   /** A group signal-cli has (you are in it, invited, asked, or were in it), read locally; undefined when it has none. */
   private async knownGroup(groupId: string): Promise<SigGroup | undefined> {
     try {
-      const [g] = (await this.rpc.call<SigGroup[]>('listGroups', { groupId: [groupId] }, 30_000)) ?? [];
+      const [g] = await this.listGroups(this.rpc, 30_000, groupId);
       return g?.id === groupId ? g : undefined;
     } catch (e: any) {
       this.host.log('debug', `group read failed: ${e?.message ?? e}`);
@@ -3154,6 +3183,7 @@ export class SignalAdapter {
     this.knownGroups.clear();
     this.timers.clear();
     this.pendingGroupUpdates.clear();
+    this.groupWrites.clear();
     this.recipients.clear();
     this.invited.clear();
     this.pendingPeers.clear();

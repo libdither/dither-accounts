@@ -1108,6 +1108,33 @@ describe('signal adapter against a fake signal-cli', () => {
     expect(of('message', mark)[0]?.message.system?.items[0]?.kind).toBe('membership');
   });
 
+  test('a missing group read after a local write cannot implicate the next sender', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const miss = join(signalDir, 'fake-miss-after-write');
+    const checkNextSender = async (ts: number) => {
+      const all = JSON.parse(readFileSync(file, 'utf8'));
+      all.find((g: any) => g.id === GID).description = `New topic ${ts}`;
+      writeFileSync(file, JSON.stringify(all));
+      const mark = events.length;
+      adapter['pendingGroupUpdates'].set(GID, { author: SAM, ts, nativeId: `${SAM}:${ts}`, conversation: GROUP, kind: 'system', text: 'Group updated' });
+      await adapter['refreshGroup'](GID);
+      expect(of('conversation', mark).some(e => e.conversation.topic === `New topic ${ts}`)).toBe(true);
+      expect(of('message', mark)).toEqual([]);
+    };
+    writeFileSync(miss, '');
+    try {
+      await configure(GROUP, { key: 'name', value: 'New group name' });
+      await checkNextSender(T + 8900);
+      await addMembers(GROUP, [CASEY]); // this device assumes membership, the daemon reports an invitation
+      await checkNextSender(T + 8950);
+    } finally {
+      rmSync(miss);
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
   test('refuses what Signal cannot do, and never calls updateGroup without a group id', async () => {
     const n = calls('updateGroup').length;
     await expect(configure(GROUP, { key: 'avatar', value: 'https://example.com/x.png' })).rejects.toThrow('which picture?');
@@ -1221,7 +1248,7 @@ describe('signal adapter against a fake signal-cli', () => {
     expect(of('message', mark).map((m) => m.message.body)).toEqual(['You added Robin.']);
     // Every updateGroup that added anyone named its group.
     const adds = calls('updateGroup').filter((c) => c.params?.member);
-    expect(adds.length).toBe(4);
+    expect(adds.length).toBe(5); // Includes the add whose confirmation read missed.
     expect(adds.every((c) => c.params.groupId === GID || c.params.groupId === LOCKED_ID)).toBe(true);
   });
 

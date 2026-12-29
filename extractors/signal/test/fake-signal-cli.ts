@@ -207,6 +207,7 @@ if (sub === 'daemon') {
   // Changes persist in the fake-*.json files, so a re-read (and a restarted daemon) sees them.
   const save = (name: string, list: unknown) => writeFileSync(join(config, name), JSON.stringify(list));
   const fail = (message: string, code = -1) => Object.assign(new Error(message), { code });
+  let missingGroup: string | undefined;
   const updateGroup = (params: any) => {
     const all = groups();
     if (!params?.groupId) {
@@ -470,6 +471,10 @@ if (sub === 'daemon') {
       case 'sendMessageRequestResponse':
         return messageRequestResponse(params);
       case 'listGroups': {
+        if (missingGroup && params?.groupId?.includes(missingGroup)) {
+          missingGroup = undefined;
+          return [];
+        }
         const ids: string[] | undefined = params?.groupId ? [].concat(params.groupId) : undefined;
         return groups().filter((g: any) => !ids || ids.includes(g.id));
       }
@@ -500,8 +505,11 @@ if (sub === 'daemon') {
           };
         return { timestamp: nextTs(), results: [{ recipientAddress: { uuid: 'a11ce000-2222-4ccc-9ddd-000000000002', number: '+15550137' }, type: 'SUCCESS' }] };
       }
-      case 'updateGroup':
-        return updateGroup(params);
+      case 'updateGroup': {
+        const result = updateGroup(params);
+        if (existsSync(join(config, 'fake-miss-after-write'))) missingGroup = params.groupId;
+        return result;
+      }
       case 'terminateGroup': {
         const all = groups();
         const g = all.find((x: any) => x.id === params?.groupId);

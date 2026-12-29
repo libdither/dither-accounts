@@ -1108,6 +1108,50 @@ describe('signal adapter against a fake signal-cli', () => {
     expect(of('message', mark)[0]?.message.system?.items[0]?.kind).toBe('membership');
   });
 
+  test('a slow full snapshot cannot roll back a newer group read or repeat its changes under another sender', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const rpc = adapter['rpc'];
+    const call = rpc.call;
+    const captured = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    rpc.call = async function <R>(method: string, params?: Record<string, unknown>, timeout?: number) {
+      const value = await call.call(rpc, method, params, timeout);
+      if (method === 'listGroups' && !params?.groupId) {
+        captured.resolve();
+        await release.promise;
+      }
+      return value as R;
+    };
+    const snapshot = adapter.snapshot();
+    try {
+      await captured.promise;
+      const groups = JSON.parse(saved.toString());
+      const g = groups.find((g: any) => g.id === GID);
+      g.name = 'Updated name';
+      writeFileSync(file, JSON.stringify(groups));
+      const refresh = async (author: string, ts: number) => {
+        adapter['pendingGroupUpdates'].set(GID, { author, ts, nativeId: `${author}:${ts}`, conversation: GROUP, kind: 'system', text: 'Group updated' });
+        await adapter['refreshGroup'](GID);
+      };
+      await refresh(ALICE, T + 8810);
+      release.resolve();
+      await snapshot;
+      expect(adapter['state'].groups.get(GID)?.name).toBe('Updated name');
+      g.description = 'Updated topic';
+      writeFileSync(file, JSON.stringify(groups));
+      const mark = events.length;
+      await refresh(SAM, T + 8820);
+      expect(of('message', mark)[0]?.message.system?.items).toMatchObject([{ kind: 'setting', field: 'topic' }]);
+    } finally {
+      release.resolve();
+      await snapshot;
+      rpc.call = call;
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
   test('a missing group read after a local write cannot implicate the next sender', async () => {
     const file = join(signalDir, 'fake-groups.json');
     const saved = readFileSync(file);
